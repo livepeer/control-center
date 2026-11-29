@@ -1,9 +1,10 @@
-import {test,expect} from '@playwright/test'
+import {test,expect} from './fixtures'
 import type {Page} from '@playwright/test'
 import {createHash,generateKeyPairSync,sign,webcrypto} from 'node:crypto'
 import {readFileSync} from 'node:fs'
 import {Aes256Gcm,CipherSuite,HkdfSha256} from '@hpke/core'
 import {DhkemX25519HkdfSha256} from '@hpke/dhkem-x25519'
+import { uiOrigin } from './ui-origin'
 
 const vector=JSON.parse(readFileSync(new URL('../../secrets/testdata/hpke.json',import.meta.url),'utf8'))
 const suite=()=>new CipherSuite({kem:new DhkemX25519HkdfSha256(),kdf:new HkdfSha256(),aead:new Aes256Gcm()})
@@ -47,7 +48,7 @@ test('uploads hide data keys from the HTTPS edge and refuse service-key substitu
  })
  await page.route('https://secrets.test/**',async route=>{
   const req=route.request(),url=new URL(req.url()),path=url.pathname
-  const headers={'Access-Control-Allow-Origin':'http://localhost:5173','Access-Control-Allow-Headers':'authorization,content-type','Access-Control-Allow-Methods':'GET,POST,PUT,OPTIONS','Access-Control-Expose-Headers':'X-Livepeer-Service-Signature'}
+  const headers={'Access-Control-Allow-Origin':uiOrigin,'Access-Control-Allow-Headers':'authorization,content-type','Access-Control-Allow-Methods':'GET,POST,PUT,OPTIONS','Access-Control-Expose-Headers':'X-Livepeer-Service-Signature'}
   if(req.method()==='OPTIONS')return route.fulfill({status:204,headers})
   secretRequests.push(req.postData()||'')
   const reply=(body:unknown,status=200,key=identity.privateKey)=>{
@@ -168,7 +169,7 @@ async function operatorFixture(page: Page, trusted = true) {
  })
  await page.route(`${origin}/**`,async route => {
   const req = route.request(), url = new URL(req.url()), path = url.pathname
-  const headers = {'Access-Control-Allow-Origin':'http://localhost:5173','Access-Control-Allow-Headers':'authorization,content-type','Access-Control-Allow-Methods':'GET,POST,PUT,DELETE,OPTIONS','Access-Control-Expose-Headers':'X-Livepeer-Service-Signature'}
+  const headers = {'Access-Control-Allow-Origin':uiOrigin,'Access-Control-Allow-Headers':'authorization,content-type','Access-Control-Allow-Methods':'GET,POST,PUT,DELETE,OPTIONS','Access-Control-Expose-Headers':'X-Livepeer-Service-Signature'}
   if (req.method() === 'OPTIONS') return route.fulfill({status:204,headers})
   const reply = (body: unknown, status = 200) => {
    const raw = JSON.stringify(body), digest = hash(canonical([req.method(),path+url.search,hash(req.postData()||'')]))

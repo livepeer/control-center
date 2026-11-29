@@ -4,7 +4,7 @@ import { createClient } from '@supabase/supabase-js'
 import type { Session, SupabaseClient } from '@supabase/supabase-js'
 import { ArrowDown, ArrowRight, Check, CheckCheck, ChevronRight, Copy, Cpu, LogOut, Plus, RefreshCw, Server, Terminal, X } from 'lucide-react'
 import './style.css'
-import { api, apiURL } from './api'
+import { allowedOrigin, api, apiURL } from './api'
 import { OperatorSecrets, enrollSecretsService, enrollmentEnvelope } from './operator-secrets'
 import { bootstrapCommand } from './bootstrap'
 import { Administration } from './administration'
@@ -112,6 +112,7 @@ function MachineConsole({ session, address, authorityFailure }: { session: Sessi
     try {
       const settings = await api<OperatorConfig>(session, '/api/operator/config', { signal })
       if (signal.aborted) return
+      allowedOrigin(settings.secrets_url, 'secrets service')
       setConfig(settings)
       const control = await api<Enrollment>(session, '/api/bootstrap-token', { method: 'POST', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ orchestrator_address: address }) })
       const setup = await enrollSecretsService<Enrollment>(session, settings.secrets_url, address, signal)
@@ -217,7 +218,7 @@ function App() {
         const callbackURL = new URL(window.location.href)
         const callbackError = [callbackURL.searchParams, new URLSearchParams(callbackURL.hash.slice(1))]
           .map(params => params.get('error_description') || params.get('error')).find(Boolean)
-        const auth = createClient(settings.supabase_url, settings.supabase_publishable_key, { auth: { flowType: 'pkce', detectSessionInUrl: true } })
+        const auth = createClient(allowedOrigin(settings.supabase_url, 'sign-in service'), settings.supabase_publishable_key, { auth: { flowType: 'pkce', detectSessionInUrl: true } })
         setClient(auth)
         const { data: { subscription } } = auth.auth.onAuthStateChange((_event, next) => { if (active) setSession(next) })
         dispose = () => subscription.unsubscribe()

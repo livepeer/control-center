@@ -1,6 +1,7 @@
 import { mockSecrets, secretsURL, enrollmentToken } from './secrets-fixture'
-import { test, expect } from '@playwright/test'
+import { test, expect } from './fixtures'
 import type { Page } from '@playwright/test'
+import { uiOrigin } from './ui-origin'
 
 async function onboard(page: Page, apiURL: string, token = 'header.payload.signature') {
   const expires = Math.floor(Date.now() / 1000) + 3600
@@ -37,7 +38,7 @@ async function onboard(page: Page, apiURL: string, token = 'header.payload.signa
 
 test('standard deployment copies a hosted POSIX command with only the environment token', async ({ page }) => {
   await onboard(page, 'https://controlcenter-api.livepeer.live/')
-  const expected = `curl -fsSL 'http://localhost:5173/bootstrap.sh' | LIVEPEER_ENROLLMENT_TOKEN='${enrollmentToken("header.payload.signature")}' sh -`
+  const expected = `curl -fsSL '${uiOrigin}/bootstrap.sh' | LIVEPEER_ENROLLMENT_TOKEN='${enrollmentToken("header.payload.signature")}' sh -`
   await expect(page.getByLabel('Bootstrap command')).toHaveText(expected)
   await page.getByRole('button', { name: 'Copy command' }).click()
   await expect(page.locator('html')).toHaveAttribute('data-clipboard', expected)
@@ -51,7 +52,7 @@ test('standard deployment copies a hosted POSIX command with only the environmen
 test('custom deployment includes its API override on the execution side and quotes shell input', async ({ page }) => {
   await onboard(page, 'https://custom.example/api/', "fixture'with-quote")
   await expect(page.getByLabel('Bootstrap command')).toHaveText(
-    `curl -fsSL 'http://localhost:5173/bootstrap.sh' | LIVEPEER_API_URL='https://custom.example/api' LIVEPEER_ENROLLMENT_TOKEN='${enrollmentToken("fixture'with-quote")}' sh -`,
+    `curl -fsSL '${uiOrigin}/bootstrap.sh' | LIVEPEER_API_URL='https://custom.example/api' LIVEPEER_ENROLLMENT_TOKEN='${enrollmentToken("fixture'with-quote")}' sh -`,
   )
   await expect(page.getByLabel('Bootstrap command')).not.toContainText('LIVEPEER_RUNTIME_IMAGE')
   await expect(page.getByLabel('Bootstrap command')).not.toContainText('--token')

@@ -1,0 +1,19 @@
+# Workers Static Assets response headers. Worker routes (bootstrap files and
+# /api) set their own headers in worker/index.ts.
+#
+# The build renders this template into dist/_headers (security-headers.ts).
+# The Content-Security-Policy allows only the build's API, secrets service and
+# Supabase origins from VITE_CONTROLCENTER_API_URL,
+# VITE_CONTROLCENTER_SECRETS_URL and VITE_SUPABASE_URL.
+/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  X-Frame-Options: DENY
+  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()
+  Content-Security-Policy: @CONTENT_SECURITY_POLICY@
+
+# Vite fingerprints everything under /assets, so it can be cached forever.
+# HTML keeps the platform default (revalidated on every load), so a new
+# release is picked up on the next navigation.
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable

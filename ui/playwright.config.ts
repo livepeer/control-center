@@ -1,7 +1,19 @@
 import { defineConfig } from '@playwright/test'
+import { uiOrigin } from './tests/ui-origin'
+
+// The tests mock the API on the page origin and these fixture services. The
+// build allows only them, so the specs run under the enforced policy.
+const connect = ['http://auth.test', 'https://secrets.test', 'https://controlcenter-secrets.livepeer.live']
 
 export default defineConfig({
   testDir: './tests',
-  use: { baseURL: 'http://localhost:5173', channel: 'chrome' },
-  webServer: { command: 'npm run dev', url: 'http://localhost:5173', reuseExistingServer: !process.env.CI },
+  use: { baseURL: uiOrigin, channel: 'chrome' },
+  // A production build served with its generated _headers, rebuilt each run.
+  webServer: {
+    command: 'npx vite build --mode browser-test --outDir dist-browser-test && npx vite preview --mode browser-test --outDir dist-browser-test',
+    url: uiOrigin,
+    reuseExistingServer: false,
+    timeout: 120_000,
+    env: { CONTROLCENTER_CONNECT_SRC: connect.join(' ') },
+  },
 })
