@@ -37,7 +37,7 @@ npm --prefix ui run test:worker
 
 [CI](../.github/workflows/ci.yml) runs on PRs, `main` pushes, and manual dispatch. Hidden-file checks allow `.github/`, `.gitignore`, and `.dockerignore` and reject other dot-prefixed tracked paths, including inside `.github/`.
 
-CI runs `gofmt`, race tests (PostgreSQL, Node, cloudflared, Traefik, VictoriaMetrics, VictoriaLogs, vmagent fixtures), `go vet`, Staticcheck, Govulncheck, UI build/browser/Worker tests, Wrangler production dry-run, and bootstrap/remote-runner/Runtime tests.
+CI runs `gofmt`, race tests (PostgreSQL, Node, cloudflared, Traefik, VictoriaMetrics, VictoriaLogs, vmagent fixtures), `go vet`, Staticcheck, Govulncheck, UI build/browser/Worker tests, Wrangler production dry-run, and bootstrap/remote-runner/Runtime tests. [Vulnerability scan](../.github/workflows/security.yml) also runs Govulncheck on `main` every Monday and on manual dispatch.
 
 [Build](../.github/workflows/build.yml) validates API, secrets, Runtime, and Grafana images on Linux `amd64`/`arm64` for PRs, `main`, and manual runs. After checks pass on a `main` push, [Publish images](../.github/workflows/publish.yml) builds each deployable `linux/amd64` image once and pushes it to GHCR as `ghcr.io/livepeer/controlcenter-<name>:sha-<commit>` (`api`, `secrets`, `grafana`, `runtime`, `connector`, `node`). The managed Node image uses the Node release in `go.mod`; CI checks that its binary reports that release and carries the runtime image's wrapper before pushing it. The run summary and `release` artifact list the digests. Machines pull runtime, connector, and node anonymously; the other packages are private. Published tags are never replaced, so reruns reuse existing images.
 
