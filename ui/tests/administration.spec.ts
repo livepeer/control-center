@@ -164,7 +164,9 @@ for (const status of [401,403,503]) {
     state.gatewayError = { status, body: status === 401 ? '' : '<h1>Gateway error</h1>' }
     await page.getByLabel('Existing account email').fill('b@example.invalid')
     await page.getByRole('button', { name: 'Grant access' }).click()
-    await expect.poll(() => state.heldOverview !== null).toBe(true)
+    // After the failed grant, the next capability read comes from the 5 s
+    // refresh timer, so wait longer than one interval.
+    await expect.poll(() => state.heldOverview !== null, { timeout: 10_000 }).toBe(true)
     await expect(page.getByRole('button', { name: 'Grant access' })).toHaveCount(0)
     await expect(page.getByText('private-fleet-machine')).toHaveCount(0)
     if (status === 503) await expect(page.getByRole('alert')).toContainText('The request failed. Please try again.')
