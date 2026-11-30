@@ -2,14 +2,17 @@ name: Request deploy
 
 # After a successful Build images run for a main push, which has published
 # that commit's images, asks livepeer/deploy-control-center to deploy the
-# commit. Its Deploy staging workflow deploys it to staging without approval
-# and, when that succeeds, has Deploy prod preflight it. A maintainer applies it
-# to prod by running Deploy prod by hand. This is a separate workflow so that a
+# commit: it starts the deployer's Deploy staging workflow with the commit and
+# propose checked. Deploy staging deploys it to staging without approval and,
+# when that succeeds, has Deploy prod preflight it. A maintainer applies it to
+# prod by running Deploy prod by hand. This is a separate workflow so that a
 # failed request never fails Build images, whose result also gates UI deploys.
 #
 # Repository configuration:
-#   - Variable DEPLOYER_APP_CLIENT_ID: client ID of a GitHub App with Contents
-#     write on livepeer/deploy-control-center. Without it, nothing runs.
+#   - Variable DEPLOYER_APP_CLIENT_ID: client ID of a GitHub App installed only
+#     on livepeer/deploy-control-center, with Actions: write and no other
+#     repository permission, so that it can start the deployer's workflows but
+#     not change the deployer. Without it, nothing runs.
 #   - Environment deploy-dispatch, deployment branches limited to main, with
 #     the App's private key as the secret DEPLOYER_APP_PRIVATE_KEY.
 
@@ -40,14 +43,13 @@ jobs:
           private-key: ${{ secrets.DEPLOYER_APP_PRIVATE_KEY }}
           owner: livepeer
           repositories: deploy-control-center
-          permission-contents: write
-      - name: Dispatch
+          permission-actions: write
+      - name: Start Deploy staging
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           COMMIT: ${{ github.event.workflow_run.head_sha }}
-          RUN_ID: ${{ github.event.workflow_run.id }}
         run: |
-          gh api --method POST repos/livepeer/deploy-control-center/dispatches \
-            -f event_type=controlcenter-published \
-            -f "client_payload[commit]=$COMMIT" \
-            -f "client_payload[run_id]=$RUN_ID"
+          gh api --method POST repos/livepeer/deploy-control-center/actions/workflows/staging.yml/dispatches \
+            -f ref=main \
+            -f "inputs[ref]=$COMMIT" \
+            -f "inputs[propose]=true"
