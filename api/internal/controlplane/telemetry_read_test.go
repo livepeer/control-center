@@ -104,7 +104,7 @@ func TestMatrixSeries(t *testing.T) {
 	}
 	results[0] = `{"metric":{"pod":"\u001b[31m0red\u202e","namespace":"ns"},"values":[[1030,"2.5"]]}`
 	body := `{"status":"success","data":{"resultType":"matrix","result":[` + strings.Join(results, ",") + `]}}`
-	series, truncated, err := matrixSeries([]byte(body), []string{"namespace", "pod"}, g)
+	series, truncated, err := matrixSeries([]byte(body), []string{"namespace", "pod"}, g, telemetryMaxSeries, nil)
 	if err != nil || !truncated || len(series) != telemetryMaxSeries {
 		t.Fatal(len(series), truncated, err)
 	}
@@ -122,7 +122,7 @@ func TestMatrixSeries(t *testing.T) {
 	}
 	for _, bad := range []string{`{}`, `{"status":"error"}`, `{"status":"success","data":{"resultType":"vector","result":[]}}`,
 		`{"status":"success","data":{"resultType":"matrix","result":[{"metric":{},"values":[["x","1"]]}]}}`} {
-		if _, _, err := matrixSeries([]byte(bad), nil, g); err == nil {
+		if _, _, err := matrixSeries([]byte(bad), nil, g, telemetryMaxSeries, nil); err == nil {
 			t.Errorf("accepted %s", bad)
 		}
 	}
@@ -177,21 +177,37 @@ type telemetryReadUpstream struct {
 	mu       sync.Mutex
 	requests []url.URL
 	fail     string
+	nodes    []string // node IDs answered by per-machine (fleet) queries
 }
 
 func (u *telemetryReadUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	u.mu.Lock()
 	u.requests = append(u.requests, *r.URL)
-	fail := u.fail
+	fail, nodes := u.fail, u.nodes
 	u.mu.Unlock()
 	if fail != "" && (r.URL.Path == fail || strings.Contains(r.URL.Query().Get("query"), fail)) {
 		http.Error(w, "storage detail "+r.URL.RawQuery, http.StatusInternalServerError)
 		return
 	}
+	byNode := strings.Contains(r.URL.Query().Get("query"), "by (node_id)")
 	switch r.URL.Path {
 	case "/api/v1/query_range":
 		start := r.URL.Query().Get("start")
+		if byNode {
+			var results []string
+			for _, node := range nodes {
+				results = append(results, fmt.Sprintf(`{"metric":{"node_id":%q,"direction":"in","orchestrator":"0xleak"},"values":[[%s,"0.25"]]}`, node, start))
+			}
+			fmt.Fprintf(w, `{"status":"success","data":{"resultType":"matrix","result":[%s]}}`, strings.Join(results, ","))
+			return
+		}
 		fmt.Fprintf(w, `{"status":"success","data":{"resultType":"matrix","result":[{"metric":{"namespace":"ns\u001b[2J","pod":"web","direction":"in","average":"1m","resource":"cpu","app":"a","outcome":"ok","entrypoint":"web","code":"200","container":"c","node_id":"leak","orchestrator":"0xleak"},"values":[[%s,"0.5"]]}]}}`, start)
+	case "/api/v1/query":
+		var results []string
+		for _, node := range nodes {
+			results = append(results, fmt.Sprintf(`{"metric":{"node_id":%q},"value":[%s,"42"]}`, node, r.URL.Query().Get("time")))
+		}
+		fmt.Fprintf(w, `{"status":"success","data":{"resultType":"vector","result":[%s]}}`, strings.Join(results, ","))
 	case "/select/logsql/query":
 		io.WriteString(w, `{"_time":"2026-12-01T10:00:00.5Z","_msg":"\u001b[31mfailed\u001b[0m \u202eevil","source":"app","namespace":"ns","pod":"web","container":"c","orchestrator":"0xleak"}`+"\n")
 		io.WriteString(w, `{"_time":"2026-12-01T09:59:00Z","_msg":"`+strings.Repeat("x", telemetryMaxMessageRunes+5)+`","source":"system"}`+"\n")
@@ -208,6 +224,12 @@ func (u *telemetryReadUpstream) take() []url.URL {
 	requests := u.requests
 	u.requests = nil
 	return requests
+}
+
+func (u *telemetryReadUpstream) setNodes(nodes ...string) {
+	u.mu.Lock()
+	u.nodes = nodes
+	u.mu.Unlock()
 }
 
 func (u *telemetryReadUpstream) setFail(fail string) {
@@ -452,6 +474,8 @@ func TestMachineTelemetryReadsRealStorage(t *testing.T) {
 	a, b, spoof := identity(telemetryNode, orchA), identity(otherTelemetryNode, orchB), identity(telemetryNode, orchB)
 	sample("node_cpu_seconds_total", `mode="idle",cpu="0",`+a, func(i int) float64 { return float64(i) * 7.5 })
 	sample("node_cpu_seconds_total", `mode="idle",cpu="0",`+b, func(i int) float64 { return float64(i) * 30 })
+	sample("node_cpu_seconds_total", `mode="idle",cpu="0",`+identity(otherTelemetryNode, orchA), func(i int) float64 { return float64(i) * 15 })
+	sample("up", `job="node-exporter",`+a, func(int) float64 { return 1 })
 	sample("node_load1", a, func(int) float64 { return 1 })
 	sample("node_load5", a, func(int) float64 { return 2 })
 	sample("node_load1", spoof, func(int) float64 { return 999 })
@@ -543,6 +567,27 @@ func TestMachineTelemetryReadsRealStorage(t *testing.T) {
 		t.Fatal("network has series without samples", panels["network"])
 	}
 
+	// The fleet view keeps only machines the orchestrator enrolled, even when
+	// a series claims the orchestrator's label for another machine.
+	fleet := s.readFleetTelemetry(t.Context(), orchA, []string{telemetryNode}, "1h", time.Hour)
+	encoded, _ = json.Marshal(fleet)
+	if fleet.SnapshotError != "" || len(fleet.Machines) != 1 || bytes.Contains(encoded, []byte(otherTelemetryNode)) {
+		t.Fatalf("fleet: %s", encoded)
+	}
+	for _, p := range fleet.Panels {
+		if p.Error != "" || (p.ID == "cpu" && (len(p.Series) != 1 || p.Series[0].Labels["node_id"] != telemetryNode)) {
+			t.Fatalf("fleet panel %s: %+v", p.ID, p)
+		}
+	}
+	for _, v := range defined(fleet.Panels[0]) {
+		if math.Abs(v-0.75) > 0.01 {
+			t.Fatal("fleet cpu is not this machine's", v)
+		}
+	}
+	if seen := float64(fleet.Machines[0].LastSeenSeconds); seen < 60 || seen > 180 || !math.IsNaN(float64(fleet.Machines[0].Restarts1h)) {
+		t.Fatalf("fleet snapshot %+v", fleet.Machines[0])
+	}
+
 	read := func(query string) telemetryLogsView {
 		t.Helper()
 		filter, _, _, err := telemetryLogQuery(httptest.NewRequest("GET", "/?"+query, nil), time.Hour)
@@ -584,5 +629,82 @@ func TestMachineTelemetryReadsRealStorage(t *testing.T) {
 	}
 	if v := read("q=" + url.QueryEscape(`" or *`)); len(v.Lines) != 0 {
 		t.Fatal("search text was not literal", v.Lines)
+	}
+}
+
+func TestFleetTelemetryReadBoundaries(t *testing.T) {
+	s, upstream, logs := telemetryReadFixture(t)
+	a1 := enroll(t, s, ownerA, strings.Repeat("a", 64))["node_id"]
+	a2 := enroll(t, s, ownerA, strings.Repeat("c", 64))["node_id"]
+	b := enroll(t, s, ownerB, strings.Repeat("b", 64))["node_id"]
+	upstream.setNodes(a1, a2, b, "leak")
+	fleet := func(orchestrator, query string) string {
+		return "/api/machines/telemetry?orchestrator_address=" + orchestrator + query
+	}
+
+	// A member reads its fleet. Storage is scoped to the orchestrator, the
+	// request cannot change that, and series of machines the orchestrator did
+	// not enroll are dropped.
+	w := request(t, s, "GET", fleet(orchA, "&range=24h&node_id="+b+"&extra_filters[]="+url.QueryEscape(`{orchestrator="`+orchB+`"}`)), "session-a", nil)
+	requireStatus(t, w, 200)
+	var view telemetryFleetView
+	if err := json.Unmarshal(w.Body.Bytes(), &view); err != nil || view.OrchestratorAddress != orchA || view.Step != 360 || len(view.Panels) != len(fleetMetricPanels) {
+		t.Fatal(err, w.Body.String())
+	}
+	for _, leak := range []string{b, "leak"} {
+		if strings.Contains(w.Body.String(), leak) {
+			t.Fatalf("response contains %q: %s", leak, w.Body.String())
+		}
+	}
+	listed := map[string]bool{}
+	for _, m := range view.Machines {
+		listed[m.NodeID] = m.LastSeenSeconds == 42
+	}
+	if len(view.Machines) != 2 || !listed[a1] || !listed[a2] {
+		t.Fatal("machines", view.Machines)
+	}
+	for _, p := range view.Panels {
+		if len(p.Series) != 2 || p.Error != "" {
+			t.Fatalf("panel %+v", p)
+		}
+	}
+	requests := upstream.take()
+	if len(requests) != len(fleetMetricPanels)+len(fleetSnapshotQueries) {
+		t.Fatal("queries", len(requests))
+	}
+	for _, r := range requests {
+		if q := r.Query(); len(q["extra_filters[]"]) != 1 || q.Get("extra_filters[]") != `{orchestrator="`+orchA+`"}` ||
+			(r.Path == "/api/v1/query_range" && q.Get("step") != "360s") {
+			t.Fatalf("unscoped query %s %v", r.Path, q)
+		}
+	}
+	if !strings.Contains(logs.String(), "view=fleet_metrics user_id="+ownerA+" orchestrator="+orchA+" range=24h") {
+		t.Fatal("missing read audit", logs.String())
+	}
+
+	// Only members read a fleet; administrators use the administration views.
+	requireCode(t, request(t, s, "GET", fleet(orchA, ""), "session-b", nil), 403, "orchestrator_access_required")
+	requireCode(t, request(t, s, "GET", "/api/machines/telemetry", "session-a", nil), 400, "invalid_orchestrator")
+	requireStatus(t, request(t, s, "GET", fleet(orchA, ""), "", nil), 401)
+	adminA(t, s)
+	requireCode(t, request(t, s, "GET", fleet(orchB, ""), "session-a", nil), 403, "orchestrator_access_required")
+	if n := len(upstream.take()); n != 0 {
+		t.Fatal("storage queried for a refused read", n)
+	}
+
+	// A failed snapshot still lists the machines, without values.
+	upstream.setFail("tlast_over_time")
+	w = request(t, s, "GET", fleet(orchA, ""), "session-a", nil)
+	requireStatus(t, w, 200)
+	if !strings.Contains(w.Body.String(), `"snapshot_error":"unavailable"`) || !strings.Contains(w.Body.String(), `"last_seen_seconds":null`) {
+		t.Fatal(w.Body.String())
+	}
+	upstream.setFail("")
+
+	// An orchestrator without machines needs no storage query.
+	upstream.take()
+	empty := s.readFleetTelemetry(t.Context(), orchB, nil, "1h", time.Hour)
+	if len(empty.Panels) != len(fleetMetricPanels) || len(empty.Machines) != 0 || len(upstream.take()) != 0 {
+		t.Fatalf("empty fleet %+v", empty)
 	}
 }

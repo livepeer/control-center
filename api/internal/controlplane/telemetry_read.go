@@ -3,6 +3,7 @@ package controlplane
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -63,6 +64,7 @@ var nodeIDPattern = regexp.MustCompile(`^[a-z2-7]{26}$`)
 type telemetryMetricPanel struct {
 	id     string
 	labels []string // the only labels returned for each series
+	limit  int      // most series returned; telemetryMaxSeries when zero
 	query  string
 }
 
@@ -397,8 +399,9 @@ func metricsFilter(labels ...string) string {
 }
 
 // metricPanels runs the panels in parallel. A panel that fails reports an
-// error on its own and does not fail the others.
-func (s *Server) metricPanels(ctx context.Context, panels []telemetryMetricPanel, filter string, grid telemetryGrid, diagnostics, node string) []telemetryPanel {
+// error on its own and does not fail the others. When nodes is set, series
+// for any other node_id are dropped.
+func (s *Server) metricPanels(ctx context.Context, panels []telemetryMetricPanel, filter string, grid telemetryGrid, nodes map[string]bool, diagnostics, node string) []telemetryPanel {
 	window := strconv.FormatInt(max(grid.step, int64(telemetryRateWindow/time.Second)), 10) + "s"
 	result := make([]telemetryPanel, len(panels))
 	limit := make(chan struct{}, telemetryReadParallel)
@@ -416,7 +419,7 @@ func (s *Server) metricPanels(ctx context.Context, panels []telemetryMetricPanel
 				"extra_filters[]": {filter},
 			})
 			if err == nil {
-				result[i].Series, result[i].Truncated, err = matrixSeries(body, panel.labels, grid)
+				result[i].Series, result[i].Truncated, err = matrixSeries(body, panel.labels, grid, cmp.Or(panel.limit, telemetryMaxSeries), nodes)
 			}
 			if err != nil {
 				result[i].Error = "unavailable"
@@ -429,8 +432,9 @@ func (s *Server) metricPanels(ctx context.Context, panels []telemetryMetricPanel
 }
 
 // matrixSeries maps a VictoriaMetrics range result onto the grid, keeping only
-// the panel's labels, cleaned, and at most telemetryMaxSeries series.
-func matrixSeries(body []byte, labels []string, grid telemetryGrid) ([]telemetrySeries, bool, error) {
+// the panel's labels, cleaned, and at most limit series. When nodes is set,
+// only series whose node_id is in it are kept.
+func matrixSeries(body []byte, labels []string, grid telemetryGrid, limit int, nodes map[string]bool) ([]telemetrySeries, bool, error) {
 	var out struct {
 		Status string `json:"status"`
 		Data   struct {
@@ -444,8 +448,11 @@ func matrixSeries(body []byte, labels []string, grid telemetryGrid) ([]telemetry
 	if err := json.Unmarshal(body, &out); err != nil || out.Status != "success" || out.Data.ResultType != "matrix" {
 		return nil, false, errTelemetryDecode
 	}
-	series := make([]telemetrySeries, 0, min(len(out.Data.Result), telemetryMaxSeries))
+	series := make([]telemetrySeries, 0, min(len(out.Data.Result), limit))
 	for _, result := range out.Data.Result {
+		if nodes != nil && !nodes[result.Metric["node_id"]] {
+			continue
+		}
 		s := telemetrySeries{Labels: make(map[string]string, len(labels)), Values: grid.empty()}
 		for _, name := range labels {
 			s.Labels[name] = cleanTelemetryLabel(result.Metric[name])
@@ -467,9 +474,9 @@ func matrixSeries(body []byte, labels []string, grid telemetryGrid) ([]telemetry
 		series = append(series, s)
 	}
 	sortSeries(series, labels)
-	truncated := len(series) > telemetryMaxSeries
+	truncated := len(series) > limit
 	if truncated {
-		series = series[:telemetryMaxSeries]
+		series = series[:limit]
 	}
 	return series, truncated, nil
 }
@@ -510,7 +517,7 @@ func (s *Server) readMachineMetrics(ctx context.Context, m Machine, name string,
 	grid := newTelemetryGrid(s.currentTime(), span, metricStep(span))
 	filter := metricsFilter("node_id", m.NodeID, "orchestrator", m.OrchestratorAddress)
 	return telemetryMetricsView{NodeID: m.NodeID, Range: name, Start: grid.start, End: grid.end, Step: grid.step,
-		Panels: s.metricPanels(ctx, machineMetricPanels, filter, grid, "metrics_read", m.NodeID)}
+		Panels: s.metricPanels(ctx, machineMetricPanels, filter, grid, nil, "metrics_read", m.NodeID)}
 }
 
 // telemetryLogQuery validates the log filters and builds the LogsQL filter.

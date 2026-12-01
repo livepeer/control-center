@@ -123,6 +123,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/orchestrator-invitations/accept", s.acceptInvitation)
 	mux.HandleFunc("GET /internal/users/{user_id}/orchestrators/{address}", s.orchestratorMembership)
 	mux.HandleFunc("GET /api/machines", s.listMachines)
+	mux.HandleFunc("GET /api/machines/telemetry", s.fleetTelemetry)
 	mux.HandleFunc("GET /api/machines/{node_id}/status", s.observedState)
 	mux.HandleFunc("GET /api/machines/{node_id}/telemetry/metrics", s.machineTelemetryMetrics)
 	mux.HandleFunc("GET /api/machines/{node_id}/telemetry/logs", s.machineTelemetryLogs)
