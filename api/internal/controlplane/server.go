@@ -64,6 +64,7 @@ type Server struct {
 	configs        *machineconfig.Manager
 	discovery      *fleet.Manager
 	telemetry      *telemetryState
+	telemetryReads *telemetryReader
 	reconcileWake  chan struct{}
 	activeCheck    func(context.Context, string) (bool, error)
 }
@@ -74,6 +75,7 @@ func New(db *sql.DB, p Params, logger *slog.Logger) *Server {
 		Timeout:       10 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
+	s.telemetryReads = newTelemetryReader(s.telemetry.transport)
 	s.configs = s.newConfigurationManager()
 	s.tunnels = s.newTunnelManager(tunnel.Dependencies{})
 	return s
@@ -122,6 +124,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /internal/users/{user_id}/orchestrators/{address}", s.orchestratorMembership)
 	mux.HandleFunc("GET /api/machines", s.listMachines)
 	mux.HandleFunc("GET /api/machines/{node_id}/status", s.observedState)
+	mux.HandleFunc("GET /api/machines/{node_id}/telemetry/metrics", s.machineTelemetryMetrics)
+	mux.HandleFunc("GET /api/machines/{node_id}/telemetry/logs", s.machineTelemetryLogs)
 	mux.HandleFunc("GET /api/me", s.me)
 	mux.HandleFunc("GET /api/admin/overview", s.administration)
 	mux.HandleFunc("GET /api/admin/administrators", s.adminRead(s.listAdministrators))
