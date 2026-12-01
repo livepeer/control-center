@@ -16,7 +16,8 @@
     "@supabase/supabase-js": "^2.81.1",
     "lucide-react": "^1.74.0",
     "react": "^19.2.0",
-    "react-dom": "^19.2.0"
+    "react-dom": "^19.2.0",
+    "uplot": "1.6.32"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.1",
