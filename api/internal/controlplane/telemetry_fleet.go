@@ -29,7 +29,9 @@ var fleetMetricPanels = []telemetryMetricPanel{
 
 // fleetSnapshotQueries are instant values for each machine, as of now.
 var fleetSnapshotQueries = []struct{ field, query string }{
-	{"last_seen_seconds", `max by (node_id) (time() - tlast_over_time(up{job="node-exporter"}[7d]))`},
+	// The newest sample of any of the machine's series: an older series, such
+	// as one from before a node rename, must not make it look silent.
+	{"last_seen_seconds", `time() - max by (node_id) (tlast_over_time(up{job="node-exporter"}[7d]))`},
 	{"restarts_1h", `sum by (node_id) (increase(kube_pod_container_status_restarts_total[1h]))`},
 	{"oom_kills_1h", `sum by (node_id) (increase(container_oom_events_total[1h]))`},
 	{"network_in_bytes_per_second", `sum by (node_id) (rate(container_network_receive_bytes_total{job="kubelet-cadvisor",id="/"}[5m]))`},

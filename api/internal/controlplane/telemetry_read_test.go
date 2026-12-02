@@ -520,6 +520,11 @@ func TestMachineTelemetryReadsRealStorage(t *testing.T) {
 	sample("node_cpu_seconds_total", `mode="idle",cpu="0",`+b, func(i int) float64 { return float64(i) * 30 })
 	sample("node_cpu_seconds_total", `mode="idle",cpu="0",`+identity(otherTelemetryNode, orchA), func(i int) float64 { return float64(i) * 15 })
 	sample("up", `job="node-exporter",`+a, func(int) float64 { return 1 })
+	// An older series of the same machine, last seen two days ago under
+	// another node name, must not make the machine look silent.
+	for i := range 10 {
+		fmt.Fprintf(&text, "up{job=\"node-exporter\",instance=\"old-name\",%s} 1 %d\n", a, now.Add(-48*time.Hour+time.Duration(i)*30*time.Second).UnixMilli())
+	}
 	sample("node_load1", a, func(int) float64 { return 1 })
 	sample("node_load5", a, func(int) float64 { return 2 })
 	sample("node_load1", spoof, func(int) float64 { return 999 })
