@@ -12,6 +12,16 @@
     "to": "now"
   },
   "refresh": "1m",
+  "links": [
+    {
+      "title": "Apps and sessions",
+      "type": "link",
+      "url": "/d/lp-apps",
+      "icon": "dashboard",
+      "includeVars": true,
+      "keepTime": true
+    }
+  ],
   "templating": {
     "list": [
       {

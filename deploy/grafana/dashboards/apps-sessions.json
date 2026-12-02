@@ -1,0 +1,915 @@
+{
+  "uid": "lp-apps",
+  "title": "Apps and sessions",
+  "description": "Node app calls, sessions, payments and runners, with the Node's events and a session lookup.",
+  "tags": [
+    "telemetry"
+  ],
+  "editable": false,
+  "schemaVersion": 39,
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "refresh": "1m",
+  "links": [
+    {
+      "title": "Machine detail",
+      "type": "link",
+      "url": "/d/lp-machine",
+      "icon": "dashboard",
+      "includeVars": true,
+      "keepTime": true
+    },
+    {
+      "title": "Machine logs",
+      "type": "link",
+      "url": "/d/lp-logs",
+      "icon": "dashboard",
+      "includeVars": true,
+      "keepTime": true
+    }
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "orchestrator",
+        "label": "Orchestrator",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "victoriametrics"
+        },
+        "query": {
+          "query": "label_values(up{job=\"node-exporter\"}, orchestrator)",
+          "refId": "orchestrator"
+        },
+        "definition": "label_values(up{job=\"node-exporter\"}, orchestrator)",
+        "refresh": 2,
+        "sort": 1,
+        "multi": false,
+        "includeAll": true,
+        "allValue": ".*"
+      },
+      {
+        "name": "node_id",
+        "label": "Machine",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "victoriametrics"
+        },
+        "query": {
+          "query": "label_values(up{job=\"node-exporter\", orchestrator=~\"$orchestrator\"}, node_id)",
+          "refId": "node_id"
+        },
+        "definition": "label_values(up{job=\"node-exporter\", orchestrator=~\"$orchestrator\"}, node_id)",
+        "refresh": 2,
+        "sort": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*"
+      },
+      {
+        "name": "app",
+        "label": "App",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "victoriametrics"
+        },
+        "query": {
+          "query": "label_values(livepeer_runner_registered{orchestrator=~\"$orchestrator\", node_id=~\"$node_id\"}, app)",
+          "refId": "app"
+        },
+        "definition": "label_values(livepeer_runner_registered{orchestrator=~\"$orchestrator\", node_id=~\"$node_id\"}, app)",
+        "refresh": 2,
+        "sort": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*"
+      },
+      {
+        "name": "runner_id",
+        "label": "Runner",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "victoriametrics"
+        },
+        "query": {
+          "query": "label_values(livepeer_runner_registered{orchestrator=~\"$orchestrator\", node_id=~\"$node_id\", app=~\"$app\"}, runner_id)",
+          "refId": "runner_id"
+        },
+        "definition": "label_values(livepeer_runner_registered{orchestrator=~\"$orchestrator\", node_id=~\"$node_id\", app=~\"$app\"}, runner_id)",
+        "refresh": 2,
+        "sort": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*"
+      },
+      {
+        "name": "session",
+        "label": "Session ID",
+        "type": "textbox",
+        "query": ""
+      }
+    ]
+  },
+  "panels": [
+    {
+      "type": "row",
+      "title": "Calls",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 1
+      },
+      "id": 1
+    },
+    {
+      "type": "timeseries",
+      "title": "App calls",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "custom": {
+            "stacking": {
+              "mode": "none"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "sum by (app, outcome) (rate(livepeer_app_calls_total{orchestrator=~\"$orchestrator\", node_id=~\"$node_id\", app=~\"$app\", runner_id=~\"$runner_id\"}[5m]))",
+          "legendFormat": "{{app}} {{outcome}}"
+        }
+      ],
+      "gridPos": {
+        "x": 0,
+        "y": 1,
+        "w": 8,
+        "h": 8
+      },
+      "id": 2
+    },
+    {
+      "description": "Share of calls ending in error, transport_error or stream_error. Client cancellations, capacity rejections and payment challenges are not failures.",
+      "type": "timeseries",
+      "title": "Failed calls",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "custom": {
+            "stacking": {
+              "mode": "none"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "(sum by (app) (rate(livepeer_app_calls_total{orchestrator=~\"$orchestrator\", node_id=~\"$node_id\", app=~\"$app\", runner_id=~\"$runner_id\", outcome=~\"error|transport_error|stream_error\"}[5m])) or 0 * sum by (app) (rate(livepeer_app_calls_total{orchestrator=~\"$orchestrator\", node_id=~\"$node_id\", app=~\"$app\", runner_id=~\"$runner_id\"}[5m]))) / clamp_min(sum by (app) (rate(livepeer_app_calls_total{orchestrator=~\"$orchestrator\", node_id=~\"$node_id\", app=~\"$app\", runner_id=~\"$runner_id\"}[5m])), 0.001)",
+          "legendFormat": "{{app}}"
+        }
+      ],
+      "gridPos": {
+        "x": 8,
+        "y": 1,
+        "w": 8,
+        "h": 8
+      },
+      "id": 3
+    },
+    {
+      "description": "From the call's arrival to the runner's final response headers.",
+      "type": "timeseries",
+      "title": "Time to first response",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "stacking": {
+              "mode": "none"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "histogram_quantile(0.5, sum by (app, le) (rate(livepeer_app_response_header_duration_seconds_bucket{orchestrator=~\"$orchestrator\", node_id=~\"$node_id\", app=~\"$app\", runner_id=~\"$runner_id\"}[5m])))",
+          "legendFormat": "{{app}} p50"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (app, le) (rate(livepeer_app_response_header_duration_seconds_bucket{orchestrator=~\"$orchestrator\", node_id=~\"$node_id\", app=~\"$app\", runner_id=~\"$runner_id\"}[5m])))",
+          "legendFormat": "{{app}} p95"
+        }
+      ],
+      "gridPos": {
+        "x": 16,
+        "y": 1,
+        "w": 8,
+        "h": 8
+      },
+      "id": 4
+    },
+    {
+      "description": "Whole calls, including streamed responses, observed when they finish.",
+      "type": "timeseries",
+      "title": "Call duration",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "stacking": {
+              "mode": "none"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "histogram_quantile(0.5, sum by (app, le) (rate(livepeer_app_call_duration_seconds_bucket{orchestrator=~\"$orchestrator\", node_id=~\"$node_id\", app=~\"$app\", runner_id=~\"$runner_id\"}[5m])))",
+          "legendFormat": "{{app}} p50"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (app, le) (rate(livepeer_app_call_duration_seconds_bucket{orchestrator=~\"$orchestrator\", node_id=~\"$node_id\", app=~\"$app\", runner_id=~\"$runner_id\"}[5m])))",
+          "legendFormat": "{{app}} p95"
+        }
+      ],
+      "gridPos": {
+        "x": 0,
+        "y": 9,
+        "w": 8,
+        "h": 8
+      },
+      "id": 5
+    },
+    {
+      "type": "timeseries",
+      "title": "Load and capacity",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "stacking": {
+              "mode": "none"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "sum by (app) (livepeer_app_calls_in_flight{orchestrator=~\"$orchestrator\", node_id=~\"$node_id\", app=~\"$app\", runner_id=~\"$runner_id\"})",
+          "legendFormat": "{{app}} calls in progress"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "B",
+          "expr": "sum by (app, state) (livepeer_runner_sessions{orchestrator=~\"$orchestrator\", node_id=~\"$node_id\", app=~\"$app\", runner_id=~\"$runner_id\"})",
+          "legendFormat": "{{app}} {{state}} sessions"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "C",
+          "expr": "sum by (app) (livepeer_runner_capacity_available{orchestrator=~\"$orchestrator\", node_id=~\"$node_id\", app=~\"$app\", runner_id=~\"$runner_id\"})",
+          "legendFormat": "{{app}} free capacity"
+        }
+      ],
+      "gridPos": {
+        "x": 8,
+        "y": 9,
+        "w": 8,
+        "h": 8
+      },
+      "id": 6
+    },
+    {
+      "type": "timeseries",
+      "title": "Stream traffic",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "Bps",
+          "custom": {
+            "stacking": {
+              "mode": "none"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "sum by (app, direction) (rate(livepeer_stream_transfer_bytes_total{orchestrator=~\"$orchestrator\", node_id=~\"$node_id\", app=~\"$app\", runner_id=~\"$runner_id\"}[5m]))",
+          "legendFormat": "{{app}} {{direction}}"
+        }
+      ],
+      "gridPos": {
+        "x": 16,
+        "y": 9,
+        "w": 8,
+        "h": 8
+      },
+      "id": 7
+    },
+    {
+      "type": "row",
+      "title": "Sessions and payments",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "x": 0,
+        "y": 17,
+        "w": 24,
+        "h": 1
+      },
+      "id": 8
+    },
+    {
+      "description": "Includes sessions waiting for payment.",
+      "type": "timeseries",
+      "title": "Session reservations (per 5 min)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "stacking": {
+              "mode": "normal"
+            },
+            "drawStyle": "bars"
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "sum by (app, outcome) (increase(livepeer_session_reservations_total{orchestrator=~\"$orchestrator\", node_id=~\"$node_id\", app=~\"$app\", runner_id=~\"$runner_id\"}[5m]))",
+          "legendFormat": "{{app}} {{outcome}}"
+        }
+      ],
+      "gridPos": {
+        "x": 0,
+        "y": 18,
+        "w": 8,
+        "h": 8
+      },
+      "id": 9
+    },
+    {
+      "type": "timeseries",
+      "title": "Session ends (per 5 min)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "stacking": {
+              "mode": "normal"
+            },
+            "drawStyle": "bars"
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "sum by (app, reason) (increase(livepeer_session_ends_total{orchestrator=~\"$orchestrator\", node_id=~\"$node_id\", app=~\"$app\", runner_id=~\"$runner_id\"}[5m]))",
+          "legendFormat": "{{app}} {{reason}}"
+        }
+      ],
+      "gridPos": {
+        "x": 8,
+        "y": 18,
+        "w": 8,
+        "h": 8
+      },
+      "id": 10
+    },
+    {
+      "description": "Activated sessions only, observed when they end.",
+      "type": "timeseries",
+      "title": "Session length",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "stacking": {
+              "mode": "none"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "histogram_quantile(0.5, sum by (app, le) (rate(livepeer_session_duration_seconds_bucket{orchestrator=~\"$orchestrator\", node_id=~\"$node_id\", app=~\"$app\", runner_id=~\"$runner_id\"}[5m])))",
+          "legendFormat": "{{app}} p50"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (app, le) (rate(livepeer_session_duration_seconds_bucket{orchestrator=~\"$orchestrator\", node_id=~\"$node_id\", app=~\"$app\", runner_id=~\"$runner_id\"}[5m])))",
+          "legendFormat": "{{app}} p95"
+        }
+      ],
+      "gridPos": {
+        "x": 16,
+        "y": 18,
+        "w": 8,
+        "h": 8
+      },
+      "id": 11
+    },
+    {
+      "type": "timeseries",
+      "title": "Failed requests to runners",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "custom": {
+            "stacking": {
+              "mode": "none"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "sum by (app, destination, outcome) (rate(livepeer_upstream_requests_total{orchestrator=~\"$orchestrator\", node_id=~\"$node_id\", app=~\"$app\", runner_id=~\"$runner_id\", outcome!~\"success|cancelled\"}[5m]))",
+          "legendFormat": "{{app}} {{destination}} {{outcome}}"
+        }
+      ],
+      "gridPos": {
+        "x": 0,
+        "y": 26,
+        "w": 8,
+        "h": 8
+      },
+      "id": 12
+    },
+    {
+      "type": "timeseries",
+      "title": "Stream errors (per 5 min)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "stacking": {
+              "mode": "normal"
+            },
+            "drawStyle": "bars"
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "sum by (app, protocol, outcome) (increase(livepeer_stream_errors_total{orchestrator=~\"$orchestrator\", node_id=~\"$node_id\", app=~\"$app\", runner_id=~\"$runner_id\"}[5m]))",
+          "legendFormat": "{{app}} {{protocol}} {{outcome}}"
+        }
+      ],
+      "gridPos": {
+        "x": 8,
+        "y": 26,
+        "w": 8,
+        "h": 8
+      },
+      "id": 13
+    },
+    {
+      "type": "timeseries",
+      "title": "Failed payments (per 5 min)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "stacking": {
+              "mode": "normal"
+            },
+            "drawStyle": "bars"
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "sum by (app, operation, outcome) (increase(livepeer_payment_operations_total{orchestrator=~\"$orchestrator\", node_id=~\"$node_id\", app=~\"$app\", runner_id=~\"$runner_id\", outcome!~\"success|cancelled\"}[5m]))",
+          "legendFormat": "{{app}} {{operation}} {{outcome}}"
+        }
+      ],
+      "gridPos": {
+        "x": 16,
+        "y": 26,
+        "w": 8,
+        "h": 8
+      },
+      "id": 14
+    },
+    {
+      "type": "row",
+      "title": "Runners",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "x": 0,
+        "y": 34,
+        "w": 24,
+        "h": 1
+      },
+      "id": 15
+    },
+    {
+      "type": "timeseries",
+      "title": "Runner events (per 5 min)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "stacking": {
+              "mode": "normal"
+            },
+            "drawStyle": "bars"
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "sum by (app, event) (increase(livepeer_runner_events_total{orchestrator=~\"$orchestrator\", node_id=~\"$node_id\", app=~\"$app\", runner_id=~\"$runner_id\"}[5m]))",
+          "legendFormat": "{{app}} {{event}}"
+        }
+      ],
+      "gridPos": {
+        "x": 0,
+        "y": 35,
+        "w": 8,
+        "h": 8
+      },
+      "id": 16
+    },
+    {
+      "type": "timeseries",
+      "title": "Runners ready",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "stacking": {
+              "mode": "none"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "sum by (app) (livepeer_runner_ready{orchestrator=~\"$orchestrator\", node_id=~\"$node_id\", app=~\"$app\", runner_id=~\"$runner_id\"})",
+          "legendFormat": "{{app}} ready"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "B",
+          "expr": "sum by (app) (livepeer_runner_registered{orchestrator=~\"$orchestrator\", node_id=~\"$node_id\", app=~\"$app\", runner_id=~\"$runner_id\"})",
+          "legendFormat": "{{app}} registered"
+        }
+      ],
+      "gridPos": {
+        "x": 8,
+        "y": 35,
+        "w": 8,
+        "h": 8
+      },
+      "id": 17
+    },
+    {
+      "description": "Runners that register over the heartbeat protocol. Static runners do not heartbeat.",
+      "type": "timeseries",
+      "title": "Time since runner heartbeat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "stacking": {
+              "mode": "none"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "max by (app, runner_id) (time() - livepeer_runner_last_heartbeat_timestamp_seconds{orchestrator=~\"$orchestrator\", node_id=~\"$node_id\", app=~\"$app\", runner_id=~\"$runner_id\"})",
+          "legendFormat": "{{app}} {{runner_id}}"
+        }
+      ],
+      "gridPos": {
+        "x": 16,
+        "y": 35,
+        "w": 8,
+        "h": 8
+      },
+      "id": 18
+    },
+    {
+      "type": "row",
+      "title": "Node events",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "x": 0,
+        "y": 43,
+        "w": 24,
+        "h": 1
+      },
+      "id": 19
+    },
+    {
+      "type": "timeseries",
+      "title": "Node events",
+      "datasource": {
+        "type": "victoriametrics-logs-datasource",
+        "uid": "victorialogs"
+      },
+      "description": "Runner lifecycle, session ends, runner request failures, payment problems.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "bars",
+            "stacking": {
+              "mode": "normal"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "victoriametrics-logs-datasource",
+            "uid": "victorialogs"
+          },
+          "refId": "A",
+          "expr": "{node_id=~\"$node_id\", namespace=\"livepeer\", container=\"orchestrator\"} orchestrator:~\"$orchestrator\" | unpack_logfmt fields (level, event, operation, outcome, reason, error_kind, app, app_id, runner_id, session_id) | filter (event:~\"^(runner_|session_|proxy_|payment_)\" or (event:=payment outcome:!=success)) app:~\"^($app)$\" runner_id:~\"^($runner_id)$\" | stats by (event, outcome) count() as events",
+          "queryType": "statsRange",
+          "legendFormat": "{{event}} {{outcome}}"
+        }
+      ],
+      "interval": "5m",
+      "gridPos": {
+        "x": 0,
+        "y": 44,
+        "w": 24,
+        "h": 6
+      },
+      "id": 20
+    },
+    {
+      "description": "The Node's own log lines for the events above. Expand a line for its parsed fields.",
+      "type": "logs",
+      "title": "Node event log",
+      "datasource": {
+        "type": "victoriametrics-logs-datasource",
+        "uid": "victorialogs"
+      },
+      "options": {
+        "showTime": true,
+        "wrapLogMessage": true,
+        "sortOrder": "Descending",
+        "enableLogDetails": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "victoriametrics-logs-datasource",
+            "uid": "victorialogs"
+          },
+          "refId": "A",
+          "expr": "{node_id=~\"$node_id\", namespace=\"livepeer\", container=\"orchestrator\"} orchestrator:~\"$orchestrator\" | unpack_logfmt fields (level, event, operation, outcome, reason, error_kind, app, app_id, runner_id, session_id) | filter (event:~\"^(runner_|session_|proxy_|payment_)\" or (event:=payment outcome:!=success)) app:~\"^($app)$\" runner_id:~\"^($runner_id)$\"",
+          "queryType": "instant",
+          "maxLines": 1000
+        }
+      ],
+      "gridPos": {
+        "x": 0,
+        "y": 50,
+        "w": 24,
+        "h": 12
+      },
+      "id": 21
+    },
+    {
+      "type": "row",
+      "title": "Session lookup",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "x": 0,
+        "y": 62,
+        "w": 24,
+        "h": 1
+      },
+      "id": 22
+    },
+    {
+      "description": "Every log line on the selected machines that contains the Session ID: Node, app output, host and Kubernetes events. Empty until a Session ID is entered.",
+      "type": "logs",
+      "title": "Session log",
+      "datasource": {
+        "type": "victoriametrics-logs-datasource",
+        "uid": "victorialogs"
+      },
+      "options": {
+        "showTime": true,
+        "wrapLogMessage": true,
+        "sortOrder": "Descending",
+        "enableLogDetails": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "victoriametrics-logs-datasource",
+            "uid": "victorialogs"
+          },
+          "refId": "A",
+          "expr": "{node_id=~\"$node_id\"} orchestrator:~\"$orchestrator\" \"$session\" | unpack_logfmt fields (level)",
+          "queryType": "instant",
+          "maxLines": 1000
+        }
+      ],
+      "gridPos": {
+        "x": 0,
+        "y": 63,
+        "w": 24,
+        "h": 14
+      },
+      "id": 23
+    }
+  ]
+}
