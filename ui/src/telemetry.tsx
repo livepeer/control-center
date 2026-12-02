@@ -11,7 +11,7 @@ import './telemetry.css'
 // HTML. This module is loaded on demand, with uPlot, when a view opens.
 
 type Series = { labels: Record<string, string>; values: (number | null)[] }
-type Panel = { id: string; series: Series[]; truncated?: boolean; error?: string }
+type Panel = { id: string; series: Series[] | null; truncated?: boolean; error?: string }
 type Grid = { range: string; start: number; end: number; step: number }
 type MetricsView = Grid & { node_id: string; panels: Panel[] }
 type LogLine = { time: string; message: string; source?: string; namespace?: string; pod?: string; container?: string; truncated?: boolean }
@@ -22,7 +22,10 @@ type Authority = (error: APIError) => void
 
 const metricRanges = [['1h', 'Last hour'], ['6h', 'Last 6 hours'], ['24h', 'Last 24 hours'], ['7d', 'Last 7 days']] as const
 const logRanges = [['15m', 'Last 15 minutes'], ['1h', 'Last hour'], ['6h', 'Last 6 hours'], ['24h', 'Last 24 hours']] as const
-const sourceNames: Record<string, string> = { app: 'Apps', system: 'System', host: 'Host', event: 'Kubernetes events' }
+// Maps, not objects: machines choose these values, and a value such as
+// "__proto__" must not reach Object.prototype.
+const sourceNames = new Map([['app', 'Apps'], ['system', 'System'], ['host', 'Host'], ['event', 'Kubernetes events']])
+const resourceNames = new Map([['cpu', 'CPU'], ['memory', 'Memory'], ['io', 'I/O']])
 const silentAfterSeconds = 300
 
 // Categorical slots in their validated order (light surface). A ninth series
@@ -123,7 +126,7 @@ const machineCharts: ChartSpec[] = [
   { title: 'Load average', description: 'Processes running or waiting to run', unit: 'number', panels: ['load'],
     label: (_, l) => `${l.average} average` },
   { title: 'Time stalled', description: 'Share of time tasks waited for CPU, memory or I/O', unit: 'percent', panels: ['pressure'],
-    label: (_, l) => ({ cpu: 'CPU', memory: 'Memory', io: 'I/O' })[l.resource] ?? l.resource },
+    label: (_, l) => resourceNames.get(l.resource) ?? l.resource },
   { title: 'CPU by pod', description: 'Cores used by the 20 busiest pods', unit: 'cores', panels: ['pod_cpu'],
     label: (_, l) => `${l.namespace}/${l.pod}` },
   { title: 'Memory by pod', description: 'Working set of the 20 largest pods', unit: 'bytes', panels: ['pod_memory'],
@@ -135,7 +138,7 @@ const machineCharts: ChartSpec[] = [
 ]
 
 const volumeChart: ChartSpec = { title: 'Log lines', description: 'Lines per interval, by source', unit: 'number', panels: ['volume'],
-  label: (_, l) => sourceNames[l.source] ?? (l.source || 'Unlabelled') }
+  label: (_, l) => sourceNames.get(l.source) ?? (l.source || 'Unlabelled') }
 
 // colorSeries assigns slots in order. Past eight series it keeps the seven
 // with the highest peaks, in label order, and sums the rest as one gray
@@ -151,7 +154,7 @@ function colorSeries(series: { label: string; values: (number | null)[] }[]): Ch
 
 function chartSeries(spec: ChartSpec, panels: Panel[]) {
   const selected = spec.panels.map(id => panels.find(p => p.id === id))
-  const series = selected.flatMap((panel, i) => panel?.series.map(s => ({ label: spec.label(spec.panels[i], s.labels) || 'Unlabelled', values: s.values })) ?? [])
+  const series = selected.flatMap((panel, i) => (panel?.series ?? []).map(s => ({ label: spec.label(spec.panels[i], s.labels) || 'Unlabelled', values: s.values })))
   return { series: colorSeries(series), unavailable: selected.some(p => !p || !!p.error), truncated: selected.some(p => p?.truncated) }
 }
 
@@ -277,7 +280,7 @@ function MachineLogs({ session, node, authorityFailure }: { session: Session; no
     <h4>Logs</h4>
     <form className="telemetry-filters" role="search" onSubmit={submit}>
       <RangePicker value={range} onChange={setRange} options={logRanges} disabled={v => !!search && v === '24h'} />
-      <label className="telemetry-field">Source<select value={source} onChange={e => setSource(e.target.value)}><option value="">All sources</option>{Object.entries(sourceNames).map(([v, label]) => <option key={v} value={v}>{label}</option>)}</select></label>
+      <label className="telemetry-field">Source<select value={source} onChange={e => setSource(e.target.value)}><option value="">All sources</option>{[...sourceNames].map(([v, label]) => <option key={v} value={v}>{label}</option>)}</select></label>
       <label className="telemetry-field log-search">Search<input type="search" value={draft} maxLength={256} placeholder="Text in the message" onChange={e => setDraft(e.target.value)} /></label>
       <button type="submit" className="telemetry-refresh"><Search size={13} />Search</button>
       {search && <button type="button" className="telemetry-refresh" onClick={() => { setDraft(''); setSearch('') }}>Clear search</button>}
@@ -292,7 +295,7 @@ function MachineLogs({ session, node, authorityFailure }: { session: Session; no
         <ol className={`log-lines${loading ? ' refreshing' : ''}`} aria-label="Log lines, newest first">{data.lines.map((line, i) => {
           const origin = [line.namespace, line.pod, line.container].filter(Boolean).join('/')
           return <li key={`${i}:${line.time}`}>
-            <div className="log-meta"><time dateTime={line.time}>{new Date(line.time).toLocaleString()}</time>{line.source && <span>{sourceNames[line.source] ?? line.source}</span>}{origin && <span>{origin}</span>}</div>
+            <div className="log-meta"><time dateTime={line.time}>{new Date(line.time).toLocaleString()}</time>{line.source && <span>{sourceNames.get(line.source) ?? line.source}</span>}{origin && <span>{origin}</span>}</div>
             <p className="log-message">{line.message}{line.truncated && <span className="muted"> … (shortened)</span>}</p>
           </li>
         })}</ol>}
@@ -321,10 +324,22 @@ export function FleetTelemetry({ session, address, machines, authorityFailure }:
   const { data, problem, loading, reload } = useTelemetry<FleetView>(session, path, authorityFailure)
   const names = new Map(machines.map(m => [m.node_id, m.hostname]))
   const series = (panel: string, node: string, direction?: string) =>
-    data?.panels.find(p => p.id === panel)?.series.find(s => s.labels.node_id === node && (!direction || s.labels.direction === direction))?.values ?? []
+    data?.panels.find(p => p.id === panel)?.series?.find(s => s.labels.node_id === node && (!direction || s.labels.direction === direction))?.values ?? []
   const failed = (panel: string) => !!data?.panels.find(p => p.id === panel)?.error
-  const seen = data?.machines.map(m => m.last_seen_seconds).filter((v): v is number => v != null) ?? []
-  const total = (field: 'restarts_1h' | 'oom_kills_1h') => data?.snapshot_error ? null : data?.machines.reduce((sum, m) => sum + (m[field] ?? 0), 0) ?? null
+  // A machine with no report in the last 7 days counts as silent.
+  const isSilent = (m: FleetMachine) => m.last_seen_seconds == null || m.last_seen_seconds >= silentAfterSeconds
+  const silentCount = data?.machines.filter(isSilent).length ?? 0
+  // Totals cover the machines that reported the counter, and say how many did not.
+  const total = (field: 'restarts_1h' | 'oom_kills_1h') => {
+    if (!data || data.snapshot_error) return null
+    const known = data.machines.map(m => m[field]).filter((v): v is number => v != null)
+    if (known.length === 0 && data.machines.length > 0) return null
+    return { sum: known.reduce((a, b) => a + b, 0), missing: data.machines.length - known.length }
+  }
+  const totalCell = (field: 'restarts_1h' | 'oom_kills_1h') => {
+    const t = total(field)
+    return <>{formatValue(t?.sum ?? null, 'number')}{!!t?.missing && <span className="fleet-stat-note">{t.missing} {t.missing === 1 ? 'machine' : 'machines'} without data</span>}</>
+  }
   const rangeName = metricRanges.find(([v]) => v === range)?.[1].toLowerCase() ?? range
   return <div className="telemetry fleet-telemetry">
     <div className="telemetry-filters">
@@ -335,10 +350,10 @@ export function FleetTelemetry({ session, address, machines, authorityFailure }:
     {!data && !problem && <p role="status">Loading fleet metrics…</p>}
     {data && <>
       <dl className={`fleet-stats${loading ? ' refreshing' : ''}`}>
-        <div><dt>Reporting</dt><dd>{data.snapshot_error ? '—' : `${seen.filter(v => v < silentAfterSeconds).length} of ${data.machines.length}`}</dd></div>
-        <div><dt>Silent for 5 minutes or more</dt><dd>{data.snapshot_error ? '—' : seen.filter(v => v >= silentAfterSeconds).length}</dd></div>
-        <div><dt>Container restarts, last hour</dt><dd>{formatValue(total('restarts_1h'), 'number')}</dd></div>
-        <div><dt>OOM kills, last hour</dt><dd>{formatValue(total('oom_kills_1h'), 'number')}</dd></div>
+        <div><dt>Reporting</dt><dd>{data.snapshot_error ? '—' : `${data.machines.length - silentCount} of ${data.machines.length}`}</dd></div>
+        <div><dt>Silent for 5 minutes or more</dt><dd>{data.snapshot_error ? '—' : silentCount}</dd></div>
+        <div><dt>Container restarts, last hour</dt><dd>{totalCell('restarts_1h')}</dd></div>
+        <div><dt>OOM kills, last hour</dt><dd>{totalCell('oom_kills_1h')}</dd></div>
       </dl>
       {data.snapshot_error && <p className="chart-note">Report times and counts are unavailable right now.</p>}
       {data.machines_truncated && <p className="chart-note">Showing the 100 newest machines.</p>}
@@ -347,18 +362,19 @@ export function FleetTelemetry({ session, address, machines, authorityFailure }:
           <thead><tr><th>MACHINE</th><th>LAST REPORT</th><th>CPU</th><th>MEMORY</th><th>ROOT DISK</th><th>NETWORK NOW</th><th>RESTARTS (1H)</th><th>OOM KILLS (1H)</th></tr></thead>
           <tbody>{data.machines.map(m => {
             const name = names.get(m.node_id) ?? m.node_id
-            const silent = m.last_seen_seconds != null && m.last_seen_seconds >= silentAfterSeconds
+            const silent = !data.snapshot_error && isSilent(m)
+            const snapshot = (value: number | null) => data.snapshot_error ? 'Unavailable' : formatValue(value, 'number')
             const usage = (panel: string, title: string) => {
               const values = series(panel, m.node_id)
               return <td>{failed(panel) ? 'Unavailable' : values.some(v => v != null) ? <div className="fleet-usage"><Sparkline values={values} max={1} label={`${title} on ${name} over the ${rangeName}`} /><span>{formatValue(latest(values), 'percent')}</span></div> : '—'}</td>
             }
             return <tr key={m.node_id}>
               <td><strong>{name}</strong><code>{m.node_id}</code></td>
-              <td>{silent ? <span className="fleet-silent"><CircleAlert size={13} aria-hidden="true" />Silent · {ago(m.last_seen_seconds)}</span> : ago(m.last_seen_seconds)}</td>
+              <td>{data.snapshot_error ? 'Unavailable' : silent ? <span className="fleet-silent"><CircleAlert size={13} aria-hidden="true" />Silent · {ago(m.last_seen_seconds)}</span> : ago(m.last_seen_seconds)}</td>
               {usage('cpu', 'CPU used')}{usage('memory', 'Memory used')}{usage('disk', 'Root disk used')}
               <td>{failed('network') ? 'Unavailable' : `In ${formatValue(latest(series('network', m.node_id, 'in')), 'bytesPerSecond')} · Out ${formatValue(latest(series('network', m.node_id, 'out')), 'bytesPerSecond')}`}</td>
-              <td>{formatValue(m.restarts_1h, 'number')}</td>
-              <td>{formatValue(m.oom_kills_1h, 'number')}</td>
+              <td>{snapshot(m.restarts_1h)}</td>
+              <td>{snapshot(m.oom_kills_1h)}</td>
             </tr>
           })}</tbody>
         </table></div>}

@@ -61,7 +61,7 @@ function fleet(range: string) {
   ] }
 }
 
-type State = { requests: URL[]; scripts: string[]; metricsFailure?: { status: number; json: object }; logsFailure?: { status: number; json: object } }
+type State = { requests: URL[]; scripts: string[]; metricsFailure?: { status: number; json: object }; logsFailure?: { status: number; json: object }; metricsBody?: object; logsBody?: object; fleetBody?: object }
 
 async function setup(page: Page) {
   const state: State = { requests: [], scripts: [] }
@@ -78,13 +78,13 @@ async function setup(page: Page) {
       case '/api/bootstrap-token': return route.fulfill({ json: { token: 'fixture', expires_at: new Date(Date.now() + 3600000).toISOString() } })
       case '/api/admin/overview': return route.fulfill({ json: { user_id: user, is_admin: false, administrators: [], machines: [] } })
       case '/api/machines': return route.fulfill({ json: { machines: [machine(node, 'worker-telemetry'), machine(second, 'second-worker')] } })
-      case '/api/machines/telemetry': state.requests.push(url); return route.fulfill({ json: fleet(range) })
+      case '/api/machines/telemetry': state.requests.push(url); return route.fulfill({ json: state.fleetBody ?? fleet(range) })
       case `/api/machines/${node}/telemetry/metrics`:
         state.requests.push(url)
-        return state.metricsFailure ? route.fulfill(state.metricsFailure) : route.fulfill({ json: metrics(range) })
+        return state.metricsFailure ? route.fulfill(state.metricsFailure) : route.fulfill({ json: state.metricsBody ?? metrics(range) })
       case `/api/machines/${node}/telemetry/logs`:
         state.requests.push(url)
-        return state.logsFailure ? route.fulfill(state.logsFailure) : route.fulfill({ json: logs(range) })
+        return state.logsFailure ? route.fulfill(state.logsFailure) : route.fulfill({ json: state.logsBody ?? logs(range) })
     }
     return route.fulfill({ status: 404, json: { error: 'Not found' } })
   })
@@ -177,6 +177,66 @@ test('telemetry errors stay within their views', async ({ page }) => {
   await section.locator('.telemetry-filters').first().getByRole('button', { name: 'Refresh' }).click()
   await expect(section.locator('figure canvas').first()).toBeVisible()
   await expect(section.getByText('Too many telemetry requests. Try again shortly.')).toHaveCount(0)
+})
+
+test('machine-chosen source names and malformed charts stay inside their views', async ({ page }) => {
+  const state = await setup(page)
+  const view = metrics('6h')
+  view.panels = view.panels.map(p => p.id === 'load' ? { id: 'load', series: null, error: 'unavailable' } : p) as typeof view.panels
+  state.metricsBody = view
+  const log = logs('1h')
+  log.volume = [{ labels: { source: '__proto__' }, values: wave(61, 5) }, { labels: { source: 'constructor' }, values: wave(61, 3) }]
+  log.lines = [
+    { time: new Date().toISOString(), message: 'from a proto source', source: '__proto__', namespace: 'apps', pod: 'web', container: 'app' },
+    { time: new Date(Date.now() - 1000).toISOString(), message: 'from a constructor source', source: 'constructor', namespace: 'apps', pod: 'web', container: 'app' },
+  ]
+  state.logsBody = log
+  await page.getByRole('button', { name: 'View status for worker-telemetry' }).click()
+  const section = page.getByRole('region', { name: 'Metrics and logs for worker-telemetry' })
+  const chart = (title: string) => section.locator('figure').filter({ has: page.getByRole('heading', { name: title, exact: true }) })
+  await expect(chart('Load average')).toContainText('Unavailable right now.')
+  await expect(chart('Host usage').locator('canvas')).toHaveCount(1)
+  await expect(chart('Log lines').getByRole('list', { name: 'Log lines series' }).getByRole('listitem')).toHaveText(['__proto__', 'constructor'])
+  const lines = section.getByRole('list', { name: 'Log lines, newest first' }).getByRole('listitem')
+  await expect(lines.first()).toContainText('__proto__')
+  await expect(lines.last()).toContainText('constructor')
+  await expect(page.getByText('Metrics and logs could not be shown.')).toHaveCount(0)
+})
+
+test('a failed telemetry download stays within its view', async ({ page }) => {
+  await setup(page)
+  await page.route('**/assets/telemetry-*', route => route.abort())
+  await page.getByRole('button', { name: 'View status for worker-telemetry' }).click()
+  await expect(page.getByRole('status').filter({ hasText: 'Metrics and logs could not be shown. Reload the page to try again.' })).toBeVisible()
+  // The rest of the console is still there.
+  await expect(page.getByRole('button', { name: 'View status for second-worker' })).toBeVisible()
+  await expect(page.getByText('Fleet metrics', { exact: true })).toBeVisible()
+})
+
+test('the fleet view counts machines without reports and keeps unknown values unknown', async ({ page }) => {
+  const state = await setup(page)
+  const view = fleet('6h')
+  view.machines = [
+    { node_id: node, last_seen_seconds: 12, restarts_1h: 1, oom_kills_1h: 0 },
+    { node_id: second, last_seen_seconds: null, restarts_1h: null, oom_kills_1h: null },
+  ] as typeof view.machines
+  state.fleetBody = view
+  await page.getByText('Fleet metrics', { exact: true }).click()
+  const panel = page.locator('.fleet-panel')
+  await expect(panel.getByRole('definition')).toHaveText(['1 of 2', '1', /^1/, /^0/])
+  await expect(panel.locator('.fleet-stat-note')).toHaveText(['1 machine without data', '1 machine without data'])
+  const rows = panel.locator('tbody').getByRole('row')
+  await expect(rows.last()).toContainText('Silent · No report in 7 days')
+
+  // When the snapshot itself fails, nothing is presented as a machine outage.
+  state.fleetBody = { ...view, snapshot_error: 'unavailable', machines: view.machines.map(m => ({ ...m, last_seen_seconds: null, restarts_1h: null, oom_kills_1h: null })) }
+  await panel.getByRole('button', { name: 'Refresh' }).click()
+  await expect(panel.getByText('Report times and counts are unavailable right now.')).toBeVisible()
+  await expect(panel.getByRole('definition')).toHaveText(['—', '—', '—', '—'])
+  await expect(rows.first()).not.toContainText('No report in 7 days')
+  await expect(rows.first().getByRole('cell').nth(1)).toHaveText('Unavailable')
+  await expect(rows.last().getByRole('cell').nth(6)).toHaveText('Unavailable')
+  await expect(panel.locator('.fleet-silent')).toHaveCount(0)
 })
 
 test('the fleet view lists each machine with its usage and report age', async ({ page }) => {

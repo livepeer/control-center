@@ -127,7 +127,8 @@ func (s *Server) fleetTelemetry(w http.ResponseWriter, r *http.Request) {
 // readFleetTelemetry reads the fleet charts and snapshot of one orchestrator,
 // keeping only the given machines.
 func (s *Server) readFleetTelemetry(ctx context.Context, orchestrator string, nodes []string, name string, span time.Duration) telemetryFleetView {
-	grid := newTelemetryGrid(s.currentTime(), span, metricStep(span))
+	now := s.currentTime()
+	grid := newTelemetryGrid(now, span, metricStep(span))
 	view := telemetryFleetView{OrchestratorAddress: orchestrator, Range: name, Start: grid.start, End: grid.end, Step: grid.step,
 		Panels: []telemetryPanel{}, Machines: []telemetryFleetMachine{}}
 	if len(nodes) == 0 {
@@ -141,6 +142,8 @@ func (s *Server) readFleetTelemetry(ctx context.Context, orchestrator string, no
 		enrolled[node] = true
 	}
 	filter := metricsFilter("orchestrator", orchestrator)
+	// The snapshot is as of now, not the chart's last grid point, which can be
+	// up to one step (42 minutes for 7d) earlier.
 	snapshot := make([]map[string]float64, len(fleetSnapshotQueries))
 	var snapshotErr error
 	var mu sync.Mutex
@@ -148,7 +151,7 @@ func (s *Server) readFleetTelemetry(ctx context.Context, orchestrator string, no
 	for i, q := range fleetSnapshotQueries {
 		wg.Go(func() {
 			body, err := s.telemetryQuery(ctx, s.params.TelemetryMetricsURL, "/api/v1/query", url.Values{
-				"query": {q.query}, "time": {strconv.FormatInt(grid.end, 10)}, "extra_filters[]": {filter},
+				"query": {q.query}, "time": {strconv.FormatInt(now.Unix(), 10)}, "extra_filters[]": {filter},
 			})
 			var values map[string]float64
 			if err == nil {

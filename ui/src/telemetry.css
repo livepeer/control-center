@@ -45,6 +45,7 @@
 .fleet-stats>div{padding:12px 14px;border:1px solid #e3e9da;border-radius:9px;background:#fff}
 .fleet-stats dt{font-size:10px;color:#778078}
 .fleet-stats dd{margin:6px 0 0;font-size:20px;font-weight:600;color:#2d3d28}
+.fleet-stat-note{display:block;margin-top:2px;font-size:10px;font-weight:400;color:#778078}
 .fleet-table td{vertical-align:middle}
 .fleet-table td strong{display:block;font-size:11px;font-weight:550;color:#526744}
 .fleet-table td code{display:block;margin-top:4px;font-size:8px;color:#9ca78f}

@@ -422,7 +422,8 @@ func (s *Server) metricPanels(ctx context.Context, panels []telemetryMetricPanel
 				result[i].Series, result[i].Truncated, err = matrixSeries(body, panel.labels, grid, cmp.Or(panel.limit, telemetryMaxSeries), nodes)
 			}
 			if err != nil {
-				result[i].Error = "unavailable"
+				// A failed chart keeps an empty series list, never null.
+				result[i].Series, result[i].Truncated, result[i].Error = []telemetrySeries{}, false, "unavailable"
 				s.telemetryWarn(diagnostics, telemetryReadFailure(err), node, "telemetry storage read failed", "panel", panel.id)
 			}
 		})

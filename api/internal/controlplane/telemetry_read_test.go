@@ -177,16 +177,21 @@ type telemetryReadUpstream struct {
 	mu       sync.Mutex
 	requests []url.URL
 	fail     string
+	garble   string   // queries containing this get a well-formed answer of the wrong type
 	nodes    []string // node IDs answered by per-machine (fleet) queries
 }
 
 func (u *telemetryReadUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	u.mu.Lock()
 	u.requests = append(u.requests, *r.URL)
-	fail, nodes := u.fail, u.nodes
+	fail, garble, nodes := u.fail, u.garble, u.nodes
 	u.mu.Unlock()
 	if fail != "" && (r.URL.Path == fail || strings.Contains(r.URL.Query().Get("query"), fail)) {
 		http.Error(w, "storage detail "+r.URL.RawQuery, http.StatusInternalServerError)
+		return
+	}
+	if garble != "" && strings.Contains(r.URL.Query().Get("query"), garble) {
+		io.WriteString(w, `{"status":"success","data":{"resultType":"vector","result":[]}}`)
 		return
 	}
 	byNode := strings.Contains(r.URL.Query().Get("query"), "by (node_id)")
@@ -235,6 +240,12 @@ func (u *telemetryReadUpstream) setNodes(nodes ...string) {
 func (u *telemetryReadUpstream) setFail(fail string) {
 	u.mu.Lock()
 	u.fail = fail
+	u.mu.Unlock()
+}
+
+func (u *telemetryReadUpstream) setGarble(garble string) {
+	u.mu.Lock()
+	u.garble = garble
 	u.mu.Unlock()
 }
 
@@ -385,6 +396,15 @@ func TestMachineTelemetryReadBoundaries(t *testing.T) {
 			t.Fatalf("panel %+v", p)
 		}
 	}
+	// An answer that cannot be decoded still yields an empty series list.
+	upstream.setFail("")
+	upstream.setGarble("node_load1")
+	w = request(t, s, "GET", metrics(a, ""), "session-a", nil)
+	requireStatus(t, w, 200)
+	if !strings.Contains(w.Body.String(), `{"id":"load","series":[],"error":"unavailable"}`) || strings.Contains(w.Body.String(), `"series":null`) {
+		t.Fatal("undecodable chart", w.Body.String())
+	}
+	upstream.setGarble("")
 	upstream.setFail("/select/logsql/hits")
 	w = request(t, s, "GET", logPath, "session-a", nil)
 	requireStatus(t, w, 200)
@@ -645,7 +665,12 @@ func TestFleetTelemetryReadBoundaries(t *testing.T) {
 	// A member reads its fleet. Storage is scoped to the orchestrator, the
 	// request cannot change that, and series of machines the orchestrator did
 	// not enroll are dropped.
+	// The clock sits 100 seconds past a 24h grid point (step 360s): charts end
+	// at the grid point, while the snapshot is taken now.
+	now := time.Unix(1796184000+100, 0)
+	s.now = func() time.Time { return now }
 	w := request(t, s, "GET", fleet(orchA, "&range=24h&node_id="+b+"&extra_filters[]="+url.QueryEscape(`{orchestrator="`+orchB+`"}`)), "session-a", nil)
+	s.now = nil
 	requireStatus(t, w, 200)
 	var view telemetryFleetView
 	if err := json.Unmarshal(w.Body.Bytes(), &view); err != nil || view.OrchestratorAddress != orchA || view.Step != 360 || len(view.Panels) != len(fleetMetricPanels) {
@@ -674,8 +699,9 @@ func TestFleetTelemetryReadBoundaries(t *testing.T) {
 	}
 	for _, r := range requests {
 		if q := r.Query(); len(q["extra_filters[]"]) != 1 || q.Get("extra_filters[]") != `{orchestrator="`+orchA+`"}` ||
-			(r.Path == "/api/v1/query_range" && q.Get("step") != "360s") {
-			t.Fatalf("unscoped query %s %v", r.Path, q)
+			(r.Path == "/api/v1/query_range" && (q.Get("step") != "360s" || q.Get("end") != "1796184000")) ||
+			(r.Path == "/api/v1/query" && q.Get("time") != "1796184100") {
+			t.Fatalf("unscoped or mistimed query %s %v", r.Path, q)
 		}
 	}
 	if !strings.Contains(logs.String(), "view=fleet_metrics user_id="+ownerA+" orchestrator="+orchA+" range=24h") {
