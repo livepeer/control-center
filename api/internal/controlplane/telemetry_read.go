@@ -32,7 +32,7 @@ import (
 const (
 	telemetryReadTimeout      = 10 * time.Second
 	telemetryReadSlots        = 4               // concurrent read requests per replica
-	telemetryReadParallel     = 4               // upstream queries per read request
+	telemetryReadParallel     = 4               // upstream queries at a time per read request
 	telemetryReadWait         = 5 * time.Second // longest wait for a read slot
 	telemetryReadRate         = 0.5             // sustained read requests per second per user
 	telemetryReadBurst        = 10
@@ -401,10 +401,9 @@ func metricsFilter(labels ...string) string {
 // metricPanels runs the panels in parallel. A panel that fails reports an
 // error on its own and does not fail the others. When nodes is set, series
 // for any other node_id are dropped.
-func (s *Server) metricPanels(ctx context.Context, panels []telemetryMetricPanel, filter string, grid telemetryGrid, nodes map[string]bool, diagnostics, node string) []telemetryPanel {
+func (s *Server) metricPanels(ctx context.Context, limit chan struct{}, panels []telemetryMetricPanel, filter string, grid telemetryGrid, nodes map[string]bool, diagnostics, node string) []telemetryPanel {
 	window := strconv.FormatInt(max(grid.step, int64(telemetryRateWindow/time.Second)), 10) + "s"
 	result := make([]telemetryPanel, len(panels))
-	limit := make(chan struct{}, telemetryReadParallel)
 	var wg sync.WaitGroup
 	for i, panel := range panels {
 		wg.Go(func() {
@@ -518,7 +517,7 @@ func (s *Server) readMachineMetrics(ctx context.Context, m Machine, name string,
 	grid := newTelemetryGrid(s.currentTime(), span, metricStep(span))
 	filter := metricsFilter("node_id", m.NodeID, "orchestrator", m.OrchestratorAddress)
 	return telemetryMetricsView{NodeID: m.NodeID, Range: name, Start: grid.start, End: grid.end, Step: grid.step,
-		Panels: s.metricPanels(ctx, machineMetricPanels, filter, grid, nil, "metrics_read", m.NodeID)}
+		Panels: s.metricPanels(ctx, make(chan struct{}, telemetryReadParallel), machineMetricPanels, filter, grid, nil, "metrics_read", m.NodeID)}
 }
 
 // telemetryLogQuery validates the log filters and builds the LogsQL filter.

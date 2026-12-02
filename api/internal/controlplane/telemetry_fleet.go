@@ -25,9 +25,6 @@ var fleetMetricPanels = []telemetryMetricPanel{
 		query: `1 - sum by (node_id) (node_memory_MemAvailable_bytes) / sum by (node_id) (node_memory_MemTotal_bytes)`},
 	{id: "disk", labels: []string{"node_id"}, limit: telemetryMaxFleetMachines,
 		query: `1 - sum by (node_id) (node_filesystem_avail_bytes{mountpoint="/"}) / sum by (node_id) (node_filesystem_size_bytes{mountpoint="/"})`},
-	{id: "network", labels: []string{"node_id", "direction"}, limit: 2 * telemetryMaxFleetMachines,
-		query: `label_set(sum by (node_id) (rate(container_network_receive_bytes_total{job="kubelet-cadvisor",id="/"}[{window}])), "direction", "in")
- or label_set(sum by (node_id) (rate(container_network_transmit_bytes_total{job="kubelet-cadvisor",id="/"}[{window}])), "direction", "out")`},
 }
 
 // fleetSnapshotQueries are instant values for each machine, as of now.
@@ -35,6 +32,8 @@ var fleetSnapshotQueries = []struct{ field, query string }{
 	{"last_seen_seconds", `max by (node_id) (time() - tlast_over_time(up{job="node-exporter"}[7d]))`},
 	{"restarts_1h", `sum by (node_id) (increase(kube_pod_container_status_restarts_total[1h]))`},
 	{"oom_kills_1h", `sum by (node_id) (increase(container_oom_events_total[1h]))`},
+	{"network_in_bytes_per_second", `sum by (node_id) (rate(container_network_receive_bytes_total{job="kubelet-cadvisor",id="/"}[5m]))`},
+	{"network_out_bytes_per_second", `sum by (node_id) (rate(container_network_transmit_bytes_total{job="kubelet-cadvisor",id="/"}[5m]))`},
 }
 
 type telemetryFleetMachine struct {
@@ -42,6 +41,8 @@ type telemetryFleetMachine struct {
 	LastSeenSeconds telemetrySample `json:"last_seen_seconds"`
 	Restarts1h      telemetrySample `json:"restarts_1h"`
 	OOMKills1h      telemetrySample `json:"oom_kills_1h"`
+	NetworkIn       telemetrySample `json:"network_in_bytes_per_second"`
+	NetworkOut      telemetrySample `json:"network_out_bytes_per_second"`
 }
 
 type telemetryFleetView struct {
@@ -148,8 +149,12 @@ func (s *Server) readFleetTelemetry(ctx context.Context, orchestrator string, no
 	var snapshotErr error
 	var mu sync.Mutex
 	var wg sync.WaitGroup
+	// Snapshot and chart queries share one read's upstream concurrency.
+	limit := make(chan struct{}, telemetryReadParallel)
 	for i, q := range fleetSnapshotQueries {
 		wg.Go(func() {
+			limit <- struct{}{}
+			defer func() { <-limit }()
 			body, err := s.telemetryQuery(ctx, s.params.TelemetryMetricsURL, "/api/v1/query", url.Values{
 				"query": {q.query}, "time": {strconv.FormatInt(now.Unix(), 10)}, "extra_filters[]": {filter},
 			})
@@ -165,7 +170,7 @@ func (s *Server) readFleetTelemetry(ctx context.Context, orchestrator string, no
 			}
 		})
 	}
-	view.Panels = s.metricPanels(ctx, fleetMetricPanels, filter, grid, enrolled, "fleet_read", "")
+	view.Panels = s.metricPanels(ctx, limit, fleetMetricPanels, filter, grid, enrolled, "fleet_read", "")
 	wg.Wait()
 	if snapshotErr != nil {
 		view.SnapshotError = "unavailable"
@@ -179,7 +184,8 @@ func (s *Server) readFleetTelemetry(ctx context.Context, orchestrator string, no
 	}
 	for _, node := range nodes {
 		view.Machines = append(view.Machines, telemetryFleetMachine{NodeID: node,
-			LastSeenSeconds: value(0, node), Restarts1h: value(1, node), OOMKills1h: value(2, node)})
+			LastSeenSeconds: value(0, node), Restarts1h: value(1, node), OOMKills1h: value(2, node),
+			NetworkIn: value(3, node), NetworkOut: value(4, node)})
 	}
 	return view
 }

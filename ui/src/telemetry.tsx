@@ -16,7 +16,7 @@ type Grid = { range: string; start: number; end: number; step: number }
 type MetricsView = Grid & { node_id: string; panels: Panel[] }
 type LogLine = { time: string; message: string; source?: string; namespace?: string; pod?: string; container?: string; truncated?: boolean }
 type LogsView = Grid & { node_id: string; volume: Series[]; volume_error?: string; lines: LogLine[]; limit_reached: boolean }
-type FleetMachine = { node_id: string; last_seen_seconds: number | null; restarts_1h: number | null; oom_kills_1h: number | null }
+type FleetMachine = { node_id: string; last_seen_seconds: number | null; restarts_1h: number | null; oom_kills_1h: number | null; network_in_bytes_per_second: number | null; network_out_bytes_per_second: number | null }
 type FleetView = Grid & { orchestrator_address: string; panels: Panel[]; machines: FleetMachine[]; machines_truncated?: boolean; snapshot_error?: string }
 type Authority = (error: APIError) => void
 
@@ -323,8 +323,8 @@ export function FleetTelemetry({ session, address, machines, authorityFailure }:
   const path = `/api/machines/telemetry?${new URLSearchParams({ orchestrator_address: address, range })}`
   const { data, problem, loading, reload } = useTelemetry<FleetView>(session, path, authorityFailure)
   const names = new Map(machines.map(m => [m.node_id, m.hostname]))
-  const series = (panel: string, node: string, direction?: string) =>
-    data?.panels.find(p => p.id === panel)?.series?.find(s => s.labels.node_id === node && (!direction || s.labels.direction === direction))?.values ?? []
+  const series = (panel: string, node: string) =>
+    data?.panels.find(p => p.id === panel)?.series?.find(s => s.labels.node_id === node)?.values ?? []
   const failed = (panel: string) => !!data?.panels.find(p => p.id === panel)?.error
   // A machine with no report in the last 7 days counts as silent.
   const isSilent = (m: FleetMachine) => m.last_seen_seconds == null || m.last_seen_seconds >= silentAfterSeconds
@@ -372,7 +372,7 @@ export function FleetTelemetry({ session, address, machines, authorityFailure }:
               <td><strong>{name}</strong><code>{m.node_id}</code></td>
               <td>{data.snapshot_error ? 'Unavailable' : silent ? <span className="fleet-silent"><CircleAlert size={13} aria-hidden="true" />Silent · {ago(m.last_seen_seconds)}</span> : ago(m.last_seen_seconds)}</td>
               {usage('cpu', 'CPU used')}{usage('memory', 'Memory used')}{usage('disk', 'Root disk used')}
-              <td>{failed('network') ? 'Unavailable' : `In ${formatValue(latest(series('network', m.node_id, 'in')), 'bytesPerSecond')} · Out ${formatValue(latest(series('network', m.node_id, 'out')), 'bytesPerSecond')}`}</td>
+              <td>{data.snapshot_error ? 'Unavailable' : m.network_in_bytes_per_second == null && m.network_out_bytes_per_second == null ? '—' : `In ${formatValue(m.network_in_bytes_per_second, 'bytesPerSecond')} · Out ${formatValue(m.network_out_bytes_per_second, 'bytesPerSecond')}`}</td>
               <td>{snapshot(m.restarts_1h)}</td>
               <td>{snapshot(m.oom_kills_1h)}</td>
             </tr>

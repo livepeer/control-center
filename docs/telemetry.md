@@ -121,14 +121,14 @@ The console shows a machine's metrics and logs below its status (**View status**
 | --- | --- | --- |
 | `GET /api/machines/<NODE_ID>/telemetry/metrics?range=` | Members of the enrolling orchestrator, and administrators | Host CPU, memory, root disk, network, load and stalled time; the 20 busiest pods by CPU and memory; container restarts; app calls; ingress requests. `range` is `1h`, `6h` (default), `24h` or `7d`. |
 | `GET /api/machines/<NODE_ID>/telemetry/logs?range=&source=&q=&limit=` | Same | The newest matching lines (`limit`, 200 by default, at most 500) and line counts by source. `range` is `15m`, `1h` (default), `6h` or `24h`. |
-| `GET /api/machines/telemetry?orchestrator_address=&range=` | Members of that orchestrator | Per machine, for up to 100 machines: CPU, memory, root disk and network over `range`, seconds since it last reported, and container restarts and OOM kills in the last hour |
+| `GET /api/machines/telemetry?orchestrator_address=&range=` | Members of that orchestrator | Per machine, for up to 100 machines: CPU, memory and root disk over `range`; and, as of now, seconds since it last reported, network receive and send rates (5-minute average), and container restarts and OOM kills in the last hour |
 
 Anyone else gets the same `404` as for an unknown machine, or `403` for another orchestrator's fleet. With `TelemetryEnabled = false` the endpoints return `404` `telemetry_disabled`.
 
 - **Scoping:** the API runs fixed queries built from the Grafana dashboards. The machine and orchestrator come from the enrollment record, never from the request. VictoriaMetrics (`extra_filters[]`) and VictoriaLogs (`extra_stream_filters`, `extra_filters`) enforce them on every query. The fleet view also drops series of machines the orchestrator did not enroll.
 - **Log filters:** `source` is `system`, `app`, `host` or `event`. `q` is matched literally, ignoring case: at most 256 characters on one line, with ranges up to `6h`.
 - **Machine text:** machines control the labels and lines they push. Responses keep only each chart's own labels, remove terminal escape sequences, control characters and bidirectional formatting, and cap each chart at 20 series and each message at 4096 characters. The console renders this text only as plain text.
-- **Limits:** each user may make up to 10 reads in a burst, then one every 2 seconds (`429` with `Retry-After`). Each API replica runs 4 reads at a time (`503` `telemetry_busy`), with a 10-second storage timeout and a 10 MiB response cap.
+- **Limits:** each user may make up to 10 reads in a burst, then one every 2 seconds (`429` with `Retry-After`). Each API replica runs 4 reads at a time (`503` `telemetry_busy`), and each read makes at most 4 storage queries at a time, with a 10-second storage timeout and a 10 MiB response cap.
 - **Audit:** API logs record each read as `telemetry read`, with the view, user, machine or orchestrator, range, log source, and whether there was a search. The search text is never logged.
 
 ## Diagnose telemetry

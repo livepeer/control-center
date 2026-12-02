@@ -179,13 +179,24 @@ type telemetryReadUpstream struct {
 	fail     string
 	garble   string   // queries containing this get a well-formed answer of the wrong type
 	nodes    []string // node IDs answered by per-machine (fleet) queries
+	delay    time.Duration
+	inflight int
+	peak     int // most requests in flight at once
 }
 
 func (u *telemetryReadUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	u.mu.Lock()
 	u.requests = append(u.requests, *r.URL)
-	fail, garble, nodes := u.fail, u.garble, u.nodes
+	fail, garble, nodes, delay := u.fail, u.garble, u.nodes, u.delay
+	u.inflight++
+	u.peak = max(u.peak, u.inflight)
 	u.mu.Unlock()
+	defer func() {
+		u.mu.Lock()
+		u.inflight--
+		u.mu.Unlock()
+	}()
+	time.Sleep(delay)
 	if fail != "" && (r.URL.Path == fail || strings.Contains(r.URL.Query().Get("query"), fail)) {
 		http.Error(w, "storage detail "+r.URL.RawQuery, http.StatusInternalServerError)
 		return
@@ -241,6 +252,19 @@ func (u *telemetryReadUpstream) setFail(fail string) {
 	u.mu.Lock()
 	u.fail = fail
 	u.mu.Unlock()
+}
+
+// setDelay holds each answer for d and resets the in-flight peak.
+func (u *telemetryReadUpstream) setDelay(d time.Duration) {
+	u.mu.Lock()
+	u.delay, u.peak = d, 0
+	u.mu.Unlock()
+}
+
+func (u *telemetryReadUpstream) peakInflight() int {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.peak
 }
 
 func (u *telemetryReadUpstream) setGarble(garble string) {
@@ -683,7 +707,7 @@ func TestFleetTelemetryReadBoundaries(t *testing.T) {
 	}
 	listed := map[string]bool{}
 	for _, m := range view.Machines {
-		listed[m.NodeID] = m.LastSeenSeconds == 42
+		listed[m.NodeID] = m.LastSeenSeconds == 42 && m.NetworkIn == 42 && m.NetworkOut == 42
 	}
 	if len(view.Machines) != 2 || !listed[a1] || !listed[a2] {
 		t.Fatal("machines", view.Machines)
@@ -707,6 +731,15 @@ func TestFleetTelemetryReadBoundaries(t *testing.T) {
 	if !strings.Contains(logs.String(), "view=fleet_metrics user_id="+ownerA+" orchestrator="+orchA+" range=24h") {
 		t.Fatal("missing read audit", logs.String())
 	}
+
+	// Snapshot and chart queries share the read's upstream concurrency.
+	upstream.setDelay(30 * time.Millisecond)
+	requireStatus(t, request(t, s, "GET", fleet(orchA, ""), "session-a", nil), 200)
+	if peak := upstream.peakInflight(); peak > telemetryReadParallel || peak < 2 {
+		t.Fatal("fleet read upstream concurrency", peak)
+	}
+	upstream.setDelay(0)
+	upstream.take()
 
 	// Only members read a fleet; administrators use the administration views.
 	requireCode(t, request(t, s, "GET", fleet(orchA, ""), "session-b", nil), 403, "orchestrator_access_required")

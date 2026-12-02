@@ -53,11 +53,10 @@ function fleet(range: string) {
   const g = grid(range)
   const usage = (scale: number) => [node, second].map((id, i) => ({ labels: { node_id: id }, values: wave(g.points, scale, i / 4) }))
   return { orchestrator_address: address, ...g, machines: [
-    { node_id: node, last_seen_seconds: 12, restarts_1h: 1, oom_kills_1h: 0 },
-    { node_id: second, last_seen_seconds: 900, restarts_1h: 2, oom_kills_1h: 1 },
+    { node_id: node, last_seen_seconds: 12, restarts_1h: 1, oom_kills_1h: 0, network_in_bytes_per_second: 1048576, network_out_bytes_per_second: 204800 },
+    { node_id: second, last_seen_seconds: 900, restarts_1h: 2, oom_kills_1h: 1, network_in_bytes_per_second: null, network_out_bytes_per_second: null },
   ], panels: [
     { id: 'cpu', series: usage(0.5) }, { id: 'memory', series: usage(0.3) }, { id: 'disk', series: usage(0.1) },
-    { id: 'network', series: [node, second].flatMap(id => [{ labels: { node_id: id, direction: 'in' }, values: wave(g.points, 1e6) }, { labels: { node_id: id, direction: 'out' }, values: wave(g.points, 2e5) }]) },
   ] }
 }
 
@@ -217,8 +216,8 @@ test('the fleet view counts machines without reports and keeps unknown values un
   const state = await setup(page)
   const view = fleet('6h')
   view.machines = [
-    { node_id: node, last_seen_seconds: 12, restarts_1h: 1, oom_kills_1h: 0 },
-    { node_id: second, last_seen_seconds: null, restarts_1h: null, oom_kills_1h: null },
+    { node_id: node, last_seen_seconds: 12, restarts_1h: 1, oom_kills_1h: 0, network_in_bytes_per_second: 1048576, network_out_bytes_per_second: 0 },
+    { node_id: second, last_seen_seconds: null, restarts_1h: null, oom_kills_1h: null, network_in_bytes_per_second: null, network_out_bytes_per_second: null },
   ] as typeof view.machines
   state.fleetBody = view
   await page.getByText('Fleet metrics', { exact: true }).click()
@@ -229,12 +228,13 @@ test('the fleet view counts machines without reports and keeps unknown values un
   await expect(rows.last()).toContainText('Silent · No report in 7 days')
 
   // When the snapshot itself fails, nothing is presented as a machine outage.
-  state.fleetBody = { ...view, snapshot_error: 'unavailable', machines: view.machines.map(m => ({ ...m, last_seen_seconds: null, restarts_1h: null, oom_kills_1h: null })) }
+  state.fleetBody = { ...view, snapshot_error: 'unavailable', machines: view.machines.map(m => ({ ...m, last_seen_seconds: null, restarts_1h: null, oom_kills_1h: null, network_in_bytes_per_second: null, network_out_bytes_per_second: null })) }
   await panel.getByRole('button', { name: 'Refresh' }).click()
   await expect(panel.getByText('Report times and counts are unavailable right now.')).toBeVisible()
   await expect(panel.getByRole('definition')).toHaveText(['—', '—', '—', '—'])
   await expect(rows.first()).not.toContainText('No report in 7 days')
   await expect(rows.first().getByRole('cell').nth(1)).toHaveText('Unavailable')
+  await expect(rows.first().getByRole('cell').nth(5)).toHaveText('Unavailable')
   await expect(rows.last().getByRole('cell').nth(6)).toHaveText('Unavailable')
   await expect(panel.locator('.fleet-silent')).toHaveCount(0)
 })
@@ -252,6 +252,9 @@ test('the fleet view lists each machine with its usage and report age', async ({
   await expect(rows.first()).toContainText('12 s ago')
   await expect(rows.last()).toContainText('second-worker')
   await expect(rows.last()).toContainText('Silent · 15 min ago')
+  // Network is the current rate; a machine without recent traffic data shows none.
+  await expect(rows.first().getByRole('cell').nth(5)).toHaveText('In 1.0 MiB/s · Out 200 KiB/s')
+  await expect(rows.last().getByRole('cell').nth(5)).toHaveText('—')
   await expect(rows.first().getByRole('img', { name: 'CPU used on worker-telemetry over the last 6 hours' })).toBeVisible()
   await panel.getByLabel('Time range').selectOption('7d')
   await expect.poll(() => last(state, '/api/machines/telemetry')?.searchParams.get('range')).toBe('7d')
