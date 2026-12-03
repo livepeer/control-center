@@ -1,5 +1,5 @@
 import { mockSecrets, secretsURL } from './secrets-fixture'
-import { test, expect } from '@playwright/test'
+import { test, expect } from './fixtures'
 import type { Page, Route } from '@playwright/test'
 import type { MachineObservation } from '../src/machine-status'
 import type { ReadinessEvidence } from '../src/readiness'
@@ -92,6 +92,7 @@ test('fleet actions open separate machine pages and link back to the fleet', asy
   const state = await setup(page, true, 'observed', false, false)
   const apps = page.getByRole('heading', { name: 'Apps on worker-status', level: 1 })
   const runtime = page.getByRole('heading', { name: 'Runtime status on worker-status', level: 1 })
+  const telemetry = page.getByRole('region', { name: 'Metrics and logs for worker-status' })
   const fleet = page.getByRole('heading', { name: 'Machine fleet' })
 
   await page.getByRole('link', { name: 'Manage apps for worker-status' }).click()
@@ -100,6 +101,7 @@ test('fleet actions open separate machine pages and link back to the fleet', asy
   await expect(page.getByText('No app assignments.', { exact: true })).toBeVisible()
   await expect(fleet).toHaveCount(0)
   await expect(runtime).toHaveCount(0)
+  await expect(telemetry).toHaveCount(0)
   expect(state.statusNodes).toEqual([])
 
   await page.getByRole('link', { name: 'Back to machine fleet' }).click()
@@ -111,6 +113,7 @@ test('fleet actions open separate machine pages and link back to the fleet', asy
   await page.getByRole('link', { name: 'Runtime status for worker-status' }).click()
   await expect(page).toHaveURL(`/admin/machines/${node}/status`)
   await expect(runtime).toBeInViewport()
+  await expect(telemetry).toBeVisible()
   await expect(fleet).toHaveCount(0)
   await expect(apps).toHaveCount(0)
   await expect.poll(() => state.statusNodes).toEqual([node])

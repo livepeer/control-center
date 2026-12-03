@@ -5,6 +5,9 @@ interface ImportMetaEnv {
   readonly VITE_CONTROLCENTER_API_URL?: string
 }
 
+/** Origins this build's Content-Security-Policy allows the console to fetch; empty in development. */
+declare const __CONTROLCENTER_CONNECT_SRC__: string[]
+
 interface ImportMeta {
   readonly env: ImportMetaEnv
 }

@@ -179,7 +179,7 @@
             "uid": "victoriametrics"
           },
           "refId": "A",
-          "expr": "max by (node_id, orchestrator) (time() - tlast_over_time(up{job=\"node-exporter\", orchestrator=~\"$orchestrator\"}[7d]))",
+          "expr": "time() - max by (node_id, orchestrator) (tlast_over_time(up{job=\"node-exporter\", orchestrator=~\"$orchestrator\"}[7d]))",
           "instant": true,
           "format": "table"
         },

@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from 'react'
+import { Suspense, useEffect, useRef, useState } from 'react'
 import type { Session } from '@supabase/supabase-js'
 import { ArrowLeft } from 'lucide-react'
 import { api, APIError } from './api'
 import { Catalog } from './catalog'
 import { MachineApps } from './machine-apps'
 import { MachineStatus, MachineReadinessBadge, type MachineReadinessSummary } from './machine-status'
+import { MachineTelemetry } from './telemetry-lazy'
 
 type Grant = { grant_id: string; email: string; user_id: string | null; current_email: string | null; revision: number; state: 'pending' | 'bound' | 'account_missing' }
 type FleetMachine = MachineReadinessSummary & { node_id: string; hostname: string; orchestrator_address: string; k3s_version: string; created_at: string }
@@ -115,12 +116,18 @@ export function Administration({ session, machineView }: { session: Session; mac
   const accessUnavailable = accessProblem || problem || 'Administrator access is unavailable. Retrying automatically.'
   if (machineView) {
     const machine = capability === 'admin' ? machines.find(machine => machine.node_id === machineView.nodeID) : undefined
+    const statusAuthorityFailure = (error: APIError) => { invalidate('ordinary'); setAccessProblem(error.message) }
     return <>
       <a href="/#machine-fleet" className="button fleet-action"><ArrowLeft size={15} aria-hidden="true" />Back to machine fleet</a>
       {machine ? (
         machineView.showApps && !machine.terminal
           ? <MachineApps session={session} machine={machine} authorityFailure={error => { invalidate(error.status === 503 ? 'unavailable' : 'ordinary'); setAccessProblem(error.message) }} />
-          : <MachineStatus standalone session={session} machine={machine} authorityFailure={error => { invalidate('ordinary'); setAccessProblem(error.message) }} />
+          : <>
+            <MachineStatus standalone session={session} machine={machine} authorityFailure={statusAuthorityFailure} />
+            <Suspense fallback={<p className="muted" role="status">Loading metrics and logs…</p>}>
+              <MachineTelemetry session={session} machine={machine} authorityFailure={statusAuthorityFailure} />
+            </Suspense>
+          </>
       ) : capability === 'loading' ? <p className="notice" role="status">Loading machine…</p> : <div className="notice error" role="alert">
         {capability === 'unavailable' ? accessUnavailable : capability === 'ordinary' ? 'Administrator access is required.' : 'This enrollment is no longer in the machine fleet.'}
       </div>}

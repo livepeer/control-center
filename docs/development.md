@@ -18,9 +18,9 @@ Open [http://localhost:5173](http://localhost:5173). Migrations run on startup.
 
 The local example sets `DevelopmentHTTP = true` with a separate DB and fresh enrollments. For local enrollment tests, bind the API on the private dev network, set `PublicAPIURL` to the HTTP URL reachable by hosts and Pods, and run bootstrap with matching `LIVEPEER_API_URL` and `LIVEPEER_ALLOW_DEVELOPMENT_HTTP=1`.
 
-Vite proxies `/api` to the local API. Production builds use `VITE_CONTROLCENTER_API_URL` from [`ui/production.env`](../ui/production.env) by default. Add the **UI origin** to the API's `AllowedOrigins`.
+Vite proxies `/api` to the local API. Production builds use `VITE_CONTROLCENTER_API_URL`, `VITE_CONTROLCENTER_SECRETS_URL` and `VITE_SUPABASE_URL` from [`ui/production.env`](../ui/production.env) by default, and the generated `_headers` Content-Security-Policy allows the browser to fetch only those origins. Add the **UI origin** to the API's `AllowedOrigins`.
 
-To test the deployed SPA fallback, `_headers`, and bootstrap routes with local R2, build the UI and run `npx wrangler dev --env-file /dev/null` in `ui/`.
+To test the deployed SPA fallback, generated `_headers`, and bootstrap routes with local R2, build the UI and run `npx wrangler dev --env-file /dev/null` in `ui/`.
 
 ## Run checks and CI
 
@@ -32,7 +32,7 @@ npm --prefix ui run test:worker
 ```
 
 - **Database tests** — need `TEST_DATABASE_URL` for a disposable PostgreSQL with DB and test-role creation privileges (skipped when unset).
-- **Browser tests** — run Chrome with mocks.
+- **Browser tests** — run Chrome with mocks against a test build served by `vite preview` on port `4173` with its generated `_headers`. Any Content-Security-Policy violation fails the test.
 - **Real-process tests** — set `NODE_BINARY` and `LIVEPEER_NODE_TEST_BINARY` to the compatible Node binary (Flux/gVisor cluster tests are opt-in).
 
 [CI](../.github/workflows/ci.yml) runs on PRs, `main` pushes, and manual dispatch. Hidden-file checks allow `.github/`, `.gitignore`, and `.dockerignore` and reject other dot-prefixed tracked paths, including inside `.github/`.

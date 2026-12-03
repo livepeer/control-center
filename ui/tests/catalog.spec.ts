@@ -1,5 +1,5 @@
 import { mockSecrets, secretsURL } from './secrets-fixture'
-import { test, expect } from '@playwright/test'
+import { test, expect } from './fixtures'
 import type { Page, Route } from '@playwright/test'
 
 const id = '11111111-1111-4111-8111-111111111111'

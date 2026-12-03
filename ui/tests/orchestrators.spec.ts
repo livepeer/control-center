@@ -1,8 +1,9 @@
 import { enrollmentToken } from './secrets-fixture'
-import { test, expect } from '@playwright/test'
+import { test, expect } from './fixtures'
 import type { Page, Route } from '@playwright/test'
 import { createHash, generateKeyPairSync, sign } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
+import { uiOrigin } from './ui-origin'
 
 const a = '0x1111111111111111111111111111111111111111'
 const b = '0x2222222222222222222222222222222222222222'
@@ -54,7 +55,7 @@ async function setup(page: Page, { empty = false, admin = false, hold = false, s
   const service={origin:'https://secrets.test',public_key:identity.publicKey.export({type:'spki',format:'der'}).subarray(-32).toString('base64')}
   await page.route('https://secrets.test/**',route=>{
     const req=route.request(),url=new URL(req.url()),address=url.searchParams.get('orchestrator_address')!
-    const headers={'Access-Control-Allow-Origin':'http://localhost:5173','Access-Control-Allow-Headers':'authorization,content-type','Access-Control-Allow-Methods':'GET,POST,PUT,DELETE,OPTIONS','Access-Control-Expose-Headers':'X-Livepeer-Service-Signature'}
+    const headers={'Access-Control-Allow-Origin':uiOrigin,'Access-Control-Allow-Headers':'authorization,content-type','Access-Control-Allow-Methods':'GET,POST,PUT,DELETE,OPTIONS','Access-Control-Expose-Headers':'X-Livepeer-Service-Signature'}
     if(req.method()==='OPTIONS')return route.fulfill({status:204,headers})
     const reply=(body:unknown,status=200)=>{
       const raw=JSON.stringify(body),digest=hash(canonical([req.method(),url.pathname+url.search,hash(req.postData()||'')]))

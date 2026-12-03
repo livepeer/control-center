@@ -1,5 +1,6 @@
 import type { Page } from '@playwright/test'
 import { createHash, generateKeyPairSync, sign } from 'node:crypto'
+import { uiOrigin } from './ui-origin'
 
 export const secretsURL = 'https://controlcenter-secrets.livepeer.live'
 const setupToken = 'setup.grant.signature'
@@ -16,7 +17,7 @@ export async function mockSecrets(page: Page) {
   await page.route('**/api/operator/apps?**', route => route.fulfill({ json: { apps: [] } }))
   await page.route(`${secretsURL}/**`, route => {
     const req = route.request(), url = new URL(req.url())
-    const headers = { 'Access-Control-Allow-Origin': 'http://localhost:5173', 'Access-Control-Allow-Headers': 'authorization,content-type', 'Access-Control-Allow-Methods': 'GET,POST,OPTIONS', 'Access-Control-Expose-Headers': 'X-Livepeer-Service-Signature' }
+    const headers = { 'Access-Control-Allow-Origin': uiOrigin, 'Access-Control-Allow-Headers': 'authorization,content-type', 'Access-Control-Allow-Methods': 'GET,POST,OPTIONS', 'Access-Control-Expose-Headers': 'X-Livepeer-Service-Signature' }
     if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers })
     const body = url.pathname === '/v1/enrollment-grants' ? { token: setupToken, expires_at: new Date(Date.now() + 3600000).toISOString(), service } : { secrets: [] }
     const raw = JSON.stringify(body), digest = hash(canonical([req.method(), url.pathname + url.search, hash(req.postData() || '')]))

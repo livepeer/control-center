@@ -1,6 +1,7 @@
 import { mockSecrets, secretsURL } from './secrets-fixture'
-import { test, expect } from '@playwright/test'
+import { test, expect } from './fixtures'
 import type { Page, Route } from '@playwright/test'
+import { uiOrigin } from './ui-origin'
 
 const owner = '11111111-1111-4111-8111-111111111111'
 const r1 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', r2 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
@@ -23,7 +24,7 @@ async function setup(page: Page) {
     const path = new URL(route.request().url()).pathname, method = route.request().method()
     if (path === '/api/orchestrators') return route.fulfill({ json: { orchestrators: [{ address: '0x1111111111111111111111111111111111111111', display_name: 'Test orchestrator' }] } })
     if (path === '/api/config') return route.fulfill({ json: { supabase_url: 'http://auth.test', supabase_publishable_key: 'fixture' } })
-    if (path === '/api/operator/config') return route.fulfill({ json: { public_api_url: 'http://localhost:5173', secrets_url: secretsURL } })
+    if (path === '/api/operator/config') return route.fulfill({ json: { public_api_url: uiOrigin, secrets_url: secretsURL } })
     if (path === '/api/admin/overview') return route.fulfill({ json: { user_id: owner, is_admin: state.admin, administrators: [], machines: [{ node_id: node, hostname: 'worker-apps', orchestrator_address: owner, k3s_version: 'v1.37.2+k3s1', created_at: '2026-11-07T00:00:00Z', last_config_fetch_at: null }] } })
     if (path === '/api/machines') return route.fulfill({ json: { machines: [] } })
     if (path === '/api/admin/apps') return route.fulfill({ json: { apps: [{ name: 'whoami', head: revision(r2, 2), active_revision_count: 2 }], payment_mode: 'offchain', next_after_name: null } })

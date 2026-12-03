@@ -31,6 +31,7 @@ name: Deploy UI
 #     JavaScript that seals operator secrets; keep it in this environment.
 #   - Variable CLOUDFLARE_ACCOUNT_ID.
 #   - Optional variable CONTROLCENTER_API_URL (default in ui/production.env).
+#     The secrets and Supabase origins in ui/production.env still apply.
 
 on:
   workflow_dispatch:

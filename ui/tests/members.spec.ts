@@ -1,6 +1,7 @@
-import { test, expect } from '@playwright/test'
+import { test, expect } from './fixtures'
 import type { Page, Route } from '@playwright/test'
 import { mockSecrets, secretsURL } from './secrets-fixture'
+import { uiOrigin } from './ui-origin'
 
 const a = '0x1111111111111111111111111111111111111111'
 const b = '0x2222222222222222222222222222222222222222'
@@ -26,7 +27,7 @@ async function setup(page: Page, { signedIn = true, empty = false } = {}) {
     const path = new URL(route.request().url()).pathname
     const headers = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*' }
     if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers })
-    if (path.endsWith('/authorize')) return route.fulfill({ status: 302, headers: { ...headers, Location: 'http://localhost:5173/auth/callback?code=fixture-code' } })
+    if (path.endsWith('/authorize')) return route.fulfill({ status: 302, headers: { ...headers, Location: `${uiOrigin}/auth/callback?code=fixture-code` } })
     if (path.endsWith('/signup')) return route.fulfill({ json: { user: saved.user }, headers })
     if (path.endsWith('/token')) return route.fulfill({ json: saved, headers })
     return route.fulfill({ json: saved.user, headers })
@@ -80,10 +81,10 @@ test('last member cannot leave and can copy a 24-hour invitation link', async ({
   await expect(page.getByRole('button', { name: 'Leave orchestrator' })).toBeDisabled()
   await expect(page.getByText('You are the last member.', { exact: false })).toBeVisible()
   await page.getByRole('button', { name: 'Create invitation link' }).click()
-  await expect(page.getByLabel('Invitation link', { exact: true })).toHaveValue(`http://localhost:5173/invite#token=${token}`)
+  await expect(page.getByLabel('Invitation link', { exact: true })).toHaveValue(`${uiOrigin}/invite#token=${token}`)
   await expect(page.getByText('(24 hours after creation).', { exact: false })).toBeVisible()
   await page.getByRole('button', { name: 'Copy invitation link' }).click()
-  await expect(page.locator('html')).toHaveAttribute('data-clipboard', `http://localhost:5173/invite#token=${token}`)
+  await expect(page.locator('html')).toHaveAttribute('data-clipboard', `${uiOrigin}/invite#token=${token}`)
   expect(state.requests.some(url => url.includes(token))).toBe(false)
   await page.screenshot({ path: testInfo.outputPath('members-desktop.png'), fullPage: true })
   await page.setViewportSize({ width: 390, height: 844 })

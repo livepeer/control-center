@@ -128,41 +128,44 @@ func timePointer(t time.Time) *time.Time {
 	return &t
 }
 
+// readableMachine applies the read rule shared by machine status and machine
+// telemetry: members of the enrolling orchestrator and administrators may read
+// a machine, and everyone else gets the same 404 as for an unknown machine.
+// The orchestrator comes from the enrollment record, never from the request.
+func (s *Server) readableMachine(ctx context.Context, u UserIdentity, node string) (m Machine, viaAdmin bool, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT e.node_id::text,e.orchestrator_address::text,e.hostname,e.credential_version,e.retired_at IS NOT NULL FROM lpcc.enrollments e
+ WHERE e.node_id=$1`, node).Scan(&m.NodeID, &m.OrchestratorAddress, &m.Hostname, &m.CredentialVersion, &m.Terminal)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Machine{}, false, problem(404, "machine_not_found", "Machine enrollment not found.")
+	}
+	if err != nil {
+		return Machine{}, false, err
+	}
+	allowed, err := member(ctx, s.db, u.ID, m.OrchestratorAddress)
+	if err != nil || allowed {
+		return m, false, err
+	}
+	admin, err := s.adminStatus(ctx, u)
+	if err != nil {
+		return Machine{}, false, err
+	}
+	if !admin {
+		return Machine{}, false, problem(404, "machine_not_found", "Machine enrollment not found.")
+	}
+	return m, true, nil
+}
+
 func (s *Server) observedState(w http.ResponseWriter, r *http.Request) {
 	u, err := s.user(r.Context(), bearer(r))
 	if err != nil {
 		s.respondError(w, err)
 		return
 	}
-	node := r.PathValue("node_id")
-	var owner string
-	var m Machine
-	err = s.db.QueryRowContext(r.Context(), `SELECT e.node_id::text,e.orchestrator_address::text,e.hostname,e.credential_version,e.retired_at IS NOT NULL FROM lpcc.enrollments e
- WHERE e.node_id=$1`, node).Scan(&m.NodeID, &owner, &m.Hostname, &m.CredentialVersion, &m.Terminal)
-	if errors.Is(err, sql.ErrNoRows) {
-		err = problem(404, "machine_not_found", "Machine enrollment not found.")
-	}
+	m, _, err := s.readableMachine(r.Context(), u, r.PathValue("node_id"))
 	if err != nil {
 		s.respondError(w, err)
 		return
 	}
-	allowed, e := member(r.Context(), s.db, u.ID, owner)
-	if e != nil {
-		s.respondError(w, e)
-		return
-	}
-	if !allowed {
-		admin, e := s.adminStatus(r.Context(), u)
-		if e != nil {
-			s.respondError(w, e)
-			return
-		}
-		if !admin {
-			s.respondError(w, problem(404, "machine_not_found", "Machine enrollment not found."))
-			return
-		}
-	}
-	m.NodeID = node
 	view, err := s.machineObservation(r.Context(), m)
 	if err != nil {
 		s.respondError(w, err)

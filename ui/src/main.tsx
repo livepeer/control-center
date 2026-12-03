@@ -1,16 +1,17 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react'
+import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import ReactDOM from 'react-dom/client'
 import { createClient } from '@supabase/supabase-js'
 import type { Session, SupabaseClient } from '@supabase/supabase-js'
 import { ArrowDown, ArrowRight, Check, CheckCheck, ChevronRight, Copy, Cpu, LogOut, Plus, RefreshCw, Server, Terminal, X } from 'lucide-react'
 import './style.css'
-import { api, apiURL } from './api'
+import { allowedOrigin, api, apiURL } from './api'
 import { OperatorSecrets, enrollSecretsService, enrollmentEnvelope } from './operator-secrets'
 import { bootstrapCommand } from './bootstrap'
 import { Administration, fleetMachineView } from './administration'
 import { OrchestratorWorkspace } from './orchestrators'
 import { clearInvitation, pendingInvitation } from './orchestrator-members'
 import { MachineStatus, MachineReadinessBadge, type MachineReadinessSummary } from './machine-status'
+import { FleetTelemetry, MachineTelemetry } from './telemetry-lazy'
 
 type AuthConfig = { supabase_url: string; supabase_publishable_key: string }
 type OperatorConfig = { public_api_url: string; secrets_url: string }
@@ -99,6 +100,7 @@ function MachineConsole({ session, address, authorityFailure }: { session: Sessi
   const [tokenProblem, setTokenProblem] = useState('')
   const [machineProblem, setMachineProblem] = useState('')
   const [selectedMachine, setSelectedMachine] = useState<string | null>(null)
+  const [fleetOpen, setFleetOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [copied, setCopied] = useState(false)
   const [now, setNow] = useState(Date.now())
@@ -112,6 +114,7 @@ function MachineConsole({ session, address, authorityFailure }: { session: Sessi
     try {
       const settings = await api<OperatorConfig>(session, '/api/operator/config', { signal })
       if (signal.aborted) return
+      allowedOrigin(settings.secrets_url, 'secrets service')
       setConfig(settings)
       const control = await api<Enrollment>(session, '/api/bootstrap-token', { method: 'POST', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ orchestrator_address: address }) })
       const setup = await enrollSecretsService<Enrollment>(session, settings.secrets_url, address, signal)
@@ -165,9 +168,13 @@ function MachineConsole({ session, address, authorityFailure }: { session: Sessi
       <section id="machines" className="machines-section" aria-labelledby="machines-title"><div className="section-heading"><div><h2 id="machines-title">Your machines<span className="count">{machines?.length ?? '—'}</span></h2><p className="muted">Every connected machine, in one place.</p></div><span className="auto-refresh"><span className="status-dot active" />Updates automatically</span></div>
         {machineProblem && <Notice>{machineProblem}</Notice>}
         <div className="machine-panel">{machines === null ? <div className="empty-state"><RefreshCw size={22} className="spin" /><h3>Loading your machines…</h3></div> : machines.length === 0 ? <div className="empty-state"><div className="empty-icon"><Server size={25} /><span><Plus size={12} /></span></div><h3>Your first machine starts here.</h3><p>Run the command above. Your machine will appear<br />here as soon as enrollment succeeds.</p><a href="#connect-title" className="text-link">Ready when you are<ArrowRight size={15} /></a></div> : <div className="table-scroll"><table><thead><tr><th>MACHINE</th><th>WORK READINESS</th><th>ENROLLED / RETIRED</th><th>LAST CONFIG REQUEST</th><th>RUNTIME</th></tr></thead><tbody>{machines.map(machine => <tr key={machine.node_id}><td><div className="machine-name"><span className="machine-glyph"><Server size={17} /></span><div><strong>{machine.hostname}</strong><code>{machine.node_id}</code></div></div></td><td><MachineReadinessBadge machine={machine} /></td><td>{new Date(machine.created_at).toLocaleString()}</td><td>{machine.last_config_fetch_at ? new Date(machine.last_config_fetch_at).toLocaleString() : 'Awaiting first request'}</td><td><button className="button" aria-label={`View status for ${machine.hostname}`} onClick={() => setSelectedMachine(machine.node_id)}>View status</button></td></tr>)}</tbody></table></div>}</div>
-        <p className="table-note">Open View status to check work readiness, deployment, apps, tunnel provisioning and discovery. Runtime reporting alone does not mean a node can receive work.</p>
+        <p className="table-note">Open View status to check work readiness, deployment, apps, tunnel provisioning and discovery, with the machine's metrics and logs. Runtime reporting alone does not mean a node can receive work.</p>
+        {!!machines?.length && <details className="machine-panel fleet-panel" onToggle={event => setFleetOpen(event.currentTarget.open)}><summary>Fleet metrics</summary>
+          {fleetOpen && <Suspense fallback={<p className="muted" role="status">Loading fleet metrics…</p>}><FleetTelemetry session={session} address={address} machines={machines} authorityFailure={authorityFailure} /></Suspense>}
+        </details>}
       </section>
       {machines?.filter(m => m.node_id === selectedMachine).map(m => <MachineStatus key={`${session.user.id}:${m.node_id}`} session={session} machine={m} authorityFailure={authorityFailure} />)}
+      {machines?.filter(m => m.node_id === selectedMachine).map(m => <Suspense key={`telemetry:${session.user.id}:${m.node_id}`} fallback={<p className="muted" role="status">Loading metrics and logs…</p>}><MachineTelemetry session={session} machine={m} authorityFailure={authorityFailure} /></Suspense>)}
       {config && <OperatorSecrets session={session} origin={config.secrets_url} address={address} authorityFailure={authorityFailure} />}
   </>
 }
@@ -220,7 +227,7 @@ function App() {
         const callbackURL = new URL(window.location.href)
         const callbackError = [callbackURL.searchParams, new URLSearchParams(callbackURL.hash.slice(1))]
           .map(params => params.get('error_description') || params.get('error')).find(Boolean)
-        const auth = createClient(settings.supabase_url, settings.supabase_publishable_key, { auth: { flowType: 'pkce', detectSessionInUrl: true } })
+        const auth = createClient(allowedOrigin(settings.supabase_url, 'sign-in service'), settings.supabase_publishable_key, { auth: { flowType: 'pkce', detectSessionInUrl: true } })
         setClient(auth)
         const { data: { subscription } } = auth.auth.onAuthStateChange((_event, next) => { if (active) setSession(next) })
         dispose = () => subscription.unsubscribe()

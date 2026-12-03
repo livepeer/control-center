@@ -199,9 +199,13 @@ skipped when a newer `main` commit with a different `ui/` has already built
 successfully, because that commit's run proposes it. To release a commit by hand, run **Deploy UI**
 from `main` with `deploy`. The run summary lists recent Worker versions. To roll back, run it with
 `rollback` and the version ID to restore; static assets roll back with the
-Worker version. The build bakes in `VITE_CONTROLCENTER_API_URL` from
-`ui/production.env` or the build environment. Set the GitHub environment
-variable `CONTROLCENTER_API_URL` to override the default in the workflow.
+Worker version. The build bakes in `VITE_CONTROLCENTER_API_URL`,
+`VITE_CONTROLCENTER_SECRETS_URL` and `VITE_SUPABASE_URL` from
+`ui/production.env` or the build environment, and its Content-Security-Policy
+allows the browser to fetch only those origins. Set the GitHub environment
+variable `CONTROLCENTER_API_URL` to override the API origin in the workflow.
+The secrets and Supabase origins must match the API's `SecretsURL` and
+`SupabaseURL`; the console refuses configuration naming any other origin.
 Publish only browser-safe values there.
 
 The same commands work from a workstation authenticated with
@@ -231,9 +235,12 @@ is proposed for production.
 `workers.dev`. It reads the same bootstrap bucket but its origin is not in
 `AllowedOrigins`, so sign-in there is expected to fail.
 
-Before enforcing a CSP change in `_headers`, test it in report-only mode
-through sign-in, machines, administration and secrets. Resolve any violations
-reported in the browser console.
+The build renders [`ui/_headers.template`](../ui/_headers.template) into
+`_headers` with an enforced Content-Security-Policy
+([`ui/security-headers.ts`](../ui/security-headers.ts)). Browser tests run
+under that policy and fail on any violation. After changing it, check sign-in,
+machines, administration and secrets on staging with the browser console open
+before proposing it for production.
 
 ## Bootstrap releases
 
