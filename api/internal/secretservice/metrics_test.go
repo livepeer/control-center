@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	protocol "github.com/livepeer/control-center/secrets"
@@ -190,6 +191,32 @@ func TestChecksReportVaultSealAndTokenTTL(t *testing.T) {
 	if testutil.ToFloat64(s.metrics.vaultTokenTTL) != 3600 {
 		t.Fatal("a failed lookup keeps the last known TTL")
 	}
+}
+
+func TestASlowCheckDoesNotFailTheOthers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := New(nil, Config{SigningKey: strings.Repeat("k", 32), SigningKeyID: "v1", VaultURL: "https://vault.example", VaultToken: "vault-token"})
+		s.HTTP.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Path == "/v1/sys/health" {
+				<-r.Context().Done()
+				return nil, r.Context().Err()
+			}
+			// Like a real transport, refuse a request whose deadline has passed.
+			if e := r.Context().Err(); e != nil {
+				return nil, e
+			}
+			return reply(200, `{"data":{"ttl":60}}`), nil
+		})
+		start := time.Now()
+		s.check(context.Background())
+		if elapsed := time.Since(start); elapsed != 10*time.Second {
+			t.Fatal("a pass waits for its slowest check, up to the timeout", elapsed)
+		}
+		if testutil.ToFloat64(s.metrics.checkUp.WithLabelValues(checkVault)) != 0 ||
+			testutil.ToFloat64(s.metrics.checkUp.WithLabelValues(checkVaultToken)) != 1 {
+			t.Fatal("a hanging Vault health check must not fail the token lookup")
+		}
+	})
 }
 
 func TestCollectRecordsItsResult(t *testing.T) {

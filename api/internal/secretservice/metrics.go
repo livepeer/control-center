@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -171,8 +172,7 @@ func (s *Service) do(req *http.Request, target, operation string) (*http.Respons
 }
 
 // RunChecks checks the database, Vault and the service's Vault token now and
-// then every interval until ctx ends. Each pass has its own timeout, so a slow
-// dependency delays only its own gauges.
+// then every interval until ctx ends.
 func (s *Service) RunChecks(ctx context.Context, interval time.Duration) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -186,12 +186,25 @@ func (s *Service) RunChecks(ctx context.Context, interval time.Duration) {
 	}
 }
 
+// check runs the checks concurrently, each with its own timeout, so a slow
+// dependency affects only its own gauges.
 func (s *Service) check(parent context.Context) {
-	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
-	defer cancel()
-	s.recordCheck(checkDatabase, s.DB != nil && s.DB.PingContext(ctx) == nil)
-	s.recordCheck(checkVault, s.checkVault(ctx))
-	s.recordCheck(checkVaultToken, s.checkVaultToken(ctx))
+	var wg sync.WaitGroup
+	for _, c := range []struct {
+		name string
+		run  func(context.Context) bool
+	}{
+		{checkDatabase, func(ctx context.Context) bool { return s.DB != nil && s.DB.PingContext(ctx) == nil }},
+		{checkVault, s.checkVault},
+		{checkVaultToken, s.checkVaultToken},
+	} {
+		wg.Go(func() {
+			ctx, cancel := context.WithTimeout(parent, 10*time.Second)
+			defer cancel()
+			s.recordCheck(c.name, c.run(ctx))
+		})
+	}
+	wg.Wait()
 }
 
 func (s *Service) recordCheck(check string, ok bool) {
