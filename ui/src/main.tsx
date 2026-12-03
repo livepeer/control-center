@@ -7,7 +7,7 @@ import './style.css'
 import { api, apiURL } from './api'
 import { OperatorSecrets, enrollSecretsService, enrollmentEnvelope } from './operator-secrets'
 import { bootstrapCommand } from './bootstrap'
-import { Administration } from './administration'
+import { Administration, fleetMachineView } from './administration'
 import { OrchestratorWorkspace } from './orchestrators'
 import { clearInvitation, pendingInvitation } from './orchestrator-members'
 import { MachineStatus, MachineReadinessBadge, type MachineReadinessSummary } from './machine-status'
@@ -174,20 +174,23 @@ function MachineConsole({ session, address, authorityFailure }: { session: Sessi
 
 function Dashboard({ client, session, invitation, dismissInvitation }: { client: SupabaseClient; session: Session; invitation: string | null; dismissInvitation: () => void }) {
   const [logoutProblem, setLogoutProblem] = useState('')
+  const machineView = fleetMachineView(window.location.pathname)
   async function logout() {
     const { error } = await client.auth.signOut()
     if (error) setLogoutProblem(error.message)
   }
-  return <div className="console">
-    <OrchestratorWorkspace session={session} invitation={invitation} clearInvitation={dismissInvitation} header={selector => <header className="topbar"><Brand /><span className="header-divider" />{selector}<div className="account"><span className="avatar">{(session.user.email || 'U')[0].toUpperCase()}</span><span className="account-email">{session.user.email}</span><button className="icon-button" aria-label="Sign out" title="Sign out" onClick={logout}><LogOut size={17} /></button></div></header>}>
-      {(address, authorityFailure) => <main className="dashboard">
-        {logoutProblem && <Notice>{logoutProblem}</Notice>}
-        {address && <MachineConsole key={`${session.user.id}:${address}`} session={session} address={address} authorityFailure={authorityFailure} />}
-        <Administration key={session.user.id} session={session} />
-        <footer className="dashboard-footer"><span>LIVEPEER / CONTROL CENTER</span><span>YOUR MACHINES. OPEN POSSIBILITIES.</span></footer>
-      </main>}
+  const header = (selector?: React.ReactNode) => <header className="topbar"><Brand />{selector && <><span className="header-divider" />{selector}</>}<div className="account"><span className="avatar">{(session.user.email || 'U')[0].toUpperCase()}</span><span className="account-email">{session.user.email}</span><button className="icon-button" aria-label="Sign out" title="Sign out" onClick={logout}><LogOut size={17} /></button></div></header>
+  const content = (overview?: React.ReactNode) => <main className="dashboard">
+    {logoutProblem && <Notice>{logoutProblem}</Notice>}
+    {overview}
+    <Administration key={session.user.id} session={session} machineView={machineView} />
+    <footer className="dashboard-footer"><span>LIVEPEER / CONTROL CENTER</span><span>YOUR MACHINES. OPEN POSSIBILITIES.</span></footer>
+  </main>
+  return <div className="console">{machineView ? <>{header()}{content()}</> :
+    <OrchestratorWorkspace session={session} invitation={invitation} clearInvitation={dismissInvitation} header={header}>
+      {(address, authorityFailure) => content(address && <MachineConsole key={`${session.user.id}:${address}`} session={session} address={address} authorityFailure={authorityFailure} />)}
     </OrchestratorWorkspace>
-  </div>
+  }</div>
 }
 
 function App() {

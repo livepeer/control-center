@@ -54,7 +54,7 @@ async function setup(page: Page) {
   })
   await mockSecrets(page)
   await page.goto('/')
-  await page.getByRole('button', { name: 'Manage apps for worker-apps' }).click()
+  await page.getByRole('link', { name: 'Manage apps for worker-apps' }).click()
   return state
 }
 

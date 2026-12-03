@@ -28,7 +28,7 @@ function evidence(): MachineObservation {
 
 async function setup(page: Page, admin = false, reportState = 'observed', terminal = false, openStatus = true) {
   const listedMachine = { ...machine, report_state: reportState, terminal }
-  const state = { view: evidence(), readiness: undefined as ReadinessEvidence | undefined, fleetReads: 0, holdFleet: false, heldFleet: undefined as Route | undefined, fail: false, hold: false, held: [] as Route[], reads: 0, statusNodes: [] as string[], writes: [] as string[], admin }
+  const state = { view: evidence(), readiness: undefined as ReadinessEvidence | undefined, fleetReads: 0, holdFleet: false, heldFleet: undefined as Route | undefined, fail: false, hold: false, held: [] as Route[], reads: 0, assignmentReads: 0, statusNodes: [] as string[], writes: [] as string[], admin }
   if (terminal) { state.view.lifecycle = 'cleanup_pending'; state.view.assignments[0].desired = 'absent'; state.view.assignments[0].completed_at = null }
   await page.addInitScript(saved => {
     localStorage.setItem('sb-auth-auth-token', JSON.stringify(saved))
@@ -51,7 +51,10 @@ async function setup(page: Page, admin = false, reportState = 'observed', termin
     if (path === '/api/admin/overview') return route.fulfill({ json: { user_id: user, is_admin: state.admin, administrators: [], machines: [summary] } })
     if (path === '/api/admin/apps') return route.fulfill({ json: { apps: [], onchain_mode: 'offchain', next_after_name: null } })
     if (path === '/api/machines') return route.fulfill({ json: { machines: admin ? [] : [summary, { ...machine, node_id: 'xo53xo53xo53waaaaaaaaaaaaa', hostname: 'second-worker', }] } })
-    if (path.startsWith('/api/admin/machines/') && path.endsWith('/apps')) return route.fulfill({ json: { assignments: [], apps_generation: 2, published_generation: 1, next_after_revision_id: null, last_config_fetch_at: null } })
+    if (path.startsWith('/api/admin/machines/') && path.endsWith('/apps')) {
+      state.assignmentReads++
+      return route.fulfill({ json: { assignments: [], apps_generation: 2, published_generation: 1, next_after_revision_id: null, last_config_fetch_at: null } })
+    }
     if (path.endsWith('/status')) {
       state.reads++
       state.statusNodes.push(path.split('/').at(-2) || '')
@@ -64,11 +67,18 @@ async function setup(page: Page, admin = false, reportState = 'observed', termin
   })
   await mockSecrets(page)
   await page.goto('/')
-  if (!openStatus) return state
-  await page.getByRole('button', { name: admin ? 'Inspect Runtime for worker-status' : 'View status for worker-status' }).click()
+  if (openStatus) await openRuntimeStatus(page, admin)
+  return state
+}
+
+function runtimeStatusAction(page: Page, admin: boolean) {
+  return admin ? page.getByRole('link', { name: 'Runtime status for worker-status' }) : page.getByRole('button', { name: 'View status for worker-status' })
+}
+
+async function openRuntimeStatus(page: Page, admin: boolean) {
+  await runtimeStatusAction(page, admin).click()
   await expect(page.getByRole('heading', { name: 'Runtime status on worker-status' })).toBeVisible()
   await expect(page.getByText('External app reachability: unverified.', { exact: false })).toBeVisible()
-  return state
 }
 
 function readyEvidence(validForMS: number): ReadinessEvidence {
@@ -78,10 +88,46 @@ function readyEvidence(validForMS: number): ReadinessEvidence {
   }
 }
 
+test('fleet actions open separate machine pages and link back to the fleet', async ({ page }) => {
+  const state = await setup(page, true, 'observed', false, false)
+  const apps = page.getByRole('heading', { name: 'Apps on worker-status', level: 1 })
+  const runtime = page.getByRole('heading', { name: 'Runtime status on worker-status', level: 1 })
+  const fleet = page.getByRole('heading', { name: 'Machine fleet' })
+
+  await page.getByRole('link', { name: 'Manage apps for worker-status' }).click()
+  await expect(page).toHaveURL(`/admin/machines/${node}/apps`)
+  await expect(apps).toBeInViewport()
+  await expect(page.getByText('No app assignments.', { exact: true })).toBeVisible()
+  await expect(fleet).toHaveCount(0)
+  await expect(runtime).toHaveCount(0)
+  expect(state.statusNodes).toEqual([])
+
+  await page.getByRole('link', { name: 'Back to machine fleet' }).click()
+  await expect(page).toHaveURL('/#machine-fleet')
+  await expect(fleet).toBeFocused()
+  await expect(fleet).toBeInViewport()
+  const assignmentReads = state.assignmentReads
+
+  await page.getByRole('link', { name: 'Runtime status for worker-status' }).click()
+  await expect(page).toHaveURL(`/admin/machines/${node}/status`)
+  await expect(runtime).toBeInViewport()
+  await expect(fleet).toHaveCount(0)
+  await expect(apps).toHaveCount(0)
+  await expect.poll(() => state.statusNodes).toEqual([node])
+  expect(state.assignmentReads).toBe(assignmentReads)
+
+  await page.goBack()
+  await expect(fleet).toBeInViewport()
+  await page.goForward()
+  await expect(runtime).toBeInViewport()
+  await page.reload()
+  await expect(runtime).toBeInViewport()
+})
+
 for (const admin of [false, true]) test(`${admin ? 'admin' : 'owner'} polls the list once and only fetches details for the selected machine`, async ({ page }) => {
   await page.clock.install()
   const state = await setup(page, admin, 'observed', false, false)
-  const inspect = page.getByRole('button', { name: admin ? 'Inspect Runtime for worker-status' : 'View status for worker-status' })
+  const inspect = runtimeStatusAction(page, admin)
   await expect(inspect).toBeVisible()
   await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 50)))
   const initial = state.fleetReads
@@ -92,33 +138,28 @@ for (const admin of [false, true]) test(`${admin ? 'admin' : 'owner'} polls the 
 
   await inspect.click()
   await expect(page.getByRole('heading', { name: 'Runtime status on worker-status' })).toBeVisible()
-  expect(state.statusNodes).toEqual([node])
+  await expect.poll(() => state.statusNodes).toEqual([node])
+  const detailFleetReads = state.fleetReads
   await page.clock.fastForward(5000)
-  await expect.poll(() => state.fleetReads).toBe(initial + 2)
+  await expect.poll(() => state.fleetReads).toBe(detailFleetReads + 1)
   await expect.poll(() => state.statusNodes).toEqual([node, node])
 })
 
 for (const admin of [false, true]) test(`${admin ? 'administrator' : 'owner'} sees the readiness badge change and expire`, async ({ page }) => {
   await page.clock.install()
-  const state = await setup(page, admin)
-  await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 50)))
+  const state = await setup(page, admin, 'observed', false, false)
   const badge = page.getByRole('row').filter({ hasText: 'worker-status' }).locator('.machine-status')
-  const title = page.getByRole('region', { name: 'Work readiness', exact: true }).getByRole('heading')
-  const refresh = async () => {
-    state.view.server_time = new Date(await page.evaluate(() => Date.now())).toISOString()
-    state.view.readiness_evidence = state.readiness
-    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
-  }
+  await expect(badge).toBeVisible()
+  await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 50)))
+  const refresh = () => page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
 
   state.readiness = readyEvidence(3000)
   await refresh()
   await expect(badge).toHaveClass('machine-status ready')
   await expect(badge).toHaveText('Ready to receive work')
-  await expect(title).toHaveText('Ready to receive work')
 
   await page.clock.fastForward(3500)
   await expect(badge).toHaveText('Readiness unverified')
-  await expect(title).toHaveText('Work readiness unverified')
 
   state.readiness = readyEvidence(10000)
   Object.assign(state.readiness.apps, {
@@ -127,26 +168,54 @@ for (const admin of [false, true]) test(`${admin ? 'administrator' : 'owner'} se
   })
   await refresh()
   await expect(badge).toHaveClass('machine-status partial')
-  const appCheck = page.locator('.readiness-check').filter({ hasText: 'Apps' })
-  await expect(appCheck).toContainText('Partially ready')
-  await expect(appCheck).toContainText('At least 2 of 3 requested replicas')
-  await expect(appCheck).toContainText('Insufficient resources for this assignment')
 
-  state.holdFleet = state.fail = true
-  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  state.holdFleet = true
+  await refresh()
   await expect.poll(() => !!state.heldFleet).toBe(true)
-  await page.clock.fastForward(1250)
-  await expect(title).toHaveText('Partially ready to receive work')
-  await expect(page.getByRole('region', { name: 'Work readiness', exact: true })).toContainText('At least 1 of 3 requested replicas')
-  await expect(badge).toHaveClass('machine-status partial')
-  await page.clock.fastForward(1250)
+  await page.clock.fastForward(2500)
   await expect(badge).toHaveClass('machine-status blocked')
   await expect(badge).toHaveText('Not ready to receive work')
-  await expect(title).toHaveText('Not ready to receive work')
 
   const delayed = { ...machine, hostname: 'delayed-worker', readiness_evidence: readyEvidence(2000) }
   await state.heldFleet!.fulfill({ json: { user_id: user, is_admin: admin, administrators: [], machines: [delayed] } })
   await expect(page.getByRole('row').filter({ hasText: 'delayed-worker' }).locator('.machine-status')).toHaveText('Readiness unverified')
+})
+
+for (const admin of [false, true]) test(`${admin ? 'administrator' : 'owner'} sees detailed work readiness change and expire`, async ({ page }) => {
+  await page.clock.install()
+  const state = await setup(page, admin)
+  await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 50)))
+  const readiness = page.getByRole('region', { name: 'Work readiness', exact: true })
+  const title = readiness.getByRole('heading')
+  const refresh = async (evidence: ReadinessEvidence) => {
+    state.view.server_time = new Date(await page.evaluate(() => Date.now())).toISOString()
+    state.view.readiness_evidence = evidence
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  }
+
+  await refresh(readyEvidence(3000))
+  await expect(title).toHaveText('Ready to receive work')
+  await page.clock.fastForward(3500)
+  await expect(title).toHaveText('Work readiness unverified')
+
+  const evidence = readyEvidence(10000)
+  Object.assign(evidence.apps, {
+    requested: 3, admitted: 2, admitted_valid_for_ms: 1000, last_admission_for_ms: 2000,
+    blocker: { state: 'blocked', reason: 'resource_refused' },
+  })
+  await refresh(evidence)
+  const appCheck = readiness.locator('.readiness-check').filter({ hasText: 'Apps' })
+  await expect(appCheck).toContainText('Partially ready')
+  await expect(appCheck).toContainText('At least 2 of 3 requested replicas')
+  await expect(appCheck).toContainText('Insufficient resources for this assignment')
+
+  state.fail = true
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  await page.clock.fastForward(1250)
+  await expect(title).toHaveText('Partially ready to receive work')
+  await expect(readiness).toContainText('At least 1 of 3 requested replicas')
+  await page.clock.fastForward(1250)
+  await expect(title).toHaveText('Not ready to receive work')
 })
 
 for (const admin of [false, true]) test(`${admin ? 'administrator' : 'owner'} sees distinct rollout and configured-health evidence`, async ({ page }, info) => {
@@ -160,18 +229,21 @@ for (const admin of [false, true]) test(`${admin ? 'administrator' : 'owner'} se
   await expect(panel.getByText('runner-preserved', { exact: false })).toBeVisible()
   await expect(panel.getByText('reconciler-process-1', { exact: true })).toBeVisible()
   await expect(panel.getByText('Node registration was recreated at', { exact: false })).toHaveCount(0)
-  if (!admin) await expect(page.getByRole('button', { name: 'Assign selected revision', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Assign selected revision', exact: true })).toHaveCount(0)
   await page.screenshot({ path: info.outputPath('runtime-status.png'), fullPage: true })
 })
 
 for (const admin of [false, true]) test(`${admin ? 'administrator' : 'owner'} sees work blockers before rollout details`, async ({ page }, info) => {
-  const state = await setup(page, admin)
+  const state = await setup(page, admin, 'observed', false, false)
+  const row = page.getByRole('row').filter({ hasText: 'worker-status' })
+  await expect(row.getByText('Readiness unverified', { exact: true })).toBeVisible()
+  await expect(row.getByText('Runtime reporting', { exact: true })).toBeVisible()
   state.view.readiness_evidence = {
     node: { state: 'pending', reason: 'applying' }, ingress: { state: 'pending', reason: 'runtime_pending' },
     discovery: { state: 'blocked', reason: 'discovery_excluded' },
     apps: { requested: 0, admitted: 0, complete: true, applied: false },
   }
-  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  await openRuntimeStatus(page, admin)
 
   const summary = page.getByRole('region', { name: 'Work readiness', exact: true })
   await expect(summary.getByRole('heading', { name: 'Not ready to receive work', exact: true })).toBeVisible()
@@ -179,9 +251,6 @@ for (const admin of [false, true]) test(`${admin ? 'administrator' : 'owner'} se
   await expect(summary.getByRole('listitem').filter({ hasText: 'Tunnel provisioning' })).toContainText('Waiting for Node deployment to become ready')
   await expect(summary.getByRole('listitem').filter({ hasText: 'Apps' }).first()).toContainText('No apps assigned')
   await expect(summary.getByRole('listitem').filter({ hasText: 'Discovery inventory' })).toContainText('This node is excluded from fleet discovery')
-  const row = page.getByRole('row').filter({ hasText: 'worker-status' })
-  await expect(row.getByText('Readiness unverified', { exact: true })).toBeVisible()
-  await expect(row.getByText('Runtime reporting', { exact: true })).toBeVisible()
   const summaryBox = await summary.boundingBox()
   const artifactBox = await page.getByText('Requested', { exact: true }).boundingBox()
   expect(summaryBox!.y + summaryBox!.height).toBeLessThan(artifactBox!.y)
@@ -278,14 +347,14 @@ test('late status from the previous machine cannot replace the selected machine'
 
 for (const admin of [false, true]) test(`${admin ? 'administrator' : 'owner'} sees clock uncertainty and connector proof expiry independently`, async ({ page }) => {
   await page.clock.install()
-  const state = await setup(page, admin, 'clock_uncertain')
+  const state = await setup(page, admin, 'clock_uncertain', false, false)
   await expect(page.getByRole('row').filter({ hasText: 'worker-status' }).getByText('Clock uncertain', { exact: true })).toBeVisible()
   state.view.components[2].clock_uncertain = true
   state.view.components[2].fresh = false
   const at = Date.parse(state.view.server_time)
   state.view.components[3].connector_expires_at = new Date(at + 10000).toISOString()
   state.view.discovery_selection_expires_at = new Date(at + 20000).toISOString()
-  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  await openRuntimeStatus(page, admin)
   await expect(page.getByRole('region', { name: 'Runtime status for worker-status' }).getByText('Clock uncertain', { exact: true })).toBeVisible()
   await expect(page.getByRole('row').filter({ hasText: 'Tunnel connector' }).getByText('Ready', { exact: true })).toBeVisible()
   await page.getByText('Instance evidence and correlation (1)').click()
@@ -352,11 +421,11 @@ test('fresh failing probe evidence expires on its configured schedule and recove
 })
 
 for (const admin of [false, true]) test(`${admin ? 'administrator' : 'owner'} can inspect the original retired enrollment without app mutations`, async ({ page }) => {
-  const state = await setup(page, admin, 'stale', true)
+  const state = await setup(page, admin, 'stale', true, !admin)
+  if (admin) await page.getByRole('link', { name: 'Inspect cleanup for worker-status' }).click()
   await expect.poll(() => state.statusNodes[0]).toBe(node)
   await expect(page.getByText('Desired removal', { exact: false })).toBeVisible()
-  if (admin) await expect(page.getByRole('button', { name: 'Manage apps for worker-status' })).toHaveText('Inspect cleanup')
-  else await expect(page.getByText('Cleanup pending', { exact: true })).toBeVisible()
+  if (!admin) await expect(page.getByText('Cleanup pending', { exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Assign selected revision', exact: true })).toHaveCount(0)
 })
 

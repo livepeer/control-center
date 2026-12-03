@@ -116,7 +116,7 @@ function Identity({ value, label }: { value?: Stage; label: string }) {
   return <div className="status-identity"><strong>{label}</strong><span>{value ? `App generation ${value.generation || 'unknown'}` : 'Unobserved'}</span>{value?.apps_digest && <code title="Canonical app intent digest">{value.apps_digest}</code>}{value?.artifact_digest && <code title="Artifact digest">{value.artifact_digest}</code>}</div>
 }
 
-export function MachineStatus({ session, machine, authorityFailure }: { session: Session; machine: { node_id: string; hostname: string }; authorityFailure?: (error: APIError) => void }) {
+export function MachineStatus({ session, machine, authorityFailure, standalone = false }: { session: Session; machine: { node_id: string; hostname: string }; authorityFailure?: (error: APIError) => void; standalone?: boolean }) {
   const [view, setView] = useState<MachineObservation | null>(null)
   const [problem, setProblem] = useState('')
   const [now, setNow] = useState(Date.now())
@@ -164,8 +164,9 @@ export function MachineStatus({ session, machine, authorityFailure }: { session:
     if (m.expires_at && !alive(m.expires_at, clock)) return 'Stale inventory'
     return m.state === 'absent' ? 'Absent from last successful inventory' : reason(m.state)
   }
+  const Heading = standalone ? 'h1' : 'h3'
   return <section className="machine-observation" aria-label={`Runtime status for ${machine.hostname}`}>
-    <div className="section-heading"><div><h3>Runtime status on {machine.hostname}</h3><code>{machine.node_id}</code></div></div>
+    <div className="section-heading"><div><Heading>Runtime status on {machine.hostname}</Heading><code>{machine.node_id}</code></div></div>
     {problem && <div className="notice error" role="alert">{problem}</div>}
     {!view && !problem && <p role="status">Loading observed state…</p>}
     {view && <>

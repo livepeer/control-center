@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Session } from '@supabase/supabase-js'
+import { ArrowLeft } from 'lucide-react'
 import { api, APIError } from './api'
 import { Catalog } from './catalog'
 import { MachineApps } from './machine-apps'
@@ -9,13 +10,17 @@ type Grant = { grant_id: string; email: string; user_id: string | null; current_
 type FleetMachine = MachineReadinessSummary & { node_id: string; hostname: string; orchestrator_address: string; k3s_version: string; created_at: string }
 type Capability = 'loading' | 'admin' | 'ordinary' | 'unavailable'
 
+export function fleetMachineView(pathname: string) {
+  const match = /^\/admin\/machines\/([a-z2-7]+)\/(apps|status)\/?$/.exec(pathname)
+  return match ? { nodeID: match[1], showApps: match[2] === 'apps' } : null
+}
+
 // Keyed by account in Dashboard. Request versions reject obsolete successes
 // after a newer failure in the same session.
-export function Administration({ session }: { session: Session }) {
+export function Administration({ session, machineView }: { session: Session; machineView: ReturnType<typeof fleetMachineView> }) {
   const [capability, setCapability] = useState<Capability>('loading')
   const [grants, setGrants] = useState<Grant[]>([])
   const [machines, setMachines] = useState<FleetMachine[]>([])
-  const [selectedMachine, setSelectedMachine] = useState<string | null>(null)
   const [email, setEmail] = useState('')
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState('')
@@ -27,12 +32,13 @@ export function Administration({ session }: { session: Session }) {
   const refreshing = useRef(false)
   const mounted = useRef(true)
   const refresh = useRef<() => void>(() => {})
+  const fleetHeading = useRef<HTMLHeadingElement>(null)
 
   function invalidate(next: Capability) {
     version.current++
     requests.current.forEach(controller => controller.abort()); requests.current.clear()
     refreshing.current = false
-    setSelectedMachine(null); setCapability(next); setGrants([]); setMachines([]); setMessage(''); setEmail(''); setBusy(false); mutating.current = false
+    setCapability(next); setGrants([]); setMachines([]); setMessage(''); setEmail(''); setBusy(false); mutating.current = false
   }
 
   useEffect(() => {
@@ -74,6 +80,13 @@ export function Administration({ session }: { session: Session }) {
     }
   }, [session.access_token, session.user.id])
 
+  useEffect(() => {
+    if (capability === 'admin' && window.location.hash === '#machine-fleet') {
+      fleetHeading.current?.focus({ preventScroll: true })
+      fleetHeading.current?.scrollIntoView({ behavior: 'instant' })
+    }
+  }, [capability])
+
   async function change(path: string, method: string, body?: unknown) {
     if (mutating.current || capability !== 'admin') return
     version.current++
@@ -99,7 +112,22 @@ export function Administration({ session }: { session: Session }) {
     }
   }
 
-  if (capability !== 'admin') return capability === 'unavailable' ? <div className="notice error" role="alert">{accessProblem || problem || 'Administrator access is unavailable. Retrying automatically.'}</div> : null
+  const accessUnavailable = accessProblem || problem || 'Administrator access is unavailable. Retrying automatically.'
+  if (machineView) {
+    const machine = capability === 'admin' ? machines.find(machine => machine.node_id === machineView.nodeID) : undefined
+    return <>
+      <a href="/#machine-fleet" className="button fleet-action"><ArrowLeft size={15} aria-hidden="true" />Back to machine fleet</a>
+      {machine ? (
+        machineView.showApps && !machine.terminal
+          ? <MachineApps session={session} machine={machine} authorityFailure={error => { invalidate(error.status === 503 ? 'unavailable' : 'ordinary'); setAccessProblem(error.message) }} />
+          : <MachineStatus standalone session={session} machine={machine} authorityFailure={error => { invalidate('ordinary'); setAccessProblem(error.message) }} />
+      ) : capability === 'loading' ? <p className="notice" role="status">Loading machine…</p> : <div className="notice error" role="alert">
+        {capability === 'unavailable' ? accessUnavailable : capability === 'ordinary' ? 'Administrator access is required.' : 'This enrollment is no longer in the machine fleet.'}
+      </div>}
+    </>
+  }
+
+  if (capability !== 'admin') return capability === 'unavailable' ? <div className="notice error" role="alert">{accessUnavailable}</div> : null
   return <section className="administration" aria-labelledby="administration-title">
     <div className="section-heading"><div><h2 id="administration-title">Administration</h2><p className="muted">Manage administrator access and view the machine fleet.</p></div></div>
     {problem && <div className="notice error" role="alert">{problem}</div>}
@@ -114,11 +142,23 @@ export function Administration({ session }: { session: Session }) {
       <ul className="admin-list">{grants.map(grant => <li key={grant.grant_id}><div><strong>{grant.current_email || grant.email}</strong><span className="muted">{grant.user_id === session.user.id ? 'You' : grant.state === 'pending' ? 'Pending verified sign-in' : grant.state === 'account_missing' ? 'Account deleted or unavailable' : 'Administrator'}</span>{grant.user_id && <code>{grant.user_id}</code>}</div><button className="button" disabled={busy || grant.user_id === session.user.id} title={grant.user_id === session.user.id ? 'Another administrator must revoke your access.' : undefined} onClick={() => void change(`/api/admin/administrators/${grant.grant_id}`, 'DELETE')}>Revoke</button></li>)}</ul>
     </div>
     <Catalog session={session} authorityFailure={error => { invalidate(error.status === 503 ? 'unavailable' : 'ordinary'); setAccessProblem(error.message) }} />
-    <h3>Machine fleet <span className="count">{machines.length}</span></h3>
-    <div className="machine-panel table-scroll"><table><thead><tr><th>MACHINE</th><th>ORCHESTRATOR</th><th>K3S VERSION</th><th>LAST CONFIG REQUEST</th><th>APPS</th><th>RUNTIME</th></tr></thead><tbody>{machines.map(machine => <tr key={machine.node_id}><td><strong>{machine.hostname}</strong><code>{machine.node_id}</code></td><td><code>{machine.orchestrator_address}</code></td><td>{machine.k3s_version}</td><td>{machine.last_config_fetch_at ? new Date(machine.last_config_fetch_at).toLocaleString() : 'Awaiting first request'}</td><td><button className="button" aria-label={`Manage apps for ${machine.hostname}`} onClick={() => setSelectedMachine(machine.node_id)}>{machine.terminal ? 'Inspect cleanup' : 'Manage apps'}</button>{machine.terminal && <p>Retired — cleanup pending</p>}</td><td><button className="button" aria-label={`Inspect Runtime for ${machine.hostname}`} onClick={() => setSelectedMachine(machine.node_id)}>Runtime status</button><MachineReadinessBadge machine={machine} /></td></tr>)}</tbody></table>{machines.length === 0 && <p className="admin-empty muted">No machines enrolled.</p>}</div>
-    {machines.filter(m => m.node_id === selectedMachine).map(machine => <div key={`${session.user.id}:${machine.node_id}`}>
-      <MachineStatus session={session} machine={machine} authorityFailure={error => { invalidate('ordinary'); setAccessProblem(error.message) }} />
-      {!machine.terminal && <MachineApps session={session} machine={machine} authorityFailure={error => { invalidate(error.status === 503 ? 'unavailable' : 'ordinary'); setAccessProblem(error.message) }} />}
-    </div>)}
+    <h3 id="machine-fleet" ref={fleetHeading} tabIndex={-1}>Machine fleet <span className="count">{machines.length}</span></h3>
+    <div className="machine-panel table-scroll">
+      <table><thead><tr><th>MACHINE</th><th>ORCHESTRATOR</th><th>K3S VERSION</th><th>LAST CONFIG REQUEST</th><th>APPS</th><th>RUNTIME</th></tr></thead>
+        <tbody>{machines.map(machine => {
+          const machinePath = `/admin/machines/${machine.node_id}`
+          const appsAction = machine.terminal ? 'Inspect cleanup' : 'Manage apps'
+          return <tr key={machine.node_id}>
+            <td><strong>{machine.hostname}</strong><code>{machine.node_id}</code></td>
+            <td><code>{machine.orchestrator_address}</code></td>
+            <td>{machine.k3s_version}</td>
+            <td>{machine.last_config_fetch_at ? new Date(machine.last_config_fetch_at).toLocaleString() : 'Awaiting first request'}</td>
+            <td><a className="button fleet-action" href={`${machinePath}/${machine.terminal ? 'status' : 'apps'}`} aria-label={`${appsAction} for ${machine.hostname}`}>{appsAction}</a>{machine.terminal && <p>Retired — cleanup pending</p>}</td>
+            <td><a className="button fleet-action" href={`${machinePath}/status`} aria-label={`Runtime status for ${machine.hostname}`}>Runtime status</a><MachineReadinessBadge machine={machine} /></td>
+          </tr>
+        })}</tbody>
+      </table>
+      {machines.length === 0 && <p className="admin-empty muted">No machines enrolled.</p>}
+    </div>
   </section>
 }
