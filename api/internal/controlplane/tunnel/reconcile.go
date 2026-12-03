@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/livepeer/control-center/api/internal/controlplane/machineapps"
+	"golang.org/x/sync/errgroup"
 	"net/http"
 	"net/url"
 	"sort"
@@ -21,31 +22,50 @@ func (s *Manager) Run(ctx context.Context, interval time.Duration, after func())
 	if s.provider == nil {
 		return
 	}
-	run := func() {
-		if e := s.Reconcile(ctx); e != nil && ctx.Err() == nil {
+	start, ticks := time.Now(), time.Tick(interval)
+	var fast <-chan time.Time
+	if poll := s.params.TunnelStatusTTL / 6; poll > 0 && poll < interval {
+		fast = time.Tick(poll)
+	}
+	run := func(full bool) {
+		var retryAt time.Time
+		if fast != nil {
+			retryAt = start.Add(time.Since(start).Truncate(interval) + interval)
+		}
+		if e := s.reconcile(ctx, full, retryAt); e != nil && ctx.Err() == nil {
 			s.logger.Error("tunnel reconciliation failed", "reason", "reconcile_failed")
 		}
-		if after != nil {
+		if full && after != nil {
 			after()
 		}
 	}
-	run()
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
+	run(true)
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
-			run()
+		case <-ticks:
+			run(true)
+		case <-fast:
+			run(false)
 		}
 	}
 }
-func (s *Manager) Reconcile(ctx context.Context) error {
+func (s *Manager) Reconcile(ctx context.Context) error { return s.reconcile(ctx, true, time.Time{}) }
+func (s *Manager) reconcile(ctx context.Context, full bool, retryAt time.Time) error {
 	if s.provider == nil {
 		return nil
 	}
-	rows, e := s.db.QueryContext(ctx, `SELECT e.node_id,e.install_dir,e.k3s_version,e.credential_version,e.retired_at IS NOT NULL FROM lpcc.enrollments e WHERE e.retired_at IS NOT NULL OR EXISTS(SELECT FROM lpcc.machines m WHERE m.node_id=e.node_id)`)
+	rows, e := s.db.QueryContext(ctx, `SELECT e.node_id,e.install_dir,e.k3s_version,e.credential_version,e.retired_at IS NOT NULL
+ FROM lpcc.enrollments e LEFT JOIN lpcc.machine_states s USING(node_id)
+ CROSS JOIN LATERAL (SELECT CASE WHEN e.retired_at IS NOT NULL AND s.state->>'cleanup_complete'='true' THEN 3
+  WHEN s.state->>'compromised'='true' THEN 0
+  WHEN e.retired_at IS NOT NULL OR s.rollout->>'lifecycle'='draining' OR s.state->>'rotate_tunnel'='true' THEN 1 ELSE 2 END AS priority) job
+ WHERE (e.retired_at IS NOT NULL OR EXISTS(SELECT FROM lpcc.machines m WHERE m.node_id=e.node_id))
+ AND (s.node_id IS NULL OR s.next_attempt_at<=now()) AND ($1 OR job.priority<3)
+ ORDER BY job.priority,
+ CASE WHEN e.retired_at IS NULL THEN NULLIF(s.state->>'verified_at','0001-01-01T00:00:00Z') END COLLATE "C" NULLS LAST,
+ s.next_attempt_at NULLS FIRST,e.node_id`, full)
 	if e != nil {
 		return e
 	}
@@ -63,74 +83,86 @@ func (s *Manager) Reconcile(ctx context.Context) error {
 	if e != nil {
 		return e
 	}
+	var workers errgroup.Group
+	workers.SetLimit(10)
 	for _, m := range machines {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			break
 		}
-		safe := false
-		if !m.Terminal {
-			safe, e = s.SecureRuntime(ctx, m)
-			if e != nil {
-				return e
-			}
-			if !safe {
-				state, _, err := s.Load(ctx, m.NodeID)
-				if err != nil || state.TunnelID == "" && state.Lifecycle != "draining" {
-					continue
-				}
-			}
-		}
-		pass, cancel := context.WithTimeout(ctx, 60*time.Second)
-		l, e := s.claimTunnel(pass, m)
-		if errors.Is(e, errRoutingMigrationRequired) {
-			cancel()
-			s.logger.Error("machine routing requires external migration", "node_id", m.NodeID, "reason", "routing_migration_required")
-			continue
-		}
-		if errors.Is(e, sql.ErrNoRows) {
-			cancel()
-			continue
-		}
-		if e != nil {
-			cancel()
-			return e
-		}
-		if l.Machine.Terminal {
-			e = l.cleanup(pass)
-		} else if e = l.sweepAbsentResources(pass, false); e != nil {
-			// Retained absent intents also collect provider results that arrive late.
-		} else if l.state.Lifecycle == "draining" {
-			e = nil // Machine configuration owns drain completion and retirement.
-		} else if l.state.Lifecycle != "active" {
-			e = errTunnelFenced
-		} else if !safe {
-			l.state.Ready = false
-			l.state.Reason = "runtime_offline"
-			e = l.maintainCredentials(pass)
-			if e == nil {
-				e = l.save(pass)
-			}
-		} else {
-			e = l.provision(pass)
-		}
-		if e != nil && !errors.Is(e, errTunnelFenced) {
-			l.state.Ready = false
-			l.state.Reason = "provisioning_pending"
-			if !safe && !l.Machine.Terminal {
-				l.state.Reason = "runtime_offline"
-			}
-			if errors.Is(e, ErrResourceConflict) && safe {
-				l.state.Reason = "ownership_conflict"
-			}
-			_ = l.save(pass)
-		}
-		finish, stop := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
-		l.finish(finish, e != nil)
-		stop()
-		cancel()
+		workers.Go(func() error { return s.reconcileMachine(ctx, m, retryAt) })
 	}
-	return s.reconcileUnusedCertificates(ctx)
+	reconcileErr := workers.Wait()
+	if ctx.Err() != nil || !full {
+		return errors.Join(reconcileErr, ctx.Err())
+	}
+	return errors.Join(reconcileErr, s.reconcileUnusedCertificates(ctx))
 }
+
+func (s *Manager) reconcileMachine(ctx context.Context, m Machine, retryAt time.Time) error {
+	pass, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	safe := false
+	if !m.Terminal {
+		var err error
+		safe, err = s.SecureRuntime(pass, m)
+		if err != nil {
+			return err
+		}
+		if !safe {
+			state, _, err := s.Load(pass, m.NodeID)
+			if err != nil || state.TunnelID == "" && state.Lifecycle != "draining" {
+				return nil
+			}
+		}
+	}
+	l, err := s.claimTunnel(pass, m)
+	if errors.Is(err, errRoutingMigrationRequired) {
+		s.logger.Error("machine routing requires external migration", "node_id", m.NodeID, "reason", "routing_migration_required")
+		return nil
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+
+	if l.Machine.Terminal {
+		err = l.cleanup(pass)
+	} else if err = l.sweepAbsentResources(pass, false); err != nil {
+		// Retained absent intents also collect provider results that arrive late.
+	} else if l.state.Lifecycle == "draining" {
+		err = nil // Machine configuration owns drain completion and retirement.
+	} else if l.state.Lifecycle != "active" {
+		err = errTunnelFenced
+	} else if !safe {
+		l.state.Ready = false
+		l.state.Reason = "runtime_offline"
+		err = l.maintainCredentials(pass)
+		if err == nil {
+			err = l.save(pass)
+		}
+	} else {
+		err = l.provision(pass)
+	}
+	if err != nil && !errors.Is(err, errTunnelFenced) {
+		l.state.Ready = false
+		l.state.Reason = "provisioning_pending"
+		if !safe && !l.Machine.Terminal {
+			l.state.Reason = "runtime_offline"
+		}
+		if errors.Is(err, ErrResourceConflict) && safe {
+			l.state.Reason = "ownership_conflict"
+		}
+		_ = l.save(pass)
+	}
+	finish, stop := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer stop()
+	l.retryAt = retryAt
+	l.finish(finish, err != nil)
+	return nil
+}
+
 func (l *tunnelLease) provision(ctx context.Context) error {
 	p := l.s.params
 	existingTunnel := l.state.TunnelID != ""

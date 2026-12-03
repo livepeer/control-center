@@ -37,7 +37,7 @@ type Manager struct {
 
 func New(config Config, deps Dependencies) *Manager {
 	if deps.Provider == nil && config.CloudflareAPIToken != "" {
-		deps.Provider = &cloudflareHTTP{params: config, client: &http.Client{Timeout: 15 * time.Second,
+		deps.Provider = &cloudflareHTTP{params: config, pace: time.Tick(time.Second / 3), client: &http.Client{Timeout: 15 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, base: "https://api.cloudflare.com/client/v4"}
 	}
 	return &Manager{signDiscovery: deps.SignDiscovery, db: deps.DB, params: config, logger: deps.Logger, rollout: deps.Configurations,

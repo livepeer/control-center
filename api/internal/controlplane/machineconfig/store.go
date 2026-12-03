@@ -79,7 +79,12 @@ func (l *Lease) Write(ctx context.Context, tx *sql.Tx, state State, routing json
 	if err != nil {
 		return 0, err
 	}
-	query := `UPDATE lpcc.machine_states SET state=$3,rollout=$5,revision=revision+1,lease_until=now()+interval '90 seconds' WHERE node_id=$1 AND lease_id=$2 AND revision=$4 AND lease_until>now() AND (NOT $6 OR rollout->>'lifecycle'='active') AND EXISTS(SELECT FROM lpcc.enrollments e WHERE e.node_id=$1 AND e.credential_version=$7) RETURNING revision`
+	query := `UPDATE lpcc.machine_states SET state=$3,rollout=$5,revision=revision+1,lease_until=now()+interval '90 seconds',
+ next_attempt_at=CASE WHEN failures=0 AND ((rollout->'generation',rollout->'approved_config_digest')
+ IS DISTINCT FROM ($5::jsonb->'generation',$5::jsonb->'approved_config_digest')
+ OR rollout->>'applying_config_digest'=$5::jsonb->>'approved_config_digest' AND NOT ($5::jsonb ? 'applying_config_digest'))
+ THEN LEAST(next_attempt_at,now()) ELSE next_attempt_at END
+ WHERE node_id=$1 AND lease_id=$2 AND revision=$4 AND lease_until>now() AND (NOT $6 OR rollout->>'lifecycle'='active') AND EXISTS(SELECT FROM lpcc.enrollments e WHERE e.node_id=$1 AND e.credential_version=$7) RETURNING revision`
 	args := []any{l.Machine.NodeID, l.ID, routing, l.Revision, string(raw), active, l.Machine.CredentialVersion}
 	var row *sql.Row
 	if tx == nil {
@@ -109,12 +114,12 @@ func (l *Lease) Release(ctx context.Context) {
 	_, _ = l.store.DB.ExecContext(cleanup, `UPDATE lpcc.machine_states SET lease_id=NULL,lease_until=NULL WHERE node_id=$1 AND lease_id=$2`, l.Machine.NodeID, l.ID)
 }
 
-func (l *Lease) Finish(ctx context.Context, failed bool) {
-	delay := 1.0
-	if failed {
-		delay = 5
-	}
-	_, _ = l.store.DB.ExecContext(ctx, `UPDATE lpcc.machine_states SET lease_id=NULL,lease_until=NULL,failures=CASE WHEN $3 THEN LEAST(failures+1,8) ELSE 0 END,next_attempt_at=now()+make_interval(secs=>LEAST(300,$4*power(2,CASE WHEN $3 THEN LEAST(failures,6) ELSE 0 END))+random()) WHERE node_id=$1 AND lease_id=$2`, l.Machine.NodeID, l.ID, failed, delay)
+func (l *Lease) Finish(ctx context.Context, failed bool, delay, jitter time.Duration, retryAt *time.Time) {
+	_, _ = l.store.DB.ExecContext(ctx, `UPDATE lpcc.machine_states SET lease_id=NULL,lease_until=NULL,
+ failures=CASE WHEN revision<>$6 THEN failures WHEN $3 THEN LEAST(failures+1,8) ELSE 0 END,
+ next_attempt_at=CASE WHEN revision<>$6 THEN next_attempt_at WHEN NOT $3 THEN COALESCE($7::timestamptz,now()+make_interval(secs=>$4+random()*$5))
+ ELSE now()+make_interval(secs=>LEAST(300,5*power(2,LEAST(failures,6)))+random()) END
+ WHERE node_id=$1 AND lease_id=$2`, l.Machine.NodeID, l.ID, failed, delay.Seconds(), jitter.Seconds(), l.Revision, retryAt)
 }
 
 func (s Store) Report(ctx context.Context, m Machine, component string) (Report, time.Time, error) {

@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/livepeer/control-center/api/internal/controlplane/machineconfig"
 	"sort"
 	"strconv"
@@ -50,6 +51,7 @@ type tunnelLease struct {
 	s        *Manager
 	state    Snapshot
 	provider TunnelProvider
+	retryAt  time.Time
 }
 
 func (s *Manager) claimTunnel(ctx context.Context, m Machine) (*tunnelLease, error) {
@@ -108,7 +110,16 @@ func (l *tunnelLease) save(ctx context.Context) error {
 	l.Routing = raw
 	return l.Lease.Save(ctx)
 }
-func (l *tunnelLease) finish(ctx context.Context, failed bool) { l.Lease.Finish(ctx, failed) }
+func (l *tunnelLease) finish(ctx context.Context, failed bool) {
+	delay := time.Second
+	var retryAt *time.Time
+	if l.state.Ready && l.state.Reason == "ready" && l.state.Lifecycle == "active" && !l.Machine.Terminal {
+		delay = max(time.Second, min(2*time.Minute, l.s.params.TunnelStatusTTL/5))
+	} else if !l.retryAt.IsZero() && !l.Machine.Terminal && l.state.Lifecycle == "active" && !l.state.DrainRequested && !l.state.RotateTunnel && !l.state.Compromised {
+		retryAt = &l.retryAt
+	}
+	l.Lease.Finish(ctx, failed, delay, max(time.Second, delay/2), retryAt)
+}
 func resourceName(m Machine, purpose string) string {
 	return "lpcc-" + m.NodeID + "-" + purpose
 }
@@ -278,9 +289,47 @@ func (s *Manager) DiscoverySources(ctx context.Context) ([]DiscoverySource, erro
 	}
 	return sources, rows.Err()
 }
+
+func (s *Manager) Metrics(ctx context.Context) string {
+	if !s.Enabled() {
+		return ""
+	}
+	var verified []byte
+	var verificationAge, queueDelay float64
+	err := s.db.QueryRowContext(ctx, `SELECT
+ COALESCE(jsonb_agg(s.state->>'verified_at') FILTER (WHERE e.retired_at IS NULL AND s.state->>'ready'='true'
+  AND s.rollout->>'lifecycle'='active' AND s.rollout->>'drain_requested' IS DISTINCT FROM 'true'
+  AND COALESCE(s.rollout->>'held_orchestrator','')='' AND s.state->>'ready_generation'=s.rollout->>'generation'
+  AND s.state->>'verified_generation'=s.state->>'source_generation' AND NULLIF(s.state->>'tunnel_id','') IS NOT NULL),'[]'),
+ COALESCE(max(EXTRACT(epoch FROM now()-s.next_attempt_at)) FILTER (WHERE s.next_attempt_at<=now()
+  AND (s.lease_until IS NULL OR s.lease_until<=now()) AND CASE WHEN e.retired_at IS NOT NULL
+  THEN s.state->>'cleanup_complete' IS DISTINCT FROM 'true'
+  ELSE s.rollout->>'lifecycle'='draining' OR NULLIF(s.state->>'tunnel_id','') IS NOT NULL
+  OR EXISTS(SELECT FROM lpcc.machine_reports r WHERE r.node_id=m.node_id AND `+secureRuntimeReport+`) END),0)
+ FROM lpcc.machine_states s JOIN lpcc.enrollments e USING(node_id) LEFT JOIN lpcc.machines m USING(node_id)
+ WHERE e.retired_at IS NOT NULL OR m.node_id IS NOT NULL`, s.params.TunnelStatusTTL.Seconds()).Scan(&verified, &queueDelay)
+	if err != nil {
+		return ""
+	}
+	var timestamps []string
+	_ = json.Unmarshal(verified, &timestamps)
+	for _, value := range timestamps {
+		if stamp, err := time.Parse(time.RFC3339Nano, value); err == nil && !stamp.IsZero() {
+			verificationAge = max(verificationAge, time.Since(stamp).Seconds())
+		}
+	}
+	return fmt.Sprintf("control_tunnel_verification_max_age_seconds %g\ncontrol_tunnel_reconcile_queue_max_delay_seconds %g\n", verificationAge, queueDelay)
+}
+
+const secureRuntimeReport = `r.component='runtime' AND r.credential_version=m.credential_version AND m.tunnel_eligible
+ AND report->>'https'='true' AND received_at>now()-make_interval(secs=>$1) AND (report->>'report_version')::int=1
+ AND COALESCE((report->>'clock_uncertain')::boolean,false)=false AND (report->>'observed_at')::timestamptz>now()-make_interval(secs=>$1)
+ AND (report->>'observed_at')::timestamptz<=now()+interval '5 seconds'`
+
 func (s *Manager) SecureRuntime(ctx context.Context, m Machine) (bool, error) {
 	var yes bool
-	e := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM lpcc.machine_reports r JOIN lpcc.machines m ON m.node_id=r.node_id WHERE r.node_id=$1 AND component='runtime' AND r.credential_version=$2 AND m.credential_version=$2 AND m.tunnel_eligible AND report->>'https'='true' AND received_at>now()-make_interval(secs=>$3) AND (report->>'report_version')::int=1 AND COALESCE((report->>'clock_uncertain')::boolean,false)=false AND (report->>'observed_at')::timestamptz>now()-make_interval(secs=>$3) AND (report->>'observed_at')::timestamptz<=now()+interval '5 seconds')`, m.NodeID, m.CredentialVersion, s.params.TunnelStatusTTL.Seconds()).Scan(&yes)
+	e := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM lpcc.machine_reports r JOIN lpcc.machines m USING(node_id)
+ WHERE r.node_id=$2 AND m.credential_version=$3 AND `+secureRuntimeReport+`)`, s.params.TunnelStatusTTL.Seconds(), m.NodeID, m.CredentialVersion).Scan(&yes)
 	return yes, e
 }
 func (s *Manager) report(ctx context.Context, m Machine, component string) (MachineReport, time.Time, error) {

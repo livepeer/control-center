@@ -180,4 +180,5 @@ func (s *Server) enrollmentMetrics(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
 	fmt.Fprintf(w, "control_enrollment_grants_issued_total %d\ncontrol_enrollment_grants_rejected_total %d\n", s.grantsIssued.Load(), s.grantsRejected.Load())
 	io.WriteString(w, s.telemetryMetricsText())
+	io.WriteString(w, s.tunnels.Metrics(r.Context()))
 }

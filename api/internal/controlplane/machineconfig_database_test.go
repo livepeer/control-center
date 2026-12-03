@@ -756,7 +756,7 @@ func TestSharedLeaseRetainsProviderBackoff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l.Finish(t.Context(), true)
+	l.Finish(t.Context(), true, time.Second, time.Second, nil)
 	var failures int
 	var due time.Time
 	if err := s.db.QueryRow(`SELECT failures,next_attempt_at FROM lpcc.machine_states WHERE node_id=$1`, m.NodeID).Scan(&failures, &due); err != nil {
