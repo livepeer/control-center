@@ -54,7 +54,7 @@ func (c *controlMetadata) Member(ctx context.Context, user, address string) erro
 		return protocol.ErrUnavailable
 	}
 	req.Header.Set("Authorization", "Bearer "+c.s.Config.ControlToken)
-	res, err := c.s.HTTP.Do(req)
+	res, err := c.s.do(req, "control", "membership")
 	if err != nil {
 		return protocol.ErrUnavailable
 	}

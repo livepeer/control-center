@@ -110,8 +110,11 @@ services:
     networks: [default, secrets-control]
     ports:
       - 127.0.0.1:23812:8080
+      # GET /metrics only, for an agent on this host. Never a tunnel origin.
+      - 127.0.0.1:23814:8081
     environment:
       SECRETS_LISTEN: ':8080'
+      SECRETS_METRICS_LISTEN: ':8081'
       SECRETS_DATABASE_URL_FILE: /private/database-url
       SECRETS_SIGNING_KEY_FILE: /private/signing-key
       SECRETS_IDENTITY_KEY_FILE: /private/identity-key.pem

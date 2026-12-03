@@ -65,6 +65,7 @@ Copy `secrets-service.env.example` to `secrets-service.env` and match the Supaba
 | `SECRETS_PUBLIC_URL` | Match `SecretsURL`. Route its hostname through Cloudflare Tunnel to `http://localhost:23812`. This origin scopes service key pins. |
 | `SECRETS_CONTROL_URL` | `http://control-metadata:43812` for callbacks using the shared metadata token. Set the private API `Listen` to `0.0.0.0:43812`. Use HTTPS across hosts or untrusted networks. |
 | `SECRETS_ALLOWED_ORIGIN` | Exact UI origin, `https://controlcenter.livepeer.live` in the example. |
+| `SECRETS_METRICS_LISTEN` | `:8081` in the Compose file, published on `127.0.0.1:23814`. It serves only `GET /metrics`; never route it through the tunnel. Unset, the service serves no metrics. |
 
 ### Create private files
 
@@ -107,6 +108,20 @@ docker compose --env-file compose.env up -d --build --wait
 ```
 
 Migrations run on startup ([orchestrators](operations.md#manage-orchestrators-and-members)). Inspect or run manually with `docker compose --env-file compose.env run --rm --no-deps secrets migrate status` or `migrate up` (`migrate down` can delete data).
+
+### Metrics
+
+The metrics listener serves Prometheus text on `GET /metrics`. Label values are route patterns, operation names, status codes and check names, never orchestrator addresses, node IDs, user IDs or request paths.
+
+| Metric | Meaning |
+| --- | --- |
+| `secrets_http_requests_total{route,code}`, `secrets_http_request_duration_seconds{route}` | Requests by route pattern, such as `POST /v1/runtime/resolve`. `unmatched` counts unknown paths and wrong methods; `preflight` counts CORS preflights. |
+| `secrets_upstream_requests_total{target,operation,code}`, `secrets_upstream_request_duration_seconds{target,operation}` | Calls to `supabase` (`user`), `control` (`membership`, `machine`, `machine_bind`) and `vault` (`encrypt`, `decrypt`, `health`, `token_lookup`). `code` is the HTTP status, or `error` when no response arrived. A `403` from `control` points at the metadata token or the API's callback firewall. |
+| `secrets_check_up{check}`, `secrets_check_last_success_timestamp_seconds{check}` | Checks every 30 seconds: `database` (ping), `vault` (active and unsealed) and `vault_token` (lookup of the service's own token). |
+| `secrets_vault_sealed`, `secrets_vault_token_ttl_seconds` | Vault's seal state and the service token's remaining TTL from the last successful checks. The service does not renew its token; Vault maintenance does. |
+| `secrets_collect_runs_total{result}`, `secrets_collect_last_success_timestamp_seconds` | The once-a-minute clean-up of expired revocations, nonces and superseded versions. |
+| `secrets_setup_grants_issued_total`, `secrets_setup_grants_rejected_total` | Enrollment grants issued and refused. |
+| `go_*`, `process_*`, `go_sql_*{db_name="lpsecrets"}` | Go runtime, process and database pool statistics. |
 
 ## Back up and recover
 

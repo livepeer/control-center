@@ -12,7 +12,6 @@ import (
 	"encoding/json"
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
-	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -51,16 +50,26 @@ type Service struct {
 	Metadata         Metadata
 	Transit          Transit
 	Now              func() time.Time
+	metrics          *metrics
 }
 
 func New(db *sql.DB, c Config) *Service {
 	s := &Service{DB: db, Config: c, HTTP: &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, Now: time.Now}
 	s.Metadata = &controlMetadata{s}
 	s.Transit = &vaultTransit{s}
+	s.metrics = newMetrics(s)
 	return s
 }
 
+// Collect removes expired revocations, nonces and superseded versions, and
+// records the result in the service's metrics.
 func (s *Service) Collect(ctx context.Context) error {
+	e := s.collect(ctx)
+	s.recordCollect(e)
+	return e
+}
+
+func (s *Service) collect(ctx context.Context) error {
 	tx, e := s.DB.BeginTx(ctx, nil)
 	if e != nil {
 		return e
@@ -116,7 +125,7 @@ func (s *Service) user(r *http.Request) (string, error) {
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("apikey", s.Config.SupabaseKey)
-	res, e := s.HTTP.Do(req)
+	res, e := s.do(req, "supabase", "user")
 	if e != nil {
 		return "", protocol.ErrUnavailable
 	}
@@ -202,34 +211,36 @@ func audit(ctx context.Context, tx *sql.Tx, owner, action, target string) error 
 }
 func (s *Service) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v1/encryption-key", s.operator(s.encryptionKey))
-	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
-		fmt.Fprintf(w, "secrets_setup_grants_issued_total %d\nsecrets_setup_grants_rejected_total %d\n", s.issued.Load(), s.issuanceRejected.Load())
-	})
-	mux.HandleFunc("POST /v1/enrollment-grants", s.operator(s.issue))
-	mux.HandleFunc("POST /v1/enrollment-grants/revoke", s.operator(s.revokeGrant))
-	mux.HandleFunc("POST /v1/machines/enroll", s.enroll)
-	mux.HandleFunc("GET /v1/machines", s.operator(s.listIdentities))
-	mux.HandleFunc("POST /v1/machines/activate", s.authenticated(s.activate))
-	mux.HandleFunc("POST /v1/machines/{node}/revoke", s.operator(s.revokeIdentity))
-	mux.HandleFunc("POST /v1/machines/{node}/reset", s.operator(s.resetIdentity))
-	mux.HandleFunc("POST /v1/runtime/resolve", s.authenticated(s.resolve))
-	mux.HandleFunc("POST /v1/runtime/versions", s.authenticated(s.versions))
-	mux.HandleFunc("POST /v1/runtime/batch", s.authenticated(s.batchVersions))
-	mux.HandleFunc("GET /v1/secrets", s.operator(s.list))
-	mux.HandleFunc("POST /v1/secrets/reserve", s.operator(s.reserve))
-	mux.HandleFunc("POST /v1/secrets/{id}/wrap", s.operator(s.wrap))
-	mux.HandleFunc("PUT /v1/secrets/{id}", s.operator(s.upload))
-	mux.HandleFunc("DELETE /v1/secrets/{id}", s.operator(s.deleteSecret))
-	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+	// Metrics are not served here: see MetricsHandler.
+	routes := map[string]bool{}
+	handle := func(pattern string, h http.HandlerFunc) {
+		routes[pattern] = true
+		mux.HandleFunc(pattern, h)
+	}
+	handle("GET /v1/encryption-key", s.operator(s.encryptionKey))
+	handle("POST /v1/enrollment-grants", s.operator(s.issue))
+	handle("POST /v1/enrollment-grants/revoke", s.operator(s.revokeGrant))
+	handle("POST /v1/machines/enroll", s.enroll)
+	handle("GET /v1/machines", s.operator(s.listIdentities))
+	handle("POST /v1/machines/activate", s.authenticated(s.activate))
+	handle("POST /v1/machines/{node}/revoke", s.operator(s.revokeIdentity))
+	handle("POST /v1/machines/{node}/reset", s.operator(s.resetIdentity))
+	handle("POST /v1/runtime/resolve", s.authenticated(s.resolve))
+	handle("POST /v1/runtime/versions", s.authenticated(s.versions))
+	handle("POST /v1/runtime/batch", s.authenticated(s.batchVersions))
+	handle("GET /v1/secrets", s.operator(s.list))
+	handle("POST /v1/secrets/reserve", s.operator(s.reserve))
+	handle("POST /v1/secrets/{id}/wrap", s.operator(s.wrap))
+	handle("PUT /v1/secrets/{id}", s.operator(s.upload))
+	handle("DELETE /v1/secrets/{id}", s.operator(s.deleteSecret))
+	handle("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 		if s.DB.PingContext(r.Context()) != nil {
 			fail(w, 503, "unavailable")
 			return
 		}
 		response(w, 200, map[string]bool{"ready": true})
 	})
-	return s.signedResponses(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return s.metrics.instrument(mux, routes, s.signedResponses(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		if origin := r.Header.Get("Origin"); origin != "" {
@@ -250,7 +261,7 @@ func (s *Service) Handler() http.Handler {
 		ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 		defer cancel()
 		mux.ServeHTTP(w, r.WithContext(ctx))
-	}))
+	})))
 }
 func (s *Service) issue(w http.ResponseWriter, r *http.Request) {
 	owner := operatorActor(r).Address
@@ -314,10 +325,10 @@ type controlMetadata struct{ s *Service }
 
 func (c *controlMetadata) Machine(ctx context.Context, node string, in *protocol.MachineBinding) (protocol.Machine, error) {
 	var v protocol.Machine
-	method := "GET"
+	method, operation := "GET", "machine"
 	var body io.Reader
 	if in != nil {
-		method = "POST"
+		method, operation = "POST", "machine_bind"
 		b, _ := json.Marshal(in)
 		body = strings.NewReader(string(b))
 	}
@@ -327,7 +338,7 @@ func (c *controlMetadata) Machine(ctx context.Context, node string, in *protocol
 	}
 	req.Header.Set("Authorization", "Bearer "+c.s.Config.ControlToken)
 	req.Header.Set("Content-Type", "application/json")
-	res, e := c.s.HTTP.Do(req)
+	res, e := c.s.do(req, "control", operation)
 	if e != nil {
 		return v, protocol.ErrUnavailable
 	}
@@ -359,7 +370,8 @@ func (v *vaultTransit) call(ctx context.Context, owner, op string, in, out any) 
 	}
 	req.Header.Set("X-Vault-Token", v.s.Config.VaultToken)
 	req.Header.Set("Content-Type", "application/json")
-	res, e := v.s.HTTP.Do(req)
+	// op is "encrypt" or "decrypt", fixed by the callers below.
+	res, e := v.s.do(req, "vault", op)
 	if e != nil {
 		return protocol.ErrUnavailable
 	}

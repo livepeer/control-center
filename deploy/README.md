@@ -331,6 +331,7 @@ curl --fail http://127.0.0.1:43811/api/config
 docker compose --env-file compose.env exec api wget -q -O - http://127.0.0.1:43812/internal/deployment
 curl --fail http://127.0.0.1:13812/api/health
 curl --fail http://127.0.0.1:23813/ready
+curl --fail http://127.0.0.1:23814/metrics
 docker compose --env-file compose.env up -d --build --wait
 curl --fail --head https://controlcenter.livepeer.live/bootstrap.sh
 ```

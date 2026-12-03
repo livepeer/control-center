@@ -72,9 +72,11 @@ func TestIssuanceHasNoStorageOrVaultDependency(t *testing.T) {
 		}
 	}
 	w := httptest.NewRecorder()
-	s.Handler().ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
-	if w.Body.String() != "secrets_setup_grants_issued_total 100\nsecrets_setup_grants_rejected_total 3\n" {
-		t.Fatal("issuance metrics must have fixed cardinality", w.Body.String())
+	s.MetricsHandler().ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+	for _, line := range []string{"\nsecrets_setup_grants_issued_total 100\n", "\nsecrets_setup_grants_rejected_total 3\n"} {
+		if !strings.Contains(w.Body.String(), line) {
+			t.Fatal("issuance metrics must have fixed cardinality", w.Body.String())
+		}
 	}
 }
 func TestGrantExpiryAudienceScopeAndRollover(t *testing.T) {

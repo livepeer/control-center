@@ -44,6 +44,10 @@ type params struct {
 	VaultURL               string `pattern:"^https://"`
 	SupabaseKey, PublicURL string
 	AllowedOrigin          string `optional:"true"`
+
+	// MetricsListen serves only GET /metrics. Keep it off the tunnel origin;
+	// empty disables it.
+	MetricsListen string `optional:"true"`
 }
 
 type migrationParams struct {
@@ -79,23 +83,45 @@ func run(ctx context.Context, p params) error {
 	if e = s.Migrate(ctx); e != nil {
 		return errors.New("secrets database initialization failed")
 	}
-	srv := &http.Server{Addr: p.Listen, Handler: s.Handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 16384}
-	done := make(chan error, 1)
-	go func() { done <- srv.ListenAndServe() }()
+	servers := []*http.Server{{Addr: p.Listen, Handler: s.Handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 16384}}
+	if p.MetricsListen != "" {
+		servers = append(servers, &http.Server{Addr: p.MetricsListen, Handler: s.MetricsHandler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 16384})
+	}
+	done := make(chan error, len(servers))
+	for _, srv := range servers {
+		go func() { done <- srv.ListenAndServe() }()
+	}
+	checks, stopChecks := context.WithCancel(ctx)
+	defer stopChecks()
+	go s.RunChecks(checks, 30*time.Second)
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
 	for {
 		select {
 		case e := <-done:
+			shutdown(servers)
 			return e
 		case <-ticker.C:
-			_ = s.Collect(ctx)
+			// The clean-up pass blocks this loop, so bound it well inside the tick.
+			pass, cancel := context.WithTimeout(ctx, 45*time.Second)
+			_ = s.Collect(pass)
+			cancel()
 		case <-ctx.Done():
-			stop, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			return srv.Shutdown(stop)
+			return shutdown(servers)
 		}
 	}
+}
+
+func shutdown(servers []*http.Server) error {
+	stop, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var first error
+	for _, srv := range servers {
+		if e := srv.Shutdown(stop); e != nil && first == nil {
+			first = e
+		}
+	}
+	return first
 }
 
 func command() *cobra.Command {
