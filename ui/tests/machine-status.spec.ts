@@ -3,6 +3,7 @@ import { test, expect } from './fixtures'
 import type { Page, Route } from '@playwright/test'
 import type { MachineObservation } from '../src/machine-status'
 import type { ReadinessEvidence } from '../src/readiness'
+import { uiOrigin } from './ui-origin'
 
 const user = '11111111-1111-4111-8111-111111111111'
 const node = 'vkvkvkvkvkvkuaaaaaaaaaaaaa'
@@ -26,15 +27,15 @@ function evidence(): MachineObservation {
     discovery_source: { state: 'fresh', selection_reason: 'selected', stale: false, expires_at: expires, failures: 0, last_success: stamp, transport_outcome: 'response_received', publication_blocked: false }, membership: { 'instance-preserved': { state: 'present', queried_at: stamp, observed_at: stamp, expires_at: expires } }, external_reachability: 'unverified' }
 }
 
-async function setup(page: Page, admin = false, reportState = 'observed', terminal = false, openStatus = true) {
+async function mockMachines(page: Page, { admin = false, reportState = 'observed', terminal = false, signedIn = true } = {}) {
   const listedMachine = { ...machine, report_state: reportState, terminal }
   const state = { view: evidence(), readiness: undefined as ReadinessEvidence | undefined, fleetReads: 0, holdFleet: false, heldFleet: undefined as Route | undefined, fail: false, hold: false, held: [] as Route[], reads: 0, assignmentReads: 0, statusNodes: [] as string[], writes: [] as string[], admin }
   if (terminal) { state.view.lifecycle = 'cleanup_pending'; state.view.assignments[0].desired = 'absent'; state.view.assignments[0].completed_at = null }
-  await page.addInitScript(saved => {
-    localStorage.setItem('sb-auth-auth-token', JSON.stringify(saved))
+  await page.addInitScript(({ saved, signedIn }) => {
+    if (signedIn) localStorage.setItem('sb-auth-auth-token', JSON.stringify(saved))
     const fetch = window.fetch.bind(window)
     window.fetch = (input, options) => fetch(input, String(input).includes('/status') ? { ...options, signal: undefined } : options)
-  }, session)
+  }, { saved: session, signedIn })
   await page.route('http://auth.test/**', route => route.fulfill({ json: session.user, headers: { 'Access-Control-Allow-Origin': '*' } }))
   await page.route('**/api/**', async route => {
     const path = new URL(route.request().url()).pathname
@@ -66,6 +67,11 @@ async function setup(page: Page, admin = false, reportState = 'observed', termin
     return route.fulfill({ status: 404, json: { error: 'Not found' } })
   })
   await mockSecrets(page)
+  return state
+}
+
+async function setup(page: Page, admin = false, reportState = 'observed', terminal = false, openStatus = true) {
+  const state = await mockMachines(page, { admin, reportState, terminal })
   await page.goto('/')
   if (openStatus) await openRuntimeStatus(page, admin)
   return state
@@ -126,6 +132,34 @@ test('fleet actions open separate machine pages and link back to the fleet', asy
   await page.reload()
   await expect(runtime).toBeInViewport()
 })
+
+for (const [view, heading] of [['apps', 'Apps on worker-status'], ['status', 'Runtime status on worker-status']]) {
+  test(`Google sign-in returns to a bookmarked machine ${view} page`, async ({ page }) => {
+    await mockMachines(page, { admin: true, signedIn: false })
+    await page.route('http://auth.test/**', route => {
+      const request = route.request()
+      const url = new URL(request.url())
+      const headers = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*' }
+      if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers })
+      if (url.pathname.endsWith('/authorize')) {
+        expect(url.searchParams.get('provider')).toBe('google')
+        expect(url.searchParams.get('redirect_to')).toBe(`${uiOrigin}/auth/callback`)
+        return route.fulfill({ status: 302, headers: { ...headers, Location: `${uiOrigin}/auth/callback?code=fixture-code` } })
+      }
+      if (url.pathname.endsWith('/token')) return route.fulfill({ json: session, headers })
+      return route.fallback()
+    })
+
+    const bookmark = `/admin/machines/${node}/${view}`
+    await page.goto(bookmark)
+    await page.getByRole('button', { name: 'Continue with Google' }).click()
+    await expect(page).toHaveURL(bookmark)
+    await expect(page.getByRole('heading', { name: heading, level: 1 })).toBeVisible()
+
+    await page.goto('/auth/callback')
+    await expect(page).toHaveURL('/')
+  })
+}
 
 for (const admin of [false, true]) test(`${admin ? 'admin' : 'owner'} polls the list once and only fetches details for the selected machine`, async ({ page }) => {
   await page.clock.install()

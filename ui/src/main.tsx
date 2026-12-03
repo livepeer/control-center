@@ -18,6 +18,24 @@ type OperatorConfig = { public_api_url: string; secrets_url: string }
 type Machine = MachineReadinessSummary & { node_id: string; hostname: string; created_at: string }
 type Enrollment = { token: string; expires_at: string }
 
+const pendingMachinePageKey = 'lpcc-pending-machine-page'
+
+function rememberMachinePage(pathname = '') {
+  try {
+    if (fleetMachineView(pathname)) sessionStorage.setItem(pendingMachinePageKey, pathname)
+    else sessionStorage.removeItem(pendingMachinePageKey)
+  } catch { /* Sign-in can fall back to the dashboard. */ }
+}
+
+function consumeMachinePage() {
+  try {
+    const pathname = sessionStorage.getItem(pendingMachinePageKey)
+    sessionStorage.removeItem(pendingMachinePageKey)
+    if (pathname && fleetMachineView(pathname)) return pathname
+  } catch { /* Sign-in can fall back to the dashboard. */ }
+  return '/'
+}
+
 function Brand({ dark = false }: { dark?: boolean }) {
   return <a className={`brand ${dark ? 'brand-light' : ''}`} href="/" aria-label="Livepeer Control Center home"><span className="brand-mark" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M3 3h5v5H3zM3 10h5v5H3zM3 17h5v5H3zM10 10h5v5h-5zM10 17h5v5h-5zM17 17h5v5h-5z" /></svg></span><span className="brand-name">Livepeer<span>Control Center</span></span></a>
 }
@@ -39,6 +57,7 @@ function Login({ client }: { client: SupabaseClient }) {
   const [message, setMessage] = useState('')
   async function submit(event: React.FormEvent) {
     event.preventDefault(); setBusy(true); setProblem(''); setMessage('')
+    rememberMachinePage()
     try {
       const result = signup
         ? await client.auth.signUp({ email, password, options: { emailRedirectTo: `${window.location.origin}/auth/callback` } })
@@ -50,10 +69,15 @@ function Login({ client }: { client: SupabaseClient }) {
   }
   async function google() {
     setBusy(true); setProblem('')
+    rememberMachinePage(window.location.pathname)
     try {
       const { error } = await client.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: `${window.location.origin}/auth/callback` } })
       if (error) throw error
-    } catch (error) { setProblem(error instanceof Error ? error.message : 'Could not start Google sign-in.'); setBusy(false) }
+    } catch (error) {
+      rememberMachinePage()
+      setProblem(error instanceof Error ? error.message : 'Could not start Google sign-in.')
+      setBusy(false)
+    }
   }
   return <div className="auth-layout">
     <aside className="auth-story">
@@ -234,10 +258,14 @@ function App() {
         const initialized = await auth.auth.initialize()
         const { data, error } = await auth.auth.getSession()
         if (!active) return
+        const authProblem = initialized.error?.message || callbackError
+        if (callbackURL.pathname === '/auth/callback') {
+          const destination = consumeMachinePage()
+          window.history.replaceState({}, '', data.session && !error && !authProblem ? destination : '/')
+        }
         if (error) throw error
+        if (authProblem) setProblem(authProblem)
         setSession(data.session); setReady(true)
-        if (initialized.error || callbackError) setProblem(initialized.error?.message || callbackError!)
-        if (callbackURL.pathname === '/auth/callback') window.history.replaceState({}, '', '/')
       } catch (error) { if (active) { setProblem(error instanceof Error ? error.message : 'Could not load the console.'); setReady(true) } }
     }
     void load()
