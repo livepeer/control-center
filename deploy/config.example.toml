@@ -58,5 +58,7 @@ OnchainWebhookSecretFile = "/run/secrets/onchain-webhook-auth"
 SecretsURL = "https://controlcenter-secrets.livepeer.live"
 SecretsMetadataTokenFile = "/run/secrets/secrets-metadata-token"
 # Optional: lets a secrets service host push its own telemetry; see
-# docs/telemetry.md#secrets-host-telemetry.
+# docs/telemetry.md#secrets-host-telemetry. Before setting it, add the file to
+# the api service's Compose secrets as secrets-metadata-token is, owned by
+# 65532:65532 with mode 0600: the API does not start if the file is missing.
 # SecretsHostTelemetryTokenFile = "/run/secrets/secrets-host-telemetry-token"

@@ -116,7 +116,7 @@ Grafana provisions read-only dashboards from `deploy/grafana/dashboards` into **
 
 ## Secrets host telemetry
 
-The operator secrets service can run on a host of its own, outside the fleet. That host pushes its own metrics and logs with a static token, `SecretsHostTelemetryTokenFile` (at least 32 bytes, different from the secrets metadata token; unset disables it):
+The operator secrets service can run on a host of its own, outside the fleet. That host pushes its own metrics and logs with a static token, `SecretsHostTelemetryTokenFile` (at least 32 bytes, different from the secrets metadata token; unset disables it). Mount the file into the `api` service as a Compose secret, like `secrets-metadata-token`, owned by `65532:65532` with mode `0600`; the API does not start if a configured file is missing.
 
 | Endpoint | Accepts | Upstream |
 | --- | --- | --- |
