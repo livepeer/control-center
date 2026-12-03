@@ -57,3 +57,6 @@ OnchainWebhookSecretFile = "/run/secrets/onchain-webhook-auth"
 # Independent operator secrets service; see docs/operator-secrets.md.
 SecretsURL = "https://controlcenter-secrets.livepeer.live"
 SecretsMetadataTokenFile = "/run/secrets/secrets-metadata-token"
+# Optional: lets a secrets service host push its own telemetry; see
+# docs/telemetry.md#secrets-host-telemetry.
+# SecretsHostTelemetryTokenFile = "/run/secrets/secrets-host-telemetry-token"

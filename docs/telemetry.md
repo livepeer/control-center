@@ -107,11 +107,26 @@ Grafana provisions read-only dashboards from `deploy/grafana/dashboards` into **
 | **Machine logs** | Logs filtered by machine, source, and regex |
 | **Apps and sessions** | Node app calls, failures, latency, load, sessions, runner requests, payments and runners by app and runner; the Node's runner and session events; a **Session ID** lookup |
 | **Telemetry pipeline** | Ingest rates/rejections, relay errors, token expiry, buffers, storage size |
+| **Secrets host** | The operator secrets service on its own host: health, requests, errors and latency by route, calls to Supabase, Control Center and Vault, dependency checks, Vault token TTL, enrollment grants, clean-up, tunnel connections, backups, host CPU/memory/disk ([below](#secrets-host-telemetry)) |
 
 **Apps and sessions** is filterable by app and runner too, and **Machine detail** links to it. Its panels use the Node's own metrics and logs; Node metrics never carry session IDs, so a session is traced through logs:
 
 - **Node events** parses the Node's log lines (`unpack_logfmt`) and keeps `runner_*`, `session_*`, `proxy_*` and `payment_*` events, plus `payment` events that did not succeed.
 - **Session lookup** shows every log line on the selected machines that contains the entered session ID: Node lines, app output while `TelemetryAppLogsEnabled` is on, host logs and Kubernetes events. The Node logs a session's end and its failures, not each stage of a job.
+
+## Secrets host telemetry
+
+The operator secrets service can run on a host of its own, outside the fleet. That host pushes its own metrics and logs with a static token, `SecretsHostTelemetryTokenFile` (at least 32 bytes, different from the secrets metadata token; unset disables it):
+
+| Endpoint | Accepts | Upstream |
+| --- | --- | --- |
+| `POST /internal/telemetry/secrets-host/metrics` | As the machine metrics endpoint | VictoriaMetrics `/api/v1/write` |
+| `POST /internal/telemetry/secrets-host/logs` | As the machine logs endpoint | VictoriaLogs `/insert/jsonline` |
+
+- **Reach:** the public listener admits these two routes, like the secrets service's metadata callbacks, so the host reaches them over HTTPS on the API hostname. Restrict `/internal/*` on that hostname to the host's addresses at the edge.
+- **Identity:** the API stamps `node_id="secrets-host"` and `orchestrator="secrets-host"` on every series and log line, replacing any labels or fields the host sends. Neither value is a node ID or an orchestrator address, so operator views, which scope every read by those two labels, never show the host's data, and the host cannot write data they would show.
+- **Limits:** bodies up to 1 MiB, and 64 KiB/s for each of metrics and logs with a 2 MiB burst, separate from every machine's budget. Its counters are separate too.
+- **Labels the dashboard expects:** `job="secrets-service"` for the service's own metrics, `job="cloudflared"` for the tunnel connector's, and `job="host"` for host metrics (never `node-exporter`, which the fleet dashboards select). The host also writes `secrets_host_backup_last_success_timestamp_seconds` and `secrets_host_filesystem_avail_bytes` / `secrets_host_filesystem_size_bytes{mountpoint}`.
 
 ## Operator views
 
@@ -139,6 +154,7 @@ VictoriaMetrics scrapes the private API's `/metrics`. Telemetry counters use onl
 - `control_telemetry_ingest_requests_total`
 - `control_telemetry_ingest_bytes_total`
 - `control_telemetry_ingest_rejected_total`
+- `control_telemetry_secrets_host_requests_total`, `control_telemetry_secrets_host_bytes_total` and `control_telemetry_secrets_host_rejected_total`, when `SecretsHostTelemetryTokenFile` is set
 
 Storage errors log once per minute per kind and reason, with a count of suppressed events. Tokens stay out of logs and labels.
 

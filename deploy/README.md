@@ -26,7 +26,9 @@ The API listens twice. `Listen` (`43812`) serves every route, including the
 reachable only on the Compose networks. `PublicListen` (`43811`) is the tunnel
 origin: it omits `/metrics` and `/internal/*`, except the secrets-service
 metadata and membership callbacks that a secrets service on another host
-reaches over HTTPS with the shared metadata token. It forwards
+reaches over HTTPS with the shared metadata token, and that host's telemetry
+endpoints, which take `SecretsHostTelemetryTokenFile`
+([secrets host telemetry](../docs/telemetry.md#secrets-host-telemetry)). It forwards
 `POST /redemption/tickets` to `RedeemerUpstreamURL` as `/tickets`. Keep the
 redeemer URL in Node configurations (`redeemer_url` in `onchain.json`) on the
 API hostname.

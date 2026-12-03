@@ -44,6 +44,20 @@ const (
 const telemetryLogStreamFields = "node_id,source,namespace,pod,container"
 
 var telemetryKinds = []string{telemetryMetrics, telemetryLogs}
+
+// The secrets service runs on a host of its own, outside the fleet, and pushes
+// that host's metrics and logs with SecretsHostTelemetryToken. Storage stamps
+// secretsHostTelemetryID as both node_id and orchestrator: it matches neither
+// a node ID nor an orchestrator address, so the operator console, which scopes
+// every read by those two labels, never shows the host's data, and the host
+// cannot write data that it would show.
+const (
+	secretsHostTelemetryID = "secrets-host"
+	// A small budget of its own, so the host cannot crowd out fleet telemetry.
+	secretsHostTelemetryRate    = 64 << 10
+	secretsHostTelemetryMaxBody = 1 << 20
+)
+
 var telemetryRejectReasons = []string{"disabled", "unauthorized", "forbidden", "unavailable", "invalid", "length_required", "too_large", "unsupported_media_type", "rate_limited", "upstream_rejected", "upstream_unavailable"}
 
 func validTelemetryURL(raw string) bool {
@@ -81,6 +95,24 @@ type telemetryBucket struct {
 	last   time.Time
 }
 
+// telemetryCounters back the ingest counters in /metrics.
+type telemetryCounters struct {
+	requests map[string]*atomic.Uint64
+	bytes    map[string]*atomic.Uint64
+	rejected map[[2]string]*atomic.Uint64
+}
+
+func newTelemetryCounters() telemetryCounters {
+	c := telemetryCounters{requests: map[string]*atomic.Uint64{}, bytes: map[string]*atomic.Uint64{}, rejected: map[[2]string]*atomic.Uint64{}}
+	for _, kind := range telemetryKinds {
+		c.requests[kind], c.bytes[kind] = new(atomic.Uint64), new(atomic.Uint64)
+		for _, reason := range telemetryRejectReasons {
+			c.rejected[[2]string{kind, reason}] = new(atomic.Uint64)
+		}
+	}
+	return c
+}
+
 // telemetryState is per replica. Enrollment identities are refreshed by the
 // reconciliation loop so the ingest hot path never reads the database.
 type telemetryState struct {
@@ -92,10 +124,10 @@ type telemetryState struct {
 	buckets  map[[2]string]*telemetryBucket
 
 	transport http.RoundTripper
-	requests  map[string]*atomic.Uint64
-	bytes     map[string]*atomic.Uint64
-	rejected  map[[2]string]*atomic.Uint64
-	tokens    atomic.Uint64
+	// The fleet's counters; the secrets host's are kept apart.
+	telemetryCounters
+	secretsHost telemetryCounters
+	tokens      atomic.Uint64
 
 	logMu         sync.Mutex
 	logAt         map[string]time.Time
@@ -104,7 +136,7 @@ type telemetryState struct {
 
 func newTelemetryState() *telemetryState {
 	t := &telemetryState{machines: map[string]telemetryMachine{}, buckets: map[[2]string]*telemetryBucket{},
-		requests: map[string]*atomic.Uint64{}, bytes: map[string]*atomic.Uint64{}, rejected: map[[2]string]*atomic.Uint64{},
+		telemetryCounters: newTelemetryCounters(), secretsHost: newTelemetryCounters(),
 		logAt: map[string]time.Time{}, logSuppressed: map[string]int{},
 		transport: &http.Transport{
 			Proxy:                 nil,
@@ -115,12 +147,6 @@ func newTelemetryState() *telemetryState {
 			ResponseHeaderTimeout: 25 * time.Second,
 			DisableCompression:    true,
 		}}
-	for _, kind := range telemetryKinds {
-		t.requests[kind], t.bytes[kind] = new(atomic.Uint64), new(atomic.Uint64)
-		for _, reason := range telemetryRejectReasons {
-			t.rejected[[2]string{kind, reason}] = new(atomic.Uint64)
-		}
-	}
 	return t
 }
 
@@ -130,7 +156,8 @@ func (t *telemetryState) replace(machines map[string]telemetryMachine) {
 	t.mu.Unlock()
 	t.bucketMu.Lock()
 	for key := range t.buckets {
-		if _, ok := machines[key[0]]; !ok {
+		// The secrets host is not enrolled, so a refresh must not reset its bucket.
+		if _, ok := machines[key[0]]; !ok && key[0] != secretsHostTelemetryID {
 			delete(t.buckets, key)
 		}
 	}
@@ -142,6 +169,9 @@ func (t *telemetryState) replace(machines map[string]telemetryMachine) {
 func (s *Server) telemetryWarn(kind, reason, node, message string, attrs ...any) {
 	t := s.telemetry
 	key := kind + "/" + reason
+	if node == secretsHostTelemetryID {
+		key += "/" + secretsHostTelemetryID
+	}
 	t.logMu.Lock()
 	if time.Since(t.logAt[key]) < time.Minute {
 		t.logSuppressed[key]++
@@ -277,8 +307,8 @@ func telemetryEncoding(kind string, h http.Header) (string, string, bool) {
 		(encoding == "" || encoding == "gzip" || encoding == "zstd")
 }
 
-func (s *Server) telemetryReject(w http.ResponseWriter, kind, reason string, status int, message string) {
-	s.telemetry.rejected[[2]string{kind, reason}].Add(1)
+func (s *Server) telemetryReject(w http.ResponseWriter, c *telemetryCounters, kind, reason string, status int, message string) {
+	c.rejected[[2]string{kind, reason}].Add(1)
 	if status == http.StatusUnauthorized {
 		w.Header().Set("WWW-Authenticate", "Bearer")
 	}
@@ -288,112 +318,152 @@ func (s *Server) telemetryReject(w http.ResponseWriter, kind, reason string, sta
 func (s *Server) telemetryIngest(kind string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		t := s.telemetry
-		t.requests[kind].Add(1)
+		c := &t.telemetryCounters
+		c.requests[kind].Add(1)
 		if !s.params.TelemetryEnabled {
-			s.telemetryReject(w, kind, "disabled", http.StatusForbidden, "telemetry is not enabled")
+			s.telemetryReject(w, c, kind, "disabled", http.StatusForbidden, "telemetry is not enabled")
 			return
 		}
 		if s.params.jwtKey == nil {
-			s.telemetryReject(w, kind, "unavailable", http.StatusServiceUnavailable, "telemetry credentials are temporarily unavailable")
+			s.telemetryReject(w, c, kind, "unavailable", http.StatusServiceUnavailable, "telemetry credentials are temporarily unavailable")
 			return
 		}
 		claims, err := ingressauth.VerifyTelemetry(s.params.jwtKey.Keys, bearer(r), s.currentTime())
 		if err != nil {
-			s.telemetryReject(w, kind, "unauthorized", http.StatusUnauthorized, "invalid telemetry credential")
+			s.telemetryReject(w, c, kind, "unauthorized", http.StatusUnauthorized, "invalid telemetry credential")
 			return
 		}
 		node := r.PathValue("node_id")
 		if claims.Subject != node {
-			s.telemetryReject(w, kind, "forbidden", http.StatusForbidden, "telemetry credential does not match this machine")
+			s.telemetryReject(w, c, kind, "forbidden", http.StatusForbidden, "telemetry credential does not match this machine")
 			return
 		}
 		m, ok, loaded := t.machine(node)
 		if !loaded {
 			w.Header().Set("Retry-After", "10")
-			s.telemetryReject(w, kind, "unavailable", http.StatusServiceUnavailable, "telemetry enrollment state is loading")
+			s.telemetryReject(w, c, kind, "unavailable", http.StatusServiceUnavailable, "telemetry enrollment state is loading")
 			return
 		}
 		// Credential refresh and retirement revoke outstanding tokens.
 		if !ok || m.orchestrator != claims.Orchestrator || m.credentialVersion != claims.CredentialVersion {
-			s.telemetryReject(w, kind, "unauthorized", http.StatusUnauthorized, "telemetry credential is no longer current")
+			s.telemetryReject(w, c, kind, "unauthorized", http.StatusUnauthorized, "telemetry credential is no longer current")
 			return
 		}
-		size := r.ContentLength
-		switch {
-		case size < 0:
-			s.telemetryReject(w, kind, "length_required", http.StatusLengthRequired, "telemetry requests require Content-Length")
-			return
-		case size == 0:
-			s.telemetryReject(w, kind, "invalid", http.StatusBadRequest, "telemetry request body is empty")
-			return
-		case size > int64(s.params.TelemetryMaxBodyBytes):
-			s.telemetryReject(w, kind, "too_large", http.StatusRequestEntityTooLarge, "telemetry request body is too large")
-			return
-		}
-		contentType, encoding, ok := telemetryEncoding(kind, r.Header)
-		if !ok {
-			s.telemetryReject(w, kind, "unsupported_media_type", http.StatusUnsupportedMediaType, "unsupported telemetry encoding")
-			return
-		}
-		rate := float64(s.params.TelemetryNodeRateBytes)
-		if allowed, wait := t.allow(node, kind, size, rate, 2*float64(s.params.TelemetryMaxBodyBytes), s.currentTime()); !allowed {
-			w.Header().Set("Retry-After", strconv.Itoa(max(1, int(wait/time.Second))))
-			s.telemetryReject(w, kind, "rate_limited", http.StatusTooManyRequests, "telemetry rate limit exceeded")
-			return
-		}
-		// Slow uplinks may need longer than the server-wide read timeout; the
-		// request context still bounds the whole exchange.
-		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(30 * time.Second))
-		upstream := s.telemetryUpstream(kind, node, m.orchestrator)
-		proxy := &httputil.ReverseProxy{
-			Transport: t.transport,
-			Rewrite: func(pr *httputil.ProxyRequest) {
-				pr.Out.URL, pr.Out.Host = upstream, upstream.Host
-				header := http.Header{"Content-Type": {contentType}, "User-Agent": {"livepeer-control-center-telemetry"}}
-				if encoding != "" {
-					header.Set("Content-Encoding", encoding)
-				}
-				if version := pr.In.Header.Get("X-Prometheus-Remote-Write-Version"); kind == telemetryMetrics && version != "" && len(version) <= 32 {
-					header.Set("X-Prometheus-Remote-Write-Version", version)
-				}
-				pr.Out.Header = header
-			},
-			ModifyResponse: func(resp *http.Response) error {
-				status, reason := http.StatusNoContent, ""
-				switch {
-				case resp.StatusCode/100 == 2:
-					t.bytes[kind].Add(uint64(size))
-				case resp.StatusCode == http.StatusTooManyRequests:
-					status, reason = http.StatusTooManyRequests, "upstream_unavailable"
-				case resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusRequestEntityTooLarge ||
-					resp.StatusCode == http.StatusUnsupportedMediaType || resp.StatusCode == http.StatusUnprocessableEntity:
-					// Agents drop a block on 400 instead of retrying an unparsable payload forever.
-					status, reason = http.StatusBadRequest, "upstream_rejected"
-				default:
-					status, reason = http.StatusServiceUnavailable, "upstream_unavailable"
-				}
-				if reason != "" {
-					detail, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-					t.rejected[[2]string{kind, reason}].Add(1)
-					s.telemetryWarn(kind, reason, node, "telemetry storage refused a write", "upstream_status", resp.StatusCode, "detail", string(detail))
-				}
-				resp.Body.Close()
-				retry := resp.Header.Get("Retry-After")
-				resp.StatusCode, resp.Status = status, strconv.Itoa(status)+" "+http.StatusText(status)
-				resp.Header, resp.Body, resp.ContentLength = http.Header{}, http.NoBody, 0
-				if retry != "" && status == http.StatusTooManyRequests && len(retry) <= 16 {
-					resp.Header.Set("Retry-After", retry)
-				}
-				return nil
-			},
-			ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
-				s.telemetryWarn(kind, "upstream_unavailable", node, "telemetry storage is unavailable", "error", err.Error())
-				w.Header().Set("Retry-After", "10")
-				s.telemetryReject(w, kind, "upstream_unavailable", http.StatusServiceUnavailable, "telemetry storage is temporarily unavailable")
-			},
-		}
-		proxy.ServeHTTP(w, r)
+		s.telemetryForward(w, r, c, kind, telemetryWriter{node: node, orchestrator: m.orchestrator,
+			maxBody: int64(s.params.TelemetryMaxBodyBytes), rate: float64(s.params.TelemetryNodeRateBytes)})
 	}
+}
+
+// secretsHostTelemetryIngest accepts the secrets service host's own metrics and
+// logs, authenticated by SecretsHostTelemetryToken. The public listener admits
+// these two routes for that host, which reaches the API over its public
+// hostname as the secrets service's callbacks do.
+func (s *Server) secretsHostTelemetryIngest(kind string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		c := &s.telemetry.secretsHost
+		c.requests[kind].Add(1)
+		if !s.params.TelemetryEnabled || s.params.SecretsHostTelemetryToken == "" {
+			s.telemetryReject(w, c, kind, "disabled", http.StatusForbidden, "secrets host telemetry is not enabled")
+			return
+		}
+		if !hmacEqual(bearer(r), s.params.SecretsHostTelemetryToken) {
+			s.telemetryReject(w, c, kind, "unauthorized", http.StatusUnauthorized, "invalid telemetry credential")
+			return
+		}
+		s.telemetryForward(w, r, c, kind, telemetryWriter{node: secretsHostTelemetryID, orchestrator: secretsHostTelemetryID,
+			maxBody: secretsHostTelemetryMaxBody, rate: secretsHostTelemetryRate})
+	}
+}
+
+// telemetryWriter is an authenticated sender: the identity storage stamps on
+// its data, which also keys its rate-limit buckets, and its limits.
+type telemetryWriter struct {
+	node, orchestrator string
+	maxBody            int64
+	rate               float64
+}
+
+// telemetryForward checks an authenticated request's size, encoding and rate
+// and relays it to storage with the writer's identity stamped on every series
+// and log line.
+func (s *Server) telemetryForward(w http.ResponseWriter, r *http.Request, c *telemetryCounters, kind string, writer telemetryWriter) {
+	t := s.telemetry
+	node := writer.node
+	size := r.ContentLength
+	switch {
+	case size < 0:
+		s.telemetryReject(w, c, kind, "length_required", http.StatusLengthRequired, "telemetry requests require Content-Length")
+		return
+	case size == 0:
+		s.telemetryReject(w, c, kind, "invalid", http.StatusBadRequest, "telemetry request body is empty")
+		return
+	case size > writer.maxBody:
+		s.telemetryReject(w, c, kind, "too_large", http.StatusRequestEntityTooLarge, "telemetry request body is too large")
+		return
+	}
+	contentType, encoding, ok := telemetryEncoding(kind, r.Header)
+	if !ok {
+		s.telemetryReject(w, c, kind, "unsupported_media_type", http.StatusUnsupportedMediaType, "unsupported telemetry encoding")
+		return
+	}
+	// Capacity holds two of the writer's largest bodies.
+	if allowed, wait := t.allow(node, kind, size, writer.rate, 2*float64(writer.maxBody), s.currentTime()); !allowed {
+		w.Header().Set("Retry-After", strconv.Itoa(max(1, int(wait/time.Second))))
+		s.telemetryReject(w, c, kind, "rate_limited", http.StatusTooManyRequests, "telemetry rate limit exceeded")
+		return
+	}
+	// Slow uplinks may need longer than the server-wide read timeout; the
+	// request context still bounds the whole exchange.
+	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(30 * time.Second))
+	upstream := s.telemetryUpstream(kind, node, writer.orchestrator)
+	proxy := &httputil.ReverseProxy{
+		Transport: t.transport,
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.Out.URL, pr.Out.Host = upstream, upstream.Host
+			header := http.Header{"Content-Type": {contentType}, "User-Agent": {"livepeer-control-center-telemetry"}}
+			if encoding != "" {
+				header.Set("Content-Encoding", encoding)
+			}
+			if version := pr.In.Header.Get("X-Prometheus-Remote-Write-Version"); kind == telemetryMetrics && version != "" && len(version) <= 32 {
+				header.Set("X-Prometheus-Remote-Write-Version", version)
+			}
+			pr.Out.Header = header
+		},
+		ModifyResponse: func(resp *http.Response) error {
+			status, reason := http.StatusNoContent, ""
+			switch {
+			case resp.StatusCode/100 == 2:
+				c.bytes[kind].Add(uint64(size))
+			case resp.StatusCode == http.StatusTooManyRequests:
+				status, reason = http.StatusTooManyRequests, "upstream_unavailable"
+			case resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusRequestEntityTooLarge ||
+				resp.StatusCode == http.StatusUnsupportedMediaType || resp.StatusCode == http.StatusUnprocessableEntity:
+				// Agents drop a block on 400 instead of retrying an unparsable payload forever.
+				status, reason = http.StatusBadRequest, "upstream_rejected"
+			default:
+				status, reason = http.StatusServiceUnavailable, "upstream_unavailable"
+			}
+			if reason != "" {
+				detail, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+				c.rejected[[2]string{kind, reason}].Add(1)
+				s.telemetryWarn(kind, reason, node, "telemetry storage refused a write", "upstream_status", resp.StatusCode, "detail", string(detail))
+			}
+			resp.Body.Close()
+			retry := resp.Header.Get("Retry-After")
+			resp.StatusCode, resp.Status = status, strconv.Itoa(status)+" "+http.StatusText(status)
+			resp.Header, resp.Body, resp.ContentLength = http.Header{}, http.NoBody, 0
+			if retry != "" && status == http.StatusTooManyRequests && len(retry) <= 16 {
+				resp.Header.Set("Retry-After", retry)
+			}
+			return nil
+		},
+		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
+			s.telemetryWarn(kind, "upstream_unavailable", node, "telemetry storage is unavailable", "error", err.Error())
+			w.Header().Set("Retry-After", "10")
+			s.telemetryReject(w, c, kind, "upstream_unavailable", http.StatusServiceUnavailable, "telemetry storage is temporarily unavailable")
+		},
+	}
+	proxy.ServeHTTP(w, r)
 }
 
 // telemetryMetricsText appends ingest counters to Control Center's /metrics.
@@ -418,6 +488,18 @@ func (s *Server) telemetryMetricsText() string {
 	sort.Slice(keys, func(i, j int) bool { return keys[i][0]+"/"+keys[i][1] < keys[j][0]+"/"+keys[j][1] })
 	for _, key := range keys {
 		fmt.Fprintf(&b, "control_telemetry_ingest_rejected_total{kind=%q,reason=%q} %d\n", key[0], key[1], t.rejected[key].Load())
+	}
+	if s.params.SecretsHostTelemetryToken != "" {
+		h := &t.secretsHost
+		for _, kind := range telemetryKinds {
+			fmt.Fprintf(&b, "control_telemetry_secrets_host_requests_total{kind=%q} %d\n", kind, h.requests[kind].Load())
+		}
+		for _, kind := range telemetryKinds {
+			fmt.Fprintf(&b, "control_telemetry_secrets_host_bytes_total{kind=%q} %d\n", kind, h.bytes[kind].Load())
+		}
+		for _, key := range keys {
+			fmt.Fprintf(&b, "control_telemetry_secrets_host_rejected_total{kind=%q,reason=%q} %d\n", key[0], key[1], h.rejected[key].Load())
+		}
 	}
 	return b.String()
 }

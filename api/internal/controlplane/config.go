@@ -32,7 +32,11 @@ type Params struct {
 	SecretsURL               string `env:"SECRETS_URL" min:"1" descr:"Independent HTTPS operator secrets API"`
 	SecretsMetadataToken     string `secret:"true" min:"32"`
 	SecretsMetadataTokenFile string `secretfor:"SecretsMetadataToken" basepath:"source"`
-	ConfigFile               string `name:"config" env:"CONTROL_CENTER_CONFIG" configfile:"optional-default" basepath:"source" default:"config.toml" boa:"noconfig" descr:"Configuration file; empty disables file loading"`
+	// SecretsHostTelemetryToken lets the secrets service's host push its own
+	// metrics and logs; see secretsHostTelemetryIngest. Empty disables it.
+	SecretsHostTelemetryToken     string `secret:"true" optional:"true"`
+	SecretsHostTelemetryTokenFile string `secretfor:"SecretsHostTelemetryToken" basepath:"source"`
+	ConfigFile                    string `name:"config" env:"CONTROL_CENTER_CONFIG" configfile:"optional-default" basepath:"source" default:"config.toml" boa:"noconfig" descr:"Configuration file; empty disables file loading"`
 	DatabaseParams
 	TunnelParams
 	DiscoveryParams
@@ -133,6 +137,9 @@ func (p *Params) PreValidate() error {
 	}
 	if len(p.SecretsMetadataToken) < 32 {
 		return errors.New("configure independent secrets metadata credentials")
+	}
+	if p.SecretsHostTelemetryToken != "" && (len(p.SecretsHostTelemetryToken) < 32 || p.SecretsHostTelemetryToken == p.SecretsMetadataToken) {
+		return errors.New("SecretsHostTelemetryToken must be at least 32 bytes and differ from the secrets metadata token")
 	}
 
 	if p.RuntimeAppDrainTimeout < 0 || p.RuntimeAppDrainTimeout > 12*time.Hour {

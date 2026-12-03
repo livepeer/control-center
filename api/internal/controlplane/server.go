@@ -166,6 +166,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/nodes/{node_id}/telemetry/token", s.telemetryToken)
 	mux.HandleFunc("POST /v1/nodes/{node_id}/telemetry/metrics", s.telemetryIngest(telemetryMetrics))
 	mux.HandleFunc("POST /v1/nodes/{node_id}/telemetry/logs", s.telemetryIngest(telemetryLogs))
+	mux.HandleFunc("POST /internal/telemetry/"+secretsHostTelemetryID+"/metrics", s.secretsHostTelemetryIngest(telemetryMetrics))
+	mux.HandleFunc("POST /internal/telemetry/"+secretsHostTelemetryID+"/logs", s.secretsHostTelemetryIngest(telemetryLogs))
 	routes := s.cors(mux)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)

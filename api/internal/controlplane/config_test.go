@@ -263,6 +263,8 @@ func TestConfigValidation(t *testing.T) {
 		{func(p *Params) { p.DevelopmentHTTP = true; p.PublicListen = "127.0.0.1:43811" }, "empty PublicListen"},
 		{func(p *Params) { p.SecretsURL = "" }, "SecretsURL"},
 		{func(p *Params) { p.SecretsMetadataToken = "" }, "secrets metadata credentials"},
+		{func(p *Params) { p.SecretsHostTelemetryToken = "short" }, "SecretsHostTelemetryToken"},
+		{func(p *Params) { p.SecretsHostTelemetryToken = p.SecretsMetadataToken }, "SecretsHostTelemetryToken"},
 		{func(p *Params) { p.jwtKey = nil; p.JWTSigningPrivateKeyFile = "/missing-key" }, "JWTSigningPrivateKeyFile"},
 		{func(p *Params) { p.MachineTokenSecret = "short" }, "machine-token-secret"},
 		{func(p *Params) { p.ConfigReconcileInterval = 500 * time.Millisecond }, "at least 1s"},

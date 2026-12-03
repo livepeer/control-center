@@ -189,7 +189,7 @@
             "uid": "victoriametrics"
           },
           "refId": "B",
-          "expr": "1 - avg by (node_id, orchestrator) (rate(node_cpu_seconds_total{mode=\"idle\", orchestrator=~\"$orchestrator\"}[5m]))",
+          "expr": "1 - avg by (node_id, orchestrator) (rate(node_cpu_seconds_total{job=\"node-exporter\", mode=\"idle\", orchestrator=~\"$orchestrator\"}[5m]))",
           "instant": true,
           "format": "table"
         },
@@ -199,7 +199,7 @@
             "uid": "victoriametrics"
           },
           "refId": "C",
-          "expr": "max by (node_id, orchestrator) (1 - node_memory_MemAvailable_bytes{orchestrator=~\"$orchestrator\"} / node_memory_MemTotal_bytes{orchestrator=~\"$orchestrator\"})",
+          "expr": "max by (node_id, orchestrator) (1 - node_memory_MemAvailable_bytes{job=\"node-exporter\", orchestrator=~\"$orchestrator\"} / node_memory_MemTotal_bytes{job=\"node-exporter\", orchestrator=~\"$orchestrator\"})",
           "instant": true,
           "format": "table"
         },
@@ -209,7 +209,7 @@
             "uid": "victoriametrics"
           },
           "refId": "D",
-          "expr": "max by (node_id, orchestrator) (1 - node_filesystem_avail_bytes{mountpoint=\"/\", orchestrator=~\"$orchestrator\"} / node_filesystem_size_bytes{mountpoint=\"/\", orchestrator=~\"$orchestrator\"})",
+          "expr": "max by (node_id, orchestrator) (1 - node_filesystem_avail_bytes{job=\"node-exporter\", mountpoint=\"/\", orchestrator=~\"$orchestrator\"} / node_filesystem_size_bytes{job=\"node-exporter\", mountpoint=\"/\", orchestrator=~\"$orchestrator\"})",
           "instant": true,
           "format": "table"
         }
@@ -267,7 +267,7 @@
             "uid": "victoriametrics"
           },
           "refId": "A",
-          "expr": "1 - avg by (node_id) (rate(node_cpu_seconds_total{mode=\"idle\", orchestrator=~\"$orchestrator\"}[5m]))",
+          "expr": "1 - avg by (node_id) (rate(node_cpu_seconds_total{job=\"node-exporter\", mode=\"idle\", orchestrator=~\"$orchestrator\"}[5m]))",
           "legendFormat": "{{node_id}}"
         }
       ],
@@ -304,7 +304,7 @@
             "uid": "victoriametrics"
           },
           "refId": "A",
-          "expr": "1 - node_memory_MemAvailable_bytes{orchestrator=~\"$orchestrator\"} / node_memory_MemTotal_bytes{orchestrator=~\"$orchestrator\"}",
+          "expr": "1 - node_memory_MemAvailable_bytes{job=\"node-exporter\", orchestrator=~\"$orchestrator\"} / node_memory_MemTotal_bytes{job=\"node-exporter\", orchestrator=~\"$orchestrator\"}",
           "legendFormat": "{{node_id}}"
         }
       ],
@@ -341,7 +341,7 @@
             "uid": "victoriametrics"
           },
           "refId": "A",
-          "expr": "1 - node_filesystem_avail_bytes{mountpoint=\"/\", orchestrator=~\"$orchestrator\"} / node_filesystem_size_bytes{mountpoint=\"/\", orchestrator=~\"$orchestrator\"}",
+          "expr": "1 - node_filesystem_avail_bytes{job=\"node-exporter\", mountpoint=\"/\", orchestrator=~\"$orchestrator\"} / node_filesystem_size_bytes{job=\"node-exporter\", mountpoint=\"/\", orchestrator=~\"$orchestrator\"}",
           "legendFormat": "{{node_id}}"
         }
       ],

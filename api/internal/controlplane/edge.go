@@ -58,9 +58,11 @@ func (s *Server) cors(next http.Handler) http.Handler {
 	})
 }
 
-// publicCallback reports whether r is one of the internal callbacks that a
-// secrets service on another host may reach through the public hostname over
-// HTTPS. Both require the shared metadata token.
+// publicCallback reports whether r is one of the internal routes that the
+// secrets service and its host, on another host, may reach through the public
+// hostname over HTTPS: the two metadata callbacks, which require the shared
+// metadata token, and the host's telemetry, which requires
+// SecretsHostTelemetryToken.
 func publicCallback(r *http.Request, clean string) bool {
 	if r.URL.Path != clean {
 		return false
@@ -71,6 +73,8 @@ func publicCallback(r *http.Request, clean string) bool {
 		return r.Method == http.MethodGet || r.Method == http.MethodPost
 	case len(p) == 5 && p[0] == "internal" && p[1] == "users" && p[2] != "" && p[3] == "orchestrators" && p[4] != "":
 		return r.Method == http.MethodGet
+	case len(p) == 4 && p[0] == "internal" && p[1] == "telemetry" && p[2] == secretsHostTelemetryID && (p[3] == telemetryMetrics || p[3] == telemetryLogs):
+		return r.Method == http.MethodPost
 	}
 	return false
 }
