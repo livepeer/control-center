@@ -27,72 +27,133 @@ func (s *Manager) Run(ctx context.Context, interval time.Duration, after func())
 	if poll := s.params.TunnelStatusTTL / 6; poll > 0 && poll < interval {
 		fast = time.Tick(poll)
 	}
-	run := func(full bool) {
+	run := func(full, urgentOnly bool) {
 		var retryAt time.Time
 		if fast != nil {
 			retryAt = start.Add(time.Since(start).Truncate(interval) + interval)
 		}
-		if e := s.reconcile(ctx, full, retryAt); e != nil && ctx.Err() == nil {
+		if e := s.reconcile(ctx, full, urgentOnly, retryAt); e != nil && ctx.Err() == nil {
 			s.logger.Error("tunnel reconciliation failed", "reason", "reconcile_failed")
 		}
 		if full && after != nil {
 			after()
 		}
 	}
-	run(true)
+	run(true, false)
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticks:
-			run(true)
+			run(true, false)
 		case <-fast:
-			run(false)
+			run(false, false)
+		case <-s.urgentWake:
+			run(false, true)
 		}
 	}
 }
-func (s *Manager) Reconcile(ctx context.Context) error { return s.reconcile(ctx, true, time.Time{}) }
-func (s *Manager) reconcile(ctx context.Context, full bool, retryAt time.Time) error {
-	if s.provider == nil {
-		return nil
-	}
-	rows, e := s.db.QueryContext(ctx, `SELECT e.node_id,e.install_dir,e.k3s_version,e.credential_version,e.retired_at IS NOT NULL
+func (s *Manager) Reconcile(ctx context.Context) error {
+	return s.reconcile(ctx, true, false, time.Time{})
+}
+
+type tunnelJob struct {
+	Machine
+	revision int64
+}
+
+func (s *Manager) tunnelJobs(ctx context.Context, full, urgentOnly bool) ([]tunnelJob, error) {
+	rows, e := s.db.QueryContext(ctx, `SELECT e.node_id,e.install_dir,e.k3s_version,e.credential_version,e.retired_at IS NOT NULL,COALESCE(s.revision,0)
  FROM lpcc.enrollments e LEFT JOIN lpcc.machine_states s USING(node_id)
  CROSS JOIN LATERAL (SELECT CASE WHEN e.retired_at IS NOT NULL AND s.state->>'cleanup_complete'='true' THEN 3
   WHEN s.state->>'compromised'='true' THEN 0
   WHEN e.retired_at IS NOT NULL OR s.rollout->>'lifecycle'='draining' OR s.state->>'rotate_tunnel'='true' THEN 1 ELSE 2 END AS priority) job
  WHERE (e.retired_at IS NOT NULL OR EXISTS(SELECT FROM lpcc.machines m WHERE m.node_id=e.node_id))
- AND (s.node_id IS NULL OR s.next_attempt_at<=now()) AND ($1 OR job.priority<3)
+ AND (s.node_id IS NULL OR s.next_attempt_at<=now()) AND ($1 OR job.priority<3) AND (NOT $2 OR job.priority=0)
  ORDER BY job.priority,
  CASE WHEN e.retired_at IS NULL THEN NULLIF(s.state->>'verified_at','0001-01-01T00:00:00Z') END COLLATE "C" NULLS LAST,
- s.next_attempt_at NULLS FIRST,e.node_id`, full)
+ s.next_attempt_at NULLS FIRST,e.node_id`, full, urgentOnly)
 	if e != nil {
-		return e
+		return nil, e
 	}
-	var machines []Machine
+	defer rows.Close()
+	var jobs []tunnelJob
 	for rows.Next() {
-		var m Machine
-		if e = rows.Scan(&m.NodeID, &m.InstallDir, &m.K3sVersion, &m.CredentialVersion, &m.Terminal); e != nil {
-			rows.Close()
-			return e
+		var job tunnelJob
+		if e = rows.Scan(&job.NodeID, &job.InstallDir, &job.K3sVersion, &job.CredentialVersion, &job.Terminal, &job.revision); e != nil {
+			return nil, e
 		}
-		machines = append(machines, m)
+		jobs = append(jobs, job)
 	}
-	e = rows.Err()
-	rows.Close()
-	if e != nil {
-		return e
+	return jobs, rows.Err()
+}
+
+func (s *Manager) reconcile(ctx context.Context, full, urgentOnly bool, retryAt time.Time) error {
+	if s.provider == nil {
+		return nil
 	}
+	jobs, err := s.tunnelJobs(ctx, full, urgentOnly)
+	if err != nil {
+		return err
+	}
+	var urgent []tunnelJob
+	// The wake bypasses this interval. Periodic reads also see requests from other replicas.
+	nextUrgentCheck := time.Now().Add(time.Second)
+	const limit = 10
+	done := make(chan string, limit)
+	running := make(map[string]bool, limit)
+	attempted := make(map[string]int64)
 	var workers errgroup.Group
-	workers.SetLimit(10)
-	for _, m := range machines {
-		if ctx.Err() != nil {
+	for ctx.Err() == nil {
+		if len(running) < limit {
+			select {
+			case <-s.urgentWake:
+				nextUrgentCheck = time.Time{}
+			default:
+			}
+			if !time.Now().Before(nextUrgentCheck) {
+				urgent, err = s.tunnelJobs(ctx, false, true)
+				if err != nil {
+					break
+				}
+				nextUrgentCheck = time.Now().Add(time.Second)
+			}
+			var job tunnelJob
+			for _, candidate := range urgent {
+				if !running[candidate.NodeID] && attempted[candidate.NodeID] != candidate.revision {
+					job = candidate
+					break
+				}
+			}
+			for job.NodeID == "" && len(jobs) > 0 {
+				candidate := jobs[0]
+				jobs = jobs[1:]
+				if _, seen := attempted[candidate.NodeID]; !seen {
+					job = candidate
+				}
+			}
+			if job.NodeID != "" {
+				running[job.NodeID], attempted[job.NodeID] = true, job.revision
+				workers.Go(func() error {
+					defer func() { done <- job.NodeID }()
+					return s.reconcileMachine(ctx, job.Machine, retryAt)
+				})
+				continue
+			}
+		}
+		if len(running) == 0 {
 			break
 		}
-		workers.Go(func() error { return s.reconcileMachine(ctx, m, retryAt) })
+		select {
+		case <-ctx.Done():
+		case node := <-done:
+			delete(running, node)
+		case <-s.urgentWake:
+			nextUrgentCheck = time.Time{}
+		}
 	}
-	reconcileErr := workers.Wait()
-	if ctx.Err() != nil || !full {
+	reconcileErr := errors.Join(err, workers.Wait())
+	if err != nil || ctx.Err() != nil || !full {
 		return errors.Join(reconcileErr, ctx.Err())
 	}
 	return errors.Join(reconcileErr, s.reconcileUnusedCertificates(ctx))

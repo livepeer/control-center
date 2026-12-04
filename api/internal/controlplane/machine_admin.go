@@ -72,6 +72,8 @@ func configurationProblem(err error) error {
 	}
 }
 
+const tunnelRotateAction AdminAction = "tunnel.rotate"
+
 func (s *Server) prepareTunnelRotation(r *http.Request, _ UserIdentity) (AdminApply, error) {
 	var in struct {
 		Kind        string `json:"kind"`

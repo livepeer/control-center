@@ -513,7 +513,7 @@ func TestReconcileLimitsWorkersAndMakesProgressWithSlowTunnel(t *testing.T) {
 	s, _, original := claimTestTunnel(t)
 	original.Release(t.Context())
 	const due = 11
-	var nodes [due + 1]string
+	var nodes [due + 2]string
 	for i := range nodes {
 		nodes[i] = strings.Repeat("b", 25) + string(rune('a'+i))
 		execSQL(t, s.db, `WITH new_machine AS (INSERT INTO lpcc.machines(node_id,orchestrator_address,enrolled_by_user_id,
@@ -528,7 +528,7 @@ func TestReconcileLimitsWorkersAndMakesProgressWithSlowTunnel(t *testing.T) {
  VALUES($1,jsonb_build_object('ingress_version',1,'tunnel_id',$1::text,'rotate_tunnel',true,
  'rotation_started',true,'token_fingerprint','old','verified_at',CASE WHEN $4 THEN '2000-01-01T00:00:00Z' ELSE $2::text END,'compromised',$3::boolean),
  '{"lifecycle":"active","generation":1}',now()+CASE WHEN $4 THEN interval '1 hour' ELSE interval '-1 minute' END)`,
-			nodes[i], time.Now().Add(time.Duration(i-due)*time.Minute).UTC().Format(time.RFC3339Nano), i >= due-1, i == due)
+			nodes[i], time.Now().Add(time.Duration(i-due)*time.Minute).UTC().Format(time.RFC3339Nano), i == due-1 || i == due+1, i >= due)
 	}
 	release := make(chan struct{}, 1)
 	provider := &blockedConnectorProvider{entered: make(chan string, len(nodes)+1), release: release}
@@ -562,6 +562,13 @@ func TestReconcileLimitsWorkersAndMakesProgressWithSlowTunnel(t *testing.T) {
 		t.Fatalf("worker limit exceeded by %s", extra)
 	case <-time.After(30 * time.Millisecond):
 	}
+	execSQL(t, s.db, `UPDATE lpcc.machine_states SET state=state||'{"compromised":true}',
+ revision=revision+1,next_attempt_at=now() WHERE node_id=$1`, nodes[due])
+	s.WakeUrgent()
+	release <- struct{}{}
+	if id := waitForWorker(); id != nodes[due] {
+		t.Fatalf("new urgent rotation waited behind tunnel %s", id)
+	}
 	release <- struct{}{}
 	if id := waitForWorker(); id != nodes[9] {
 		t.Fatalf("unexpected tunnel %s took the next worker slot", id)
@@ -569,6 +576,11 @@ func TestReconcileLimitsWorkersAndMakesProgressWithSlowTunnel(t *testing.T) {
 	close(release)
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+	select {
+	case id := <-provider.entered:
+		t.Fatalf("unexpected extra check for tunnel %s", id)
+	default:
 	}
 }
 

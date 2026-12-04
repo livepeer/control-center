@@ -31,6 +31,7 @@ type Manager struct {
 	logger        *slog.Logger
 	rollout       *machineconfig.Manager
 	provider      TunnelProvider
+	urgentWake    chan struct{}
 
 	endpointVerifier func(context.Context, RoutingState, string) error
 }
@@ -41,10 +42,18 @@ func New(config Config, deps Dependencies) *Manager {
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, base: "https://api.cloudflare.com/client/v4"}
 	}
 	return &Manager{signDiscovery: deps.SignDiscovery, db: deps.DB, params: config, logger: deps.Logger, rollout: deps.Configurations,
-		provider: deps.Provider, endpointVerifier: deps.VerifyEndpoints}
+		provider: deps.Provider, endpointVerifier: deps.VerifyEndpoints, urgentWake: make(chan struct{}, 1)}
 }
 
 func (s *Manager) Enabled() bool { return s.provider != nil }
+
+// WakeUrgent prompts the scheduler to check for newly committed exposure rotations.
+func (s *Manager) WakeUrgent() {
+	select {
+	case s.urgentWake <- struct{}{}:
+	default:
+	}
+}
 
 func (s *Manager) ConnectorToken(ctx context.Context, state RoutingState) (string, error) {
 	return s.providerFor(state).ConnectorToken(ctx, state.TunnelID)
