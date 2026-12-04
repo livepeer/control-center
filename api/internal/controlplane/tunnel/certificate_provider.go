@@ -49,7 +49,32 @@ func (c *cloudflareHTTP) Zone(ctx context.Context) (ZoneDetails, error) {
 	_, err := c.call(ctx, "GET", "/zones/"+c.params.CloudflareZoneID, nil, &zone)
 	return zone, err
 }
+
+type inventoryContextKey struct{}
+
 func (c *cloudflareHTTP) ListCertificatePacks(ctx context.Context) ([]CertificatePack, error) {
+	if c.inventory == nil {
+		return c.listCertificatePacks(ctx)
+	}
+	result := c.inventory.DoChan(c.params.CloudflareZoneID, func() (any, error) {
+		parent, ok := ctx.Value(inventoryContextKey{}).(context.Context)
+		if !ok {
+			parent = context.WithoutCancel(ctx)
+		}
+		lookup, cancel := context.WithTimeout(parent, tunnelCheckTimeout)
+		defer cancel()
+		return c.listCertificatePacks(lookup)
+	})
+	select {
+	case result := <-result:
+		packs, _ := result.Val.([]CertificatePack)
+		return packs, result.Err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (c *cloudflareHTTP) listCertificatePacks(ctx context.Context) ([]CertificatePack, error) {
 	var result []CertificatePack
 	for page := 1; page <= 100; page++ {
 		var packs []CertificatePack

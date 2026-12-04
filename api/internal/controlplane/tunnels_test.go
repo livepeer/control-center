@@ -451,6 +451,11 @@ func TestTunnelAdministrativeDrainAndRotation(t *testing.T) {
 	requireStatus(t, request(t, s, "POST", path+"/tunnel/rotate", "session-a", in), 403)
 	adminA(t, s)
 	requireStatus(t, request(t, s, "POST", path+"/tunnel/rotate", "session-a", in), 202)
+	execSQL(t, s.db, `UPDATE lpcc.machine_states SET next_attempt_at=now()+interval '1 hour'`)
+	requireStatus(t, request(t, s, "POST", path+"/tunnel/rotate", "session-a", in), 202)
+	if count(t, s, `SELECT count(*) FROM lpcc.machine_states WHERE next_attempt_at>now()`) != 1 {
+		t.Fatal("repeated rotation request reset provider backoff")
+	}
 	driveTunnels(t, s)
 	rotated, _, _ := s.loadTunnel(t.Context(), c["node_id"])
 	if rotated.TunnelID != state.TunnelID || rotated.CredentialGeneration != 2 || f.disconnected != 1 {

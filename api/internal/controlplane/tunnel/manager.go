@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"github.com/livepeer/control-center/api/internal/controlplane/machineconfig"
+	"golang.org/x/sync/singleflight"
 	"log/slog"
 	"net/http"
 	"time"
@@ -31,20 +32,28 @@ type Manager struct {
 	logger        *slog.Logger
 	rollout       *machineconfig.Manager
 	provider      TunnelProvider
+	rotationWake  chan struct{}
 
 	endpointVerifier func(context.Context, RoutingState, string) error
 }
 
 func New(config Config, deps Dependencies) *Manager {
 	if deps.Provider == nil && config.CloudflareAPIToken != "" {
-		deps.Provider = &cloudflareHTTP{params: config, pace: time.Tick(time.Second / 3), client: &http.Client{Timeout: 15 * time.Second,
+		deps.Provider = &cloudflareHTTP{params: config, inventory: &singleflight.Group{}, pace: time.Tick(time.Second / 3), client: &http.Client{Timeout: 15 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, base: "https://api.cloudflare.com/client/v4"}
 	}
 	return &Manager{signDiscovery: deps.SignDiscovery, db: deps.DB, params: config, logger: deps.Logger, rollout: deps.Configurations,
-		provider: deps.Provider, endpointVerifier: deps.VerifyEndpoints}
+		provider: deps.Provider, endpointVerifier: deps.VerifyEndpoints, rotationWake: make(chan struct{}, 1)}
 }
 
 func (s *Manager) Enabled() bool { return s.provider != nil }
+
+func (s *Manager) WakeRotations() {
+	select {
+	case s.rotationWake <- struct{}{}:
+	default:
+	}
+}
 
 func (s *Manager) ConnectorToken(ctx context.Context, state RoutingState) (string, error) {
 	return s.providerFor(state).ConnectorToken(ctx, state.TunnelID)

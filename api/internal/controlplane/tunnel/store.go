@@ -46,12 +46,19 @@ func (s *Snapshot) applyRolloutStatus() {
 	}
 }
 
+type publishedConfig struct {
+	machineconfig.State
+	machineconfig.Exposure
+}
+
 type tunnelLease struct {
 	*machineconfig.Lease
 	s        *Manager
 	state    Snapshot
 	provider TunnelProvider
-	retryAt  time.Time
+
+	retryAt            time.Time
+	initial, published publishedConfig
 }
 
 func (s *Manager) claimTunnel(ctx context.Context, m Machine) (*tunnelLease, error) {
@@ -69,6 +76,8 @@ func (s *Manager) claimTunnel(ctx context.Context, m Machine) (*tunnelLease, err
 		lease.Release(ctx)
 		return nil, err
 	}
+	l.initial = publishedConfig{l.state.State, *l.state.Exposure()}
+	l.published = l.initial
 	if !l.Machine.Terminal && l.state.ServiceURL == "" && l.state.TunnelID == "" {
 		l.state.RoutingState = RoutingFor(m.NodeID, s.params.CloudflareBaseDomain).RoutingState
 		initialized = true
@@ -108,7 +117,11 @@ func (l *tunnelLease) save(ctx context.Context) error {
 	}
 	l.Lease.State = l.state.State
 	l.Routing = raw
-	return l.Lease.Save(ctx)
+	err = l.Lease.Save(ctx)
+	if err == nil {
+		l.published = publishedConfig{l.state.State, *l.state.Exposure()}
+	}
+	return err
 }
 func (l *tunnelLease) finish(ctx context.Context, failed bool) {
 	delay := time.Second

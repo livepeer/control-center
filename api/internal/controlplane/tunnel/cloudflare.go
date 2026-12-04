@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"golang.org/x/sync/singleflight"
 	"io"
 	"net/http"
 	"net/url"
@@ -32,7 +33,9 @@ type cloudflareHTTP struct {
 	params Config
 	client *http.Client
 	base   string
-	pace   <-chan time.Time
+
+	pace      <-chan time.Time
+	inventory *singleflight.Group
 }
 
 func (c *cloudflareHTTP) account() string { return "/accounts/" + c.params.CloudflareAccountID }

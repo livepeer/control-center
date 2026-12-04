@@ -6,6 +6,10 @@ import (
 	"time"
 )
 
+func (r RoutingState) Exposure() *machineconfig.Exposure {
+	return &machineconfig.Exposure{IngressVersion: r.IngressVersion, TunnelID: r.TunnelID, ServiceURL: r.ServiceURL, ProxyURLTemplate: r.ProxyURLTemplate, DiscoveryURL: r.DiscoveryURL, IngressDigest: r.IngressDigest, CredentialGeneration: r.CredentialGeneration, ProviderVersion: r.ProviderVersion}
+}
+
 // RoutingState is the non-secret desired-state input. Only the bundle
 // reconciler renders it. A source generation changes when its endpoint changes; transport health alone does not replace a Collector source.
 type RoutingState struct {

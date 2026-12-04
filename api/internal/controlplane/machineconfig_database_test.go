@@ -606,7 +606,7 @@ func desiredConfiguration(s *Server, m Machine, routing *tunnel.Snapshot) machin
 	var e *machineconfig.Exposure
 	if routing != nil {
 		state = routing.State
-		e = exposure(routing.RoutingState)
+		e = routing.Exposure()
 	}
 	return s.configs.Desired(configurationMachine(m), state, e)
 }

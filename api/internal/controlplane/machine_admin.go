@@ -72,6 +72,8 @@ func configurationProblem(err error) error {
 	}
 }
 
+const tunnelRotateAction AdminAction = "tunnel.rotate"
+
 func (s *Server) prepareTunnelRotation(r *http.Request, _ UserIdentity) (AdminApply, error) {
 	var in struct {
 		Kind        string `json:"kind"`
@@ -105,13 +107,12 @@ func (s *Server) prepareTunnelRotation(r *http.Request, _ UserIdentity) (AdminAp
 		if lifecycle != "active" {
 			return AdminChange{}, problem(409, "tunnel_inactive", "Tunnel is not active.")
 		}
-		previous := string(b)
+		changed := !state.RotateTunnel || state.Ready || in.Compromised && !state.Compromised
 		state.RotateTunnel = true
 		state.Compromised = state.Compromised || in.Compromised
 		state.Ready = false
-		b, _ = json.Marshal(state)
-		changed := previous != string(b)
 		if changed {
+			b, _ = json.Marshal(state)
 			e = tx.QueryRowContext(ctx, `UPDATE lpcc.machine_states SET state=$2,revision=revision+1,next_attempt_at=now() WHERE node_id=$1 RETURNING revision`, node, string(b)).Scan(&revision)
 		}
 		return AdminChange{Target: AdminTarget{Kind: "tunnel", ID: node, Revision: node + ":" + strconv.FormatInt(revision, 10)}, Changed: changed, Status: 202, Body: map[string]string{"status": "rotation_queued"}}, e

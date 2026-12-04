@@ -118,7 +118,7 @@ func (l *Lease) Finish(ctx context.Context, failed bool, delay, jitter time.Dura
 	_, _ = l.store.DB.ExecContext(ctx, `UPDATE lpcc.machine_states SET lease_id=NULL,lease_until=NULL,
  failures=CASE WHEN revision<>$6 THEN failures WHEN $3 THEN LEAST(failures+1,8) ELSE 0 END,
  next_attempt_at=CASE WHEN revision<>$6 THEN next_attempt_at WHEN NOT $3 THEN COALESCE($7::timestamptz,now()+make_interval(secs=>$4+random()*$5))
- ELSE now()+make_interval(secs=>LEAST(300,5*power(2,LEAST(failures,6)))+random()) END
+ ELSE GREATEST($7::timestamptz,now()+make_interval(secs=>LEAST(300,5*power(2,LEAST(failures,6)))+random())) END
  WHERE node_id=$1 AND lease_id=$2`, l.Machine.NodeID, l.ID, failed, delay.Seconds(), jitter.Seconds(), l.Revision, retryAt)
 }
 
