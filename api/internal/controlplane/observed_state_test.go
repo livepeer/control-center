@@ -29,6 +29,7 @@ import (
 	"github.com/livepeer/control-center/runtime/artifact"
 	"github.com/livepeer/control-center/runtime/contract"
 	"github.com/livepeer/control-center/runtime/httpsource"
+	"github.com/livepeer/control-center/runtime/onchain"
 	"github.com/livepeer/control-center/runtime/transport"
 	"github.com/livepeer/control-center/schema"
 )
@@ -742,6 +743,9 @@ func TestTerminalDiagnosticsRetainEarlierInstanceLineage(t *testing.T) {
 	prior.Apps.Instances[0].Reason = "cleanup_unconfirmed"
 	requireStatus(t, request(t, s, "POST", "/v1/nodes/"+m.NodeID+"/status", c["token"], prior), 200)
 	diagnosis := machineconfig.Report{ReportVersion: 1, ObservedAt: time.Now().UTC(), NodeID: m.NodeID, CredentialVersion: 1, Component: "app-reconciler", Generation: terminal.Generation, Sequence: 1, Reason: "failed", Apps: &contract.AppStatus{Reason: "state_recovery_failed", Instances: []contract.InstanceStatus{}}}
+	diagnosis.Onchain = &onchain.Observation{Mode: "offchain", Applied: true, Handoff: "unverified"}
+	requireStatus(t, request(t, s, "POST", "/v1/nodes/"+m.NodeID+"/status", c["token"], diagnosis), 409)
+	diagnosis.Onchain = nil
 	requireStatus(t, request(t, s, "POST", "/v1/nodes/"+m.NodeID+"/status", c["token"], diagnosis), 200)
 	read := "/api/machines/" + m.NodeID + "/status"
 	w = request(t, s, "GET", read, "session-a", nil)

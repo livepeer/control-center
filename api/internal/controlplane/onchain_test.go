@@ -1,6 +1,7 @@
 package controlplane
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
@@ -724,47 +725,314 @@ func TestObservedGrantCannotRevokeANewerProcessGrant(t *testing.T) {
 	}
 }
 
-func TestConcurrentReportsNormalizeClocksBeforeRetiringGrants(t *testing.T) {
+func TestBlockedOnchainReportLeavesConfigAndOtherComponentsAvailable(t *testing.T) {
 	s, _, c := onchainMachine(t)
-	m := onchainMetadata(t, s, c["node_id"])
-	issue := func(n string) consumer.Grant {
-		return onchainGrant(t, s, c, consumer.Launch{PodName: "node", PodUID: "pod", LaunchID: strings.Repeat(n, 32), ProcessID: strings.Repeat(n, 64)})
-	}
-	lower, higher := issue("a"), issue("b")
-	gate, err := s.db.BeginTx(t.Context(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer gate.Rollback()
-	var id string
-	if err = gate.QueryRow(`SELECT grant_id::text FROM lpcc.onchain_grants WHERE grant_id=$1 FOR UPDATE`, lower.GrantID).Scan(&id); err != nil {
-		t.Fatal(err)
-	}
+	node := c["node_id"]
+	s.db.SetMaxOpenConns(10)
+	m := onchainMetadata(t, s, node)
+	lower, higher := issueReportGrant(t, s, c, "a"), issueReportGrant(t, s, c, "b")
+	gate := holdReportLock(t, s, `SELECT 1 FROM lpcc.onchain_grants WHERE grant_id=$1 FOR UPDATE`, lower.GrantID)
 	start := time.Now()
-	post := func(sequence uint64, g consumer.Grant, at time.Time) int {
-		r := machineconfig.Report{ReportVersion: 1, Sequence: sequence, ObservedAt: at, NodeID: c["node_id"], CredentialVersion: 1, Generation: m.Generation, Component: "runtime", ConfigDigest: m.ConfigDigest, Onchain: &onchain.Observation{Generation: m.Onchain.Generation, Mode: "onchain", PodUID: "pod", GrantID: g.GrantID, Applied: true, Ready: true, Handoff: "unverified"}}
-		return request(t, s, "POST", "/v1/nodes/"+c["node_id"]+"/status", c["token"], r).Code
+	first, next := onchainAdmissionReport(m, lower), onchainAdmissionReport(m, higher)
+	first.ObservedAt = start.Add(2 * time.Second)
+	next.Sequence, next.ObservedAt = 2, start.Add(time.Second)
+	path := "/v1/nodes/" + node
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- request(t, s, "POST", path+"/status", c["token"], first) }()
+	waitForStateLock(t, s, "SELECT issued_sequence,ready_at IS NULL FROM lpcc.onchain_grants%", 1)
+
+	contact := holdReportLock(t, s, `UPDATE lpcc.machines SET last_config_fetch_at=now() WHERE node_id=$1`, node)
+	publisher := make(chan error, 1)
+	go func() {
+		_, err := s.db.ExecContext(t.Context(), `SELECT 1 FROM lpcc.machines WHERE node_id=$1 FOR UPDATE`, node)
+		publisher <- err
+	}()
+	waitForStateLock(t, s, "SELECT 1 FROM lpcc.machines WHERE node_id=$1 FOR UPDATE", 1)
+
+	fetched := make(chan *httptest.ResponseRecorder, 1)
+	go func() { fetched <- request(t, s, "GET", path+"/config", c["token"], nil) }()
+	waitForStateLock(t, s, "UPDATE lpcc.machines m SET last_config_fetch_at=%", 1)
+	requireNoError(t, contact.Commit())
+	requireStatus(t, awaitReportResult(t, fetched), 200)
+	requireNoError(t, awaitReportResult(t, publisher))
+
+	component := machineconfig.Report{ReportVersion: 1, Sequence: 1, ObservedAt: start, NodeID: node, CredentialVersion: 1, Generation: m.Generation, Component: "connector"}
+	go func() { fetched <- request(t, s, "POST", path+"/status", c["token"], component) }()
+	requireStatus(t, awaitReportResult(t, fetched), 200)
+
+	const overlap = 12
+	busy := make(chan *httptest.ResponseRecorder, overlap)
+	for range overlap {
+		go func() { busy <- request(t, s, "POST", path+"/status", c["token"], next) }()
 	}
-	done := make(chan int, 2)
-	go func() { done <- post(2, lower, start.Add(2*time.Second)) }()
-	waitForStateLock(t, s, "%", 1)
-	go func() { done <- post(3, higher, start.Add(time.Second)) }()
-	waitForStateLock(t, s, "%", 2)
-	if err = gate.Commit(); err != nil {
-		t.Fatal(err)
+	for range overlap {
+		requireReportBusy(t, awaitReportResult(t, busy))
 	}
-	for range 2 {
-		if code := <-done; code != 200 {
-			t.Fatal("concurrent report refused", code)
-		}
+	if inUse := s.db.Stats().InUse; inUse != 2 {
+		t.Fatalf("only the blocked report and its grant lock should still hold connections, got %d", inUse)
 	}
+	requireNoError(t, gate.Commit())
+	requireStatus(t, awaitReportResult(t, done), 200)
+	requireStatus(t, request(t, s, "POST", path+"/status", c["token"], next), 200)
+
 	var uncertain bool
-	if err = s.db.QueryRow(`SELECT (report->>'clock_uncertain')::boolean FROM lpcc.machine_reports WHERE node_id=$1 AND component='runtime'`, c["node_id"]).Scan(&uncertain); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, s.db.QueryRow(`SELECT (report->>'clock_uncertain')::boolean FROM lpcc.machine_reports WHERE node_id=$1 AND component='runtime'`, node).Scan(&uncertain))
 	if !uncertain || count(t, s, `SELECT count(*) FROM lpcc.onchain_grants WHERE ready_at IS NOT NULL`) != 1 || count(t, s, `SELECT count(*) FROM lpcc.onchain_grants WHERE revoked_at IS NOT NULL`) != 0 {
 		t.Fatal("backward concurrent report changed submission authority")
 	}
+}
+
+func TestOnchainReportRollsBackWhenLockIsBusy(t *testing.T) {
+	for _, test := range []struct {
+		name, lock string
+		timeout    bool
+	}{
+		{name: "machine", lock: `SELECT 1 FROM lpcc.machines WHERE node_id=$1 FOR UPDATE`},
+		{name: "config", lock: `SELECT 1 FROM lpcc.machine_configs WHERE node_id=$1 FOR UPDATE`},
+		{name: "predecessor", lock: `SELECT 1 FROM lpcc.onchain_grants WHERE node_id=$1 ORDER BY issued_sequence LIMIT 1 FOR UPDATE`},
+		{name: "initialization", lock: `SELECT 1 FROM lpcc.onchain_state WHERE fingerprint=(SELECT fingerprint FROM lpcc.enrollments WHERE node_id=$1) FOR UPDATE`},
+		{name: "fetch contact", lock: `UPDATE lpcc.machines SET last_config_fetch_at=now() WHERE node_id=$1`},
+		{name: "grant timeout", lock: `SELECT 1 FROM lpcc.onchain_grants WHERE node_id=$1 ORDER BY issued_sequence DESC LIMIT 1 FOR UPDATE`, timeout: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			s, _, c := onchainMachine(t)
+			node := c["node_id"]
+			issueReportGrant(t, s, c, "a")
+			report := onchainAdmissionReport(onchainMetadata(t, s, node), issueReportGrant(t, s, c, "b"))
+			s.db.SetMaxOpenConns(2)
+			gate := holdReportLock(t, s, test.lock, node)
+			if test.timeout {
+				// With the other connection held, the handler inherits this setting.
+				execSQL(t, s.db, `SET lock_timeout='100ms'`)
+			}
+			path := "/v1/nodes/" + node + "/status"
+			done := make(chan *httptest.ResponseRecorder, 1)
+			go func() { done <- request(t, s, "POST", path, c["token"], report) }()
+			requireReportBusy(t, awaitReportResult(t, done))
+
+			assertAccepted := func(want int) {
+				t.Helper()
+				if count(t, s, `SELECT count(*) FROM lpcc.machine_reports`) != want ||
+					count(t, s, `SELECT count(*) FROM lpcc.machines WHERE last_status_at IS NOT NULL`) != want ||
+					count(t, s, `SELECT count(*) FROM lpcc.onchain_grants WHERE revoked_at IS NOT NULL`) != want ||
+					count(t, s, `SELECT count(*) FROM lpcc.onchain_grants WHERE ready_at IS NOT NULL`) != want ||
+					count(t, s, `SELECT count(*) FROM lpcc.onchain_state WHERE initialized`) != want {
+					t.Fatalf("report, contact, grant changes, and initialization should commit together (%d each)", want)
+				}
+			}
+			assertAccepted(0)
+			requireNoError(t, gate.Commit())
+			requireStatus(t, request(t, s, "POST", path, c["token"], report), 200)
+			assertAccepted(1)
+		})
+	}
+}
+
+func TestOnchainReportCancellationReleasesComponentLock(t *testing.T) {
+	s, _, c := onchainMachine(t)
+	node := c["node_id"]
+	grant := issueReportGrant(t, s, c, "a")
+	holdReportLock(t, s, `SELECT 1 FROM lpcc.onchain_grants WHERE grant_id=$1 FOR UPDATE`, grant.GrantID)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	report := onchainAdmissionReport(onchainMetadata(t, s, node), grant)
+	path := "/v1/nodes/" + node + "/status"
+	body, err := json.Marshal(report)
+	requireNoError(t, err)
+	r := httptest.NewRequestWithContext(ctx, "POST", path, bytes.NewReader(body))
+	r.Header.Set("Authorization", "Bearer "+c["token"])
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		w := httptest.NewRecorder()
+		s.Handler().ServeHTTP(w, r)
+		done <- w
+	}()
+	waitForStateLock(t, s, "SELECT issued_sequence,ready_at IS NULL FROM lpcc.onchain_grants%", 1)
+	cancel()
+	awaitReportResult(t, done)
+
+	// A report with the same sequence can proceed once pgx's cancel request
+	// releases the component lock, even while the grant remains locked.
+	report.Onchain = nil
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		w := request(t, s, "POST", path, c["token"], report)
+		if w.Code == 200 {
+			return
+		}
+		requireReportBusy(t, w)
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("canceled report retained its component lock")
+}
+
+func TestOnchainReportFencedAfterBundleRead(t *testing.T) {
+	for _, change := range []string{"refresh", "retire", "publish"} {
+		t.Run(change, func(t *testing.T) {
+			s, _, c := onchainMachine(t)
+			node := c["node_id"]
+			report := onchainAdmissionReport(onchainMetadata(t, s, node), issueReportGrant(t, s, c, "a"))
+			gate := holdReportLock(t, s, `SELECT 1 FROM lpcc.onchain_grants WHERE grant_id=$1 FOR UPDATE`, report.Onchain.GrantID)
+			done := make(chan *httptest.ResponseRecorder, 1)
+			go func() { done <- request(t, s, "POST", "/v1/nodes/"+node+"/status", c["token"], report) }()
+			waitForStateLock(t, s, "SELECT issued_sequence,ready_at IS NULL FROM lpcc.onchain_grants%", 1)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			_, err := gate.ExecContext(ctx, `SELECT 1 FROM lpcc.machines WHERE node_id=$1 FOR UPDATE`, node)
+			requireNoError(t, err)
+			switch change {
+			case "refresh":
+				_, err = gate.ExecContext(ctx, `UPDATE lpcc.machines SET credential_version=2 WHERE node_id=$1`, node)
+				requireNoError(t, err)
+				_, err = gate.ExecContext(ctx, `UPDATE lpcc.enrollments SET credential_version=2 WHERE node_id=$1`, node)
+			case "retire":
+				_, err = gate.ExecContext(ctx, `DELETE FROM lpcc.machines WHERE node_id=$1`, node)
+			case "publish":
+				off := onchain.Offchain()
+				off.Generation = report.Onchain.Generation + 1
+				bundle, digest, buildErr := machineconfig.Build(machineconfig.Desired{Machine: machineconfig.Machine{
+					NodeID: node, CredentialVersion: 1, InstallDir: "/opt/livepeer", K3sVersion: "v1.37.2+k3s1",
+				}, Onchain: off, RuntimeImage: s.params.RuntimeImage, NodeImage: s.params.RuntimeNodeImage})
+				requireNoError(t, buildErr)
+				_, err = gate.ExecContext(ctx, `UPDATE lpcc.machine_configs SET bundle=$2,sha256=$3 WHERE node_id=$1`, node, bundle, digest)
+			}
+			requireNoError(t, err)
+			requireNoError(t, gate.Commit())
+			requireStatus(t, awaitReportResult(t, done), 409)
+			if count(t, s, `SELECT count(*) FROM lpcc.machine_reports WHERE node_id=$1`, node) != 0 ||
+				count(t, s, `SELECT count(*) FROM lpcc.machines WHERE node_id=$1 AND last_status_at IS NOT NULL`, node) != 0 ||
+				count(t, s, `SELECT count(*) FROM lpcc.onchain_grants WHERE ready_at IS NOT NULL`) != 0 ||
+				count(t, s, `SELECT count(*) FROM lpcc.onchain_state WHERE initialized`) != 0 {
+				t.Fatal("superseded report changed contact or submission authority")
+			}
+		})
+	}
+}
+
+func TestOnchainReportDoesNotBlockRetirementAfterGrantRevocation(t *testing.T) {
+	s, _, c := onchainMachine(t)
+	node := c["node_id"]
+	grant := issueReportGrant(t, s, c, "a")
+	gate := holdReportLock(t, s, `UPDATE lpcc.onchain_grants SET revoked_at=now() WHERE grant_id=$1`, grant.GrantID)
+	report := onchainAdmissionReport(onchainMetadata(t, s, node), grant)
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- request(t, s, "POST", "/v1/nodes/"+node+"/status", c["token"], report) }()
+	waitForStateLock(t, s, "SELECT issued_sequence,ready_at IS NULL FROM lpcc.onchain_grants%", 1)
+
+	retired := make(chan error, 1)
+	go func() { retired <- s.RetireMachine(t.Context(), node) }()
+	waitForStateLock(t, s, "DELETE FROM lpcc.machines WHERE node_id=$1", 1)
+	requireNoError(t, gate.Commit())
+	requireReportBusy(t, awaitReportResult(t, done))
+	requireNoError(t, awaitReportResult(t, retired))
+	if count(t, s, `SELECT count(*) FROM lpcc.machine_reports WHERE node_id=$1`, node) != 0 {
+		t.Fatal("busy report changed the observation")
+	}
+}
+
+func TestOnchainReportChecksClockAcrossGrantWait(t *testing.T) {
+	for _, test := range []struct {
+		name           string
+		observedOffset time.Duration
+		clockUncertain bool
+	}{
+		{name: "expired"},
+		{name: "future-dated", observedOffset: 7 * time.Second, clockUncertain: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			s, _, c := onchainMachine(t)
+			node := c["node_id"]
+			s.params.TunnelStatusTTL = 2 * time.Second
+			s.configs = s.newConfigurationManager()
+			issueReportGrant(t, s, c, "a")
+			grant := issueReportGrant(t, s, c, "b")
+			meta := onchainMetadata(t, s, node)
+			gate := holdReportLock(t, s, `SELECT 1 FROM lpcc.onchain_grants WHERE grant_id=$1 FOR UPDATE`, grant.GrantID)
+			report := onchainAdmissionReport(meta, grant)
+			releaseAt := report.ObservedAt.Add(s.params.TunnelStatusTTL)
+			report.ObservedAt = report.ObservedAt.Add(test.observedOffset)
+			done := make(chan *httptest.ResponseRecorder, 1)
+			go func() { done <- request(t, s, "POST", "/v1/nodes/"+node+"/status", c["token"], report) }()
+			waitForStateLock(t, s, "SELECT issued_sequence,ready_at IS NULL FROM lpcc.onchain_grants%", 1)
+			untilRelease := time.Until(releaseAt)
+			if untilRelease <= 0 {
+				t.Fatal("report crossed the clock threshold before reaching the grant wait")
+			}
+			time.Sleep(untilRelease + time.Millisecond)
+			requireNoError(t, gate.Commit())
+			requireStatus(t, awaitReportResult(t, done), 200)
+			var uncertain bool
+			requireNoError(t, s.db.QueryRow(`SELECT COALESCE((report->>'clock_uncertain')::boolean,false) FROM lpcc.machine_reports WHERE node_id=$1 AND component='runtime'`, node).Scan(&uncertain))
+			if uncertain != test.clockUncertain ||
+				count(t, s, `SELECT count(*) FROM lpcc.machines WHERE node_id=$1 AND last_status_at IS NOT NULL`, node) != 1 ||
+				count(t, s, `SELECT count(*) FROM lpcc.onchain_grants WHERE revoked_at IS NOT NULL OR ready_at IS NOT NULL`) != 0 ||
+				count(t, s, `SELECT count(*) FROM lpcc.onchain_state WHERE initialized`) != 0 {
+				t.Fatal("untrusted report changed submission authority or failed to record contact")
+			}
+		})
+	}
+}
+
+func TestOnchainReportExactRetrySkipsBundleRead(t *testing.T) {
+	s, _, c := onchainMachine(t)
+	node := c["node_id"]
+	report := onchainAdmissionReport(onchainMetadata(t, s, node), issueReportGrant(t, s, c, "a"))
+	path := "/v1/nodes/" + node + "/status"
+	requireStatus(t, request(t, s, "POST", path, c["token"], report), 200)
+	execSQL(t, s.db, `UPDATE lpcc.machines SET last_status_at=NULL WHERE node_id=$1`, node)
+	execSQL(t, s.db, `UPDATE lpcc.machine_reports SET received_at=now()-interval '1 hour' WHERE node_id=$1`, node)
+	holdReportLock(t, s, `LOCK TABLE lpcc.machine_configs IN ACCESS EXCLUSIVE MODE`)
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- request(t, s, "POST", path, c["token"], report) }()
+	requireStatus(t, awaitReportResult(t, done), 200)
+	if count(t, s, `SELECT count(*) FROM lpcc.machines WHERE node_id=$1 AND last_status_at IS NOT NULL`, node) != 1 ||
+		count(t, s, `SELECT count(*) FROM lpcc.machine_reports WHERE node_id=$1 AND received_at<now()-interval '30 minutes'`, node) != 1 {
+		t.Fatal("retry did not record contact separately from observation freshness")
+	}
+}
+
+func issueReportGrant(t *testing.T, s *Server, c map[string]string, nonce string) consumer.Grant {
+	t.Helper()
+	return onchainGrant(t, s, c, consumer.Launch{PodName: "node", PodUID: "pod", LaunchID: strings.Repeat(nonce, 32), ProcessID: strings.Repeat(nonce, 64)})
+}
+
+func onchainAdmissionReport(m contract.Metadata, grant consumer.Grant) machineconfig.Report {
+	return machineconfig.Report{
+		ReportVersion: 1, Sequence: 1, ObservedAt: time.Now().UTC(), NodeID: m.NodeID,
+		CredentialVersion: m.CredentialVersion, Generation: m.Generation, Component: "runtime", ConfigDigest: m.ConfigDigest,
+		Onchain: &onchain.Observation{Generation: m.Onchain.Generation, Mode: "onchain", PodUID: grant.PodUID, GrantID: grant.GrantID, Applied: true, Ready: true, Handoff: "unverified"},
+	}
+}
+
+func awaitReportResult[T any](t *testing.T, done <-chan T) T {
+	t.Helper()
+	select {
+	case result := <-done:
+		return result
+	case <-time.After(5 * time.Second):
+		t.Fatal("operation did not complete while the database lock was held")
+		var zero T
+		return zero
+	}
+}
+
+func requireReportBusy(t *testing.T, w *httptest.ResponseRecorder) {
+	t.Helper()
+	requireStatus(t, w, 503)
+	if w.Header().Get("Retry-After") != "1" {
+		t.Fatal("busy response omitted retry timing")
+	}
+}
+
+func holdReportLock(t *testing.T, s *Server, query string, args ...any) *sql.Tx {
+	t.Helper()
+	tx, err := s.db.BeginTx(t.Context(), nil)
+	requireNoError(t, err)
+	t.Cleanup(func() { _ = tx.Rollback() })
+	_, err = tx.ExecContext(t.Context(), query, args...)
+	requireNoError(t, err)
+	return tx
 }
 
 func rpcSecret(t *testing.T, s *Server, value string) string {

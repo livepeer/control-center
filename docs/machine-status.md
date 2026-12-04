@@ -60,6 +60,8 @@ Correlate enrollment, app generation/revision, activation, instance, Pod UID, ru
 
 Deploy an API accepting new status fields before upgrading Runtime. Roll back Runtime before reverting to an older API.
 
+If the status API returns HTTP `503` with `Retry-After: 1`, retry the same report and sequence after one second.
+
 HTTP `412` signals lost or regressed report ordering state (process restarts preserve ordering). Restore trustworthy state and never delete counters or bump them repeatedly to force acceptance.
 
 Active enrollments recover scope via authorized credential recovery. Retired enrollments have no recovery protocol and remain unconfirmed if ordering state is lost.

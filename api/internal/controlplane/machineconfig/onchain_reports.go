@@ -3,49 +3,94 @@ package machineconfig
 import (
 	"context"
 	"database/sql"
-	"errors"
+	"strconv"
 	"time"
+	"uuid"
 )
 
-// Validate and retire grants with the normalized report, in its transaction.
-func (s *Manager) acceptOnchainReport(ctx context.Context, tx *sql.Tx, m Machine, r Report) error {
+type preparedOnchainReport struct {
+	bundleSHA          string
+	attemptedGrantLock bool
+	issuedSequence     sql.NullInt64
+	needsReady         bool
+}
+
+// Read the bundle and wait for the reported grant before locking the machine.
+func prepareOnchainReport(ctx context.Context, tx *sql.Tx, m Machine, r Report) (preparedOnchainReport, error) {
+	var prepared preparedOnchainReport
 	p := r.Onchain
 	if p == nil {
-		return nil
+		return prepared, nil
 	}
-	if r.Component != "runtime" || (p.Mode != "onchain" && p.Mode != "offchain") || p.Generation < 0 || len(p.PodUID) > 128 || (p.Handoff != "healthy" && p.Handoff != "degraded" && p.Handoff != "unverified") {
-		return ErrStaleStatus
+	if m.Terminal || r.Component != "runtime" || (p.Mode != "onchain" && p.Mode != "offchain") || p.Generation < 0 || len(p.PodUID) > 128 || (p.Handoff != "healthy" && p.Handoff != "degraded" && p.Handoff != "unverified") {
+		return prepared, ErrStaleStatus
 	}
 	if !p.Applied {
-		return nil
+		return prepared, nil
 	}
+
+	// An already recorded sequence can only succeed as an exact retry.
+	var recorded bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM lpcc.machine_reports WHERE node_id=$1 AND component=$2
+ AND credential_version=$3 AND (report->>'sequence')::numeric >= $4::numeric)`,
+		m.NodeID, r.Component, m.CredentialVersion, strconv.FormatUint(r.Sequence, 10)).Scan(&recorded)
+	if err != nil {
+		return prepared, err
+	}
+	if recorded {
+		return prepared, ErrStaleStatus
+	}
+
 	var bundle []byte
-	if err := tx.QueryRowContext(ctx, `SELECT bundle FROM lpcc.machine_configs WHERE node_id=$1`, m.NodeID).Scan(&bundle); errors.Is(err, sql.ErrNoRows) {
-		return ErrStaleStatus
-	} else if err != nil {
-		return err
+	if err = tx.QueryRowContext(ctx, `SELECT bundle,sha256 FROM lpcc.machine_configs WHERE node_id=$1`, m.NodeID).Scan(&bundle, &prepared.bundleSHA); err != nil {
+		return prepared, err
 	}
 	meta, _, err := ReadApplied(bundle)
 	if err != nil || meta.NodeID != m.NodeID || meta.CredentialVersion != m.CredentialVersion || meta.ConfigDigest != r.ConfigDigest || meta.Onchain.Generation != p.Generation || meta.Onchain.Mode != p.Mode || p.PodUID == "" {
-		return ErrStaleStatus
+		return prepared, ErrStaleStatus
 	}
-	trusted := !r.ClockUncertain && time.Since(r.ObservedAt) <= s.config.StatusTTL
 	if p.Mode == "onchain" {
-		result, err := tx.ExecContext(ctx, `UPDATE lpcc.onchain_grants SET ready_at=CASE WHEN $6 AND $7 THEN COALESCE(ready_at,now()) ELSE ready_at END WHERE grant_id::text=$1 AND node_id=$2 AND onchain_generation=$3 AND config_digest=$4 AND pod_uid=$5 AND revoked_at IS NULL`, p.GrantID, m.NodeID, p.Generation, r.ConfigDigest, p.PodUID, trusted, p.Ready)
-		if err != nil {
-			return err
+		id, err := uuid.Parse(p.GrantID)
+		if err != nil || id.String() != p.GrantID {
+			return prepared, ErrStaleStatus
 		}
-		n, _ := result.RowsAffected()
-		if n != 1 {
-			return ErrStaleStatus
-		}
+		prepared.attemptedGrantLock = true
+		err = tx.QueryRowContext(ctx, `SELECT issued_sequence,ready_at IS NULL FROM lpcc.onchain_grants
+ WHERE grant_id=$1::uuid AND node_id=$2 AND onchain_generation=$3 AND config_digest=$4 AND pod_uid=$5 AND revoked_at IS NULL
+ FOR NO KEY UPDATE`, p.GrantID, m.NodeID, p.Generation, r.ConfigDigest, p.PodUID).Scan(&prepared.issuedSequence, &prepared.needsReady)
+		return prepared, err
 	}
-	if !trusted {
+	return prepared, nil
+}
+
+// Apply grant changes with the normalized report in the same transaction.
+func (s *Manager) acceptOnchainReport(ctx context.Context, tx *sql.Tx, m Machine, r Report, prepared preparedOnchainReport) error {
+	if prepared.bundleSHA == "" {
 		return nil
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE lpcc.onchain_grants SET revoked_at=now() WHERE node_id=$1 AND revoked_at IS NULL AND ($2='offchain' OR issued_sequence<(SELECT issued_sequence FROM lpcc.onchain_grants WHERE grant_id::text=$3))`, m.NodeID, p.Mode, p.GrantID)
-	if err == nil && p.Mode == "onchain" && p.Ready {
-		_, err = tx.ExecContext(ctx, `UPDATE lpcc.onchain_state SET initialized=true WHERE fingerprint=(SELECT fingerprint FROM lpcc.enrollments WHERE node_id=$1)`, m.NodeID)
+	var present int
+	if err := tx.QueryRowContext(ctx, `SELECT 1 FROM lpcc.machine_configs WHERE node_id=$1 AND sha256=$2 FOR SHARE NOWAIT`, m.NodeID, prepared.bundleSHA).Scan(&present); err != nil {
+		return err
+	}
+	if r.ClockUncertain || time.Since(r.ObservedAt) > s.config.StatusTTL {
+		return nil
+	}
+	p := r.Onchain
+	if p.Ready && prepared.needsReady {
+		if _, err := tx.ExecContext(ctx, `UPDATE lpcc.onchain_grants SET ready_at=now() WHERE grant_id=$1::uuid`, p.GrantID); err != nil {
+			return err
+		}
+	}
+	// Keep the machine lock out of any grant or initialization wait.
+	_, err := tx.ExecContext(ctx, `UPDATE lpcc.onchain_grants g SET revoked_at=now()
+ FROM (SELECT grant_id FROM lpcc.onchain_grants WHERE node_id=$1 AND revoked_at IS NULL
+ AND ($2::bigint IS NULL OR issued_sequence<$2) FOR NO KEY UPDATE NOWAIT) predecessor
+ WHERE g.grant_id=predecessor.grant_id`, m.NodeID, prepared.issuedSequence)
+	if err == nil && prepared.issuedSequence.Valid && p.Ready {
+		_, err = tx.ExecContext(ctx, `UPDATE lpcc.onchain_state s SET initialized=true
+ FROM (SELECT fingerprint FROM lpcc.onchain_state
+ WHERE fingerprint=(SELECT fingerprint FROM lpcc.enrollments WHERE node_id=$1) AND NOT initialized
+ FOR NO KEY UPDATE NOWAIT) uninitialized WHERE s.fingerprint=uninitialized.fingerprint`, m.NodeID)
 	}
 	return err
 }

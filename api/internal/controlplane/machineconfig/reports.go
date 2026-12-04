@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/livepeer/control-center/runtime/artifact"
 	"github.com/livepeer/control-center/runtime/contract"
 )
@@ -15,11 +16,34 @@ import (
 var ErrStatusAhead = errors.New("status generation is ahead of desired state")
 var ErrStaleStatus = errors.New("stale status")
 var ErrReportOrder = errors.New("report ordering state must be restored")
+var ErrReportBusy = errors.New("status report temporarily busy")
 
 // RecordContact counts accepted reports without making old observations fresh.
-// The caller holds the live machine lock and commits only accepted reports.
+// The caller holds an enrollment fence and commits only accepted reports.
 func RecordContact(ctx context.Context, tx *sql.Tx, node string) error {
-	_, err := tx.ExecContext(ctx, `UPDATE lpcc.machines SET last_status_at=statement_timestamp() WHERE node_id=$1`, node)
+	_, err := tx.ExecContext(ctx, `UPDATE lpcc.machines m SET last_status_at=GREATEST(m.last_status_at,statement_timestamp())
+ FROM (SELECT node_id FROM lpcc.machines WHERE node_id=$1 FOR NO KEY UPDATE NOWAIT) contact
+ WHERE m.node_id=contact.node_id`, node)
+	return err
+}
+
+func commitReport(ctx context.Context, tx *sql.Tx, m Machine) error {
+	if !m.Terminal {
+		if err := RecordContact(ctx, tx, m.NodeID); err != nil {
+			return reportDBError(err)
+		}
+	}
+	return tx.Commit()
+}
+
+func reportDBError(err error) error {
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrStaleStatus
+	}
+	var pg *pgconn.PgError
+	if errors.As(err, &pg) && pg.Code == "55P03" {
+		return ErrReportBusy
+	}
 	return err
 }
 
@@ -27,6 +51,7 @@ func RecordContact(ctx context.Context, tx *sql.Tx, node string) error {
 // rejects observations ahead of the persisted machine rollout. It returns
 // whether the observation can advance an outstanding drain.
 func (s *Manager) RecordReport(ctx context.Context, m Machine, report Report) (bool, error) {
+	receivedAt := time.Now()
 	record, err := s.store.Load(ctx, m.NodeID)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, err
@@ -47,25 +72,58 @@ func (s *Manager) RecordReport(ctx context.Context, m Machine, report Report) (b
 		return false, err
 	}
 	defer tx.Rollback()
-	query := `SELECT 1 FROM lpcc.machines WHERE node_id=$1 AND credential_version=$2 FOR UPDATE`
-	if m.Terminal {
-		query = `SELECT 1 FROM lpcc.enrollments WHERE node_id=$1 AND credential_version=$2 AND retired_at IS NOT NULL FOR UPDATE`
+	if !m.Terminal {
+		// Serialize each component even before it has a report row, without
+		// making overlapping requests wait on a database connection.
+		var acquired bool
+		if err = tx.QueryRowContext(ctx, `SELECT pg_try_advisory_xact_lock(hashtextextended($1::text || ':' || $2::text,17242))`, m.NodeID, report.Component).Scan(&acquired); err != nil {
+			return false, err
+		}
+		if !acquired {
+			return false, ErrReportBusy
+		}
 	}
-	var locked int
-	if err = tx.QueryRowContext(ctx, query, m.NodeID, m.CredentialVersion).Scan(&locked); errors.Is(err, sql.ErrNoRows) {
-		return false, ErrStaleStatus
-	} else if err != nil {
-		return false, err
+	onchain, onchainErr := prepareOnchainReport(ctx, tx, m, report)
+	if onchainErr != nil {
+		onchainErr = reportDBError(onchainErr)
+		if !errors.Is(onchainErr, ErrStaleStatus) {
+			return false, onchainErr
+		}
 	}
 
-	previous, _, err := readReport(ctx, tx, m, report.Component)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	// Refresh, retirement, publication and grant issuance take the exclusive
+	// machine lock. Config fetches only update a non-key column.
+	query := `SELECT 1 FROM lpcc.machines WHERE node_id=$1 AND credential_version=$2 FOR KEY SHARE`
+	if m.Terminal {
+		query = `SELECT 1 FROM lpcc.enrollments WHERE node_id=$1 AND credential_version=$2 AND retired_at IS NOT NULL FOR UPDATE`
+	} else if onchain.attemptedGrantLock {
+		// A grant lookup can retain a row lock even if it returns no rows.
+		// Retirement and issuance may hold the machine while waiting for it.
+		query += " NOWAIT"
+	}
+	var locked int
+	if err = tx.QueryRowContext(ctx, query, m.NodeID, m.CredentialVersion).Scan(&locked); err != nil {
+		return false, reportDBError(err)
+	}
+	// Recheck the enrollment on a fresh snapshot after any lock wait.
+	var previous Report
+	var previousJSON []byte
+	err = tx.QueryRowContext(ctx, `SELECT COALESCE(r.report,'{}'::jsonb) FROM lpcc.enrollments e
+ LEFT JOIN lpcc.machine_reports r ON r.node_id=e.node_id AND r.credential_version=e.credential_version AND r.component=$2
+ WHERE e.node_id=$1 AND e.credential_version=$3 AND (e.retired_at IS NOT NULL)=$4`, m.NodeID, report.Component, m.CredentialVersion, m.Terminal).Scan(&previousJSON)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, ErrStaleStatus
+	}
+	if err == nil {
+		err = json.Unmarshal(previousJSON, &previous)
+	}
+	if err != nil {
 		return false, err
 	}
 	if report.Sequence == previous.Sequence {
 		report.ClockUncertain = report.ClockUncertain || previous.ClockUncertain
 	} else {
-		report.ClockUncertain = report.ClockUncertain || report.ObservedAt.After(time.Now().Add(5*time.Second)) || (!previous.ClockUncertain && !previous.ObservedAt.IsZero() && report.ObservedAt.Before(previous.ObservedAt))
+		report.ClockUncertain = report.ClockUncertain || report.ObservedAt.After(receivedAt.Add(5*time.Second)) || (!previous.ClockUncertain && !previous.ObservedAt.IsZero() && report.ObservedAt.Before(previous.ObservedAt))
 	}
 	if m.Terminal {
 		if (report.Component != "runner" && report.Component != "app-reconciler") || report.Generation != record.Generation || report.Drained || report.Evidence != nil {
@@ -76,13 +134,8 @@ func (s *Manager) RecordReport(ctx context.Context, m Machine, report Report) (b
 	if !reasons[report.Reason] {
 		report.Reason = "failed"
 	}
-	if !m.Terminal {
-		if err = RecordContact(ctx, tx, m.NodeID); err != nil {
-			return false, err
-		}
-	}
 	if report.Sequence == previous.Sequence && reflect.DeepEqual(previous, report) {
-		return false, tx.Commit()
+		return false, commitReport(ctx, tx, m)
 	}
 
 	if report.Component == "runner" {
@@ -114,10 +167,13 @@ func (s *Manager) RecordReport(ctx context.Context, m Machine, report Report) (b
 		}
 		return false, ErrStaleStatus
 	}
-	if err = s.acceptOnchainReport(ctx, tx, m, report); err != nil {
-		return false, err
+	if onchainErr != nil {
+		return false, onchainErr
 	}
-	if err = tx.Commit(); err != nil {
+	if err = s.acceptOnchainReport(ctx, tx, m, report, onchain); err != nil {
+		return false, reportDBError(err)
+	}
+	if err = commitReport(ctx, tx, m); err != nil {
 		return false, err
 	}
 	if m.Terminal {

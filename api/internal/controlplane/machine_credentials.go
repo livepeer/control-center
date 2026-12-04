@@ -226,6 +226,9 @@ func (s *Server) machineStatus(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if errors.Is(err, machineconfig.ErrReportOrder) {
 			fail(w, http.StatusPreconditionFailed, err.Error())
+		} else if errors.Is(err, machineconfig.ErrReportBusy) {
+			w.Header().Set("Retry-After", "1")
+			fail(w, http.StatusServiceUnavailable, err.Error())
 		} else if errors.Is(err, machineconfig.ErrStatusAhead) || errors.Is(err, machineconfig.ErrStaleStatus) {
 			fail(w, 409, err.Error())
 		} else {
