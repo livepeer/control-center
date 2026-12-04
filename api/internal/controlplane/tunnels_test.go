@@ -450,38 +450,9 @@ func TestTunnelAdministrativeDrainAndRotation(t *testing.T) {
 	in := map[string]any{"kind": "connector", "compromised": true}
 	requireStatus(t, request(t, s, "POST", path+"/tunnel/rotate", "session-a", in), 403)
 	adminA(t, s)
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	started, stopped := make(chan struct{}), make(chan struct{})
-	go func() {
-		defer close(stopped)
-		s.tunnels.Run(ctx, time.Hour, func() { close(started) })
-	}()
-	defer func() {
-		cancel()
-		<-stopped
-	}()
-	select {
-	case <-started:
-	case <-ctx.Done():
-		t.Fatal("initial tunnel pass did not finish")
-	}
 	requireStatus(t, request(t, s, "POST", path+"/tunnel/rotate", "session-a", in), 202)
-	ticker := time.NewTicker(10 * time.Millisecond)
-	defer ticker.Stop()
-	var rotated tunnel.Snapshot
-	for {
-		rotated, _, _ = s.loadTunnel(t.Context(), c["node_id"])
-		if rotated.CredentialGeneration == 2 {
-			break
-		}
-		select {
-		case <-ticker.C:
-		case <-ctx.Done():
-			t.Fatal("admin request did not wake the tunnel scheduler")
-		}
-	}
-	cancel()
-	<-stopped
+	driveTunnels(t, s)
+	rotated, _, _ := s.loadTunnel(t.Context(), c["node_id"])
 	if rotated.TunnelID != state.TunnelID || rotated.CredentialGeneration != 2 || f.disconnected != 1 {
 		t.Fatal("compromise rotation failed", rotated, f.disconnected)
 	}

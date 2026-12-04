@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"github.com/livepeer/control-center/api/internal/controlplane/machineconfig"
+	"golang.org/x/sync/singleflight"
 	"log/slog"
 	"net/http"
 	"time"
@@ -31,26 +32,25 @@ type Manager struct {
 	logger        *slog.Logger
 	rollout       *machineconfig.Manager
 	provider      TunnelProvider
-	urgentWake    chan struct{}
+	rotationWake  chan struct{}
 
 	endpointVerifier func(context.Context, RoutingState, string) error
 }
 
 func New(config Config, deps Dependencies) *Manager {
 	if deps.Provider == nil && config.CloudflareAPIToken != "" {
-		deps.Provider = &cloudflareHTTP{params: config, pace: time.Tick(time.Second / 3), client: &http.Client{Timeout: 15 * time.Second,
+		deps.Provider = &cloudflareHTTP{params: config, inventory: &singleflight.Group{}, pace: time.Tick(time.Second / 3), client: &http.Client{Timeout: 15 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, base: "https://api.cloudflare.com/client/v4"}
 	}
 	return &Manager{signDiscovery: deps.SignDiscovery, db: deps.DB, params: config, logger: deps.Logger, rollout: deps.Configurations,
-		provider: deps.Provider, endpointVerifier: deps.VerifyEndpoints, urgentWake: make(chan struct{}, 1)}
+		provider: deps.Provider, endpointVerifier: deps.VerifyEndpoints, rotationWake: make(chan struct{}, 1)}
 }
 
 func (s *Manager) Enabled() bool { return s.provider != nil }
 
-// WakeUrgent prompts the scheduler to check for newly committed exposure rotations.
-func (s *Manager) WakeUrgent() {
+func (s *Manager) WakeRotations() {
 	select {
-	case s.urgentWake <- struct{}{}:
+	case s.rotationWake <- struct{}{}:
 	default:
 	}
 }

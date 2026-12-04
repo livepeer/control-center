@@ -243,7 +243,7 @@ func (s *Server) adminMutation(action AdminAction, prepare func(*http.Request, U
 		if change.Changed {
 			s.requestReconcile()
 			if action == tunnelRotateAction {
-				s.tunnels.WakeUrgent()
+				s.tunnels.WakeRotations()
 			}
 		}
 		if change.Status == http.StatusNoContent {
