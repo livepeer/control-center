@@ -70,7 +70,6 @@ func TestSystemPeersRetainTerminalCleanupAndScopedCredentials(t *testing.T) {
 		t.Fatal("rollout reader lost Node identity", err)
 	}
 	m.Terminal = true
-	m.RetainedFiles = files
 	terminal := build(m)
 	if !strings.Contains(string(files["management/system.yaml"]), "dependsOn: [{name: livepeer-upgrade-controller}]") {
 		t.Fatal("active upgrade lost controller prerequisite")
@@ -79,15 +78,14 @@ func TestSystemPeersRetainTerminalCleanupAndScopedCredentials(t *testing.T) {
 		if strings.Contains(string(terminal[prefix+"management/system.yaml"]), "dependsOn: [{name: livepeer-upgrade-controller}]") {
 			t.Fatal("terminal Plan deletion depends on controller health")
 		}
+		var phase contract.Metadata
+		if err := json.Unmarshal(terminal[prefix+"runtime.json"], &phase); err != nil {
+			t.Fatal(err)
+		}
+		if !phase.Terminal || phase.TerminalCleanup != (prefix != "") || phase.OnchainActive || phase.TunnelID != "" || phase.ConnectorTokenRef != "" || phase.TokenGeneration != 0 || phase.ProviderVersion != 0 ||
+			terminal[prefix+"system/connector/tunnel.yaml"] != nil || terminal[prefix+"system/connector/network.yaml"] != nil ||
+			terminal[prefix+"system/app-reconciler/workload.yaml"] == nil || strings.Contains(string(terminal[prefix+"system/node/orchestrator.yaml"]), "kind: Deployment") {
+			t.Fatalf("unexpected workloads or credentials in terminal bundle phase %q", prefix)
+		}
 	}
-	var retained, final contract.Metadata
-	json.Unmarshal(terminal["runtime.json"], &retained)
-	json.Unmarshal(terminal["terminal-cleanup/runtime.json"], &final)
-	if strings.Contains(string(terminal["system/node/orchestrator.yaml"]), "kind: Deployment") || terminal["system/connector/tunnel.yaml"] == nil || retained.ConnectorTokenRef == "" || retained.TokenGeneration != 4 {
-		t.Fatal("terminal pruning removed pending cleanup dependencies")
-	}
-	if strings.Contains(string(terminal["terminal-cleanup/system/node/orchestrator.yaml"]), "kind: Deployment") || terminal["terminal-cleanup/system/connector/tunnel.yaml"] != nil || !final.TerminalCleanup || final.ConnectorTokenRef != "" {
-		t.Fatal("final cleanup did not fence the retained connector")
-	}
-
 }

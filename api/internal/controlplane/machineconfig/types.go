@@ -80,7 +80,6 @@ type Desired struct {
 	AppsError               string
 	RequestedAppsGeneration int64
 	DrainTimeout            time.Duration
-	RetainedFiles           map[string][]byte
 	TelemetryEnabled        bool
 	TelemetryAppLogs        bool
 	TelemetryCapable        bool

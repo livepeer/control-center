@@ -136,6 +136,6 @@ Runtime runs CPU `"reusable"` instances in `"persistent"` and `"single-shot"` mo
 
 After Node confirms registration removal, Runtime deletes the Pod and Service and reports cleanup. Node restarts or expired registrations can end sessions early.
 
-Normal removal withdraws assignments and waits for app cleanup and machine drain. Forced removal stops Node early without graceful drain, keeping volumes, routes, and connector for app cleanup until the final phase unless credentials are compromised.
+Normal removal withdraws assignments and waits for app cleanup and machine drain. Forced removal stops Node early and preserves its volumes. Public access can end before app cleanup finishes.
 
 Registration cleanup requires Node Deployment absent and zero Node Pods remaining. Retired enrollments fetch terminal cleanup bundles and acknowledge cleanup, which re-enrollment requires. See [machine status](machine-status.md) and [tunnel removal](machine-tunnels.md#rotate-connectors-drain-and-remove-machines).

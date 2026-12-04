@@ -69,7 +69,7 @@ Get `<NODE_ID>` from admin fleet responses and `generation` from `rollout_genera
 - **Connector rotation** — keeps tunnel UUID, bumps token generation, replaces process (`compromised: true` disconnects active connections). Signing keys follow [key rotation](discovery-auth.md#rotate-signing-keys).
 - **Drains and forced updates** — `DrainTimeout` expiry runs pending Runtime replacement (active sessions can drop). `drain/force` skips remaining wait. After normal removal timeout, call `drain/retry` or `DELETE` with `{"force":true}`. Timeout defaults and app cleanup live in [drain and removal](app-registry.md#runtime-delivery-drain-and-removal).
 - **API upgrade order** — stop older API replicas before an upgraded replica writes rollout state, and finish active forced updates before rollback.
-- **Provider cleanup** — deletion denies tokens, installs deny-only ingress, revokes connector auth before disconnecting, and deletes owned DNS and tunnel resources even offline (preserving replacement routes/certs). Forced removal removes the connector last, keeping volumes and bootstrap files intact (verify provider absence separately from local cleanup).
+- **Provider cleanup** — retirement immediately denies connector token requests. Reconciliation installs deny-only ingress, revokes the credential, disconnects sessions, and deletes owned DNS and tunnel resources even when the machine is offline or app cleanup is pending. Verify provider cleanup even if the host has yet to acknowledge removal. The host retains its volumes and bootstrap files.
 
 ## Retire legacy HTTP enrollment
 

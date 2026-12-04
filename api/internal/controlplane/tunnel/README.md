@@ -71,7 +71,7 @@ delivers the connector token without mounting the enrollment credential in
 `cloudflared`. Connector rotation preserves the tunnel UUID; compromise rotation
 also disconnects existing connectors.
 
-After normal removal drains the workload, cleanup installs deny-only ingress,
-revokes connector authentication, disconnects connections, and deletes owned
-DNS and tunnel resources. The machine separately receives a terminal bundle to
-remove its local workloads.
+Retirement reconciliation installs deny-only ingress, revokes the connector
+credential, disconnects sessions, and deletes owned DNS and tunnel resources
+regardless of pending app cleanup receipts. Rotation preserves the terminal
+bundle's rollout generation so Runtime can continue reporting cleanup status.

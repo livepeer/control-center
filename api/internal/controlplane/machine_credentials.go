@@ -163,7 +163,7 @@ func (s *Server) refreshCredentials(w http.ResponseWriter, r *http.Request) {
 	respond(w, 200, s.machineCredentials(m))
 }
 func (s *Server) connectorToken(w http.ResponseWriter, r *http.Request) {
-	m, e := s.authenticateMachine(r.Context(), r.PathValue("node_id"), bearer(r), true)
+	m, e := s.authenticateMachine(r.Context(), r.PathValue("node_id"), bearer(r), false)
 	if e != nil {
 		s.respondError(w, e)
 		return
@@ -177,24 +177,12 @@ func (s *Server) connectorToken(w http.ResponseWriter, r *http.Request) {
 		s.respondError(w, e)
 		return
 	}
-	retained, e := s.retainedConnector(r.Context(), m)
+	safe, e := s.tunnels.SecureRuntime(r.Context(), configurationMachine(m))
 	if e != nil {
 		s.databaseError(w, e)
 		return
 	}
-	if m.Terminal && !retained {
-		fail(w, 401, "invalid machine credential")
-		return
-	}
-	safe := retained
-	if !m.Terminal {
-		safe, e = s.tunnels.SecureRuntime(r.Context(), configurationMachine(m))
-	}
-	if e != nil {
-		s.databaseError(w, e)
-		return
-	}
-	if !safe || (!retained && state.Lifecycle != "active") || state.TunnelID == "" || state.IngressDigest == "" || state.RotateTunnel || state.Compromised || state.ConnectorRevoked {
+	if !safe || state.Lifecycle != "active" || state.TunnelID == "" || state.IngressDigest == "" || state.RotateTunnel || state.Compromised {
 		fail(w, 409, "secure configuration is not applied")
 		return
 	}
@@ -204,23 +192,16 @@ func (s *Server) connectorToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Revalidate after the provider call so retirement/refresh cannot race delivery.
-	if _, e = s.authenticateMachine(r.Context(), m.NodeID, bearer(r), true); e != nil {
+	if _, e = s.authenticateMachine(r.Context(), m.NodeID, bearer(r), false); e != nil {
 		s.respondError(w, e)
 		return
 	}
 	latest, _, e := s.loadTunnel(r.Context(), m.NodeID)
-	stillRetained, retainErr := s.retainedConnector(r.Context(), m)
-	if e != nil || retainErr != nil || (m.Terminal && !stillRetained) || (!stillRetained && latest.Lifecycle != "active") || latest.TunnelID != state.TunnelID || latest.CredentialGeneration != state.CredentialGeneration || latest.RotateTunnel || latest.Compromised || latest.ConnectorRevoked {
+	if e != nil || latest.Lifecycle != "active" || latest.TunnelID != state.TunnelID || latest.CredentialGeneration != state.CredentialGeneration || latest.RotateTunnel || latest.Compromised {
 		fail(w, 409, "tunnel changed during credential retrieval")
 		return
 	}
 	respond(w, 200, map[string]any{"token": token, "node_id": m.NodeID, "tunnel_id": state.TunnelID, "generation": state.Generation, "credential_generation": state.CredentialGeneration, "provider_version": state.ProviderVersion})
-}
-func (s *Server) retainedConnector(ctx context.Context, m Machine) (bool, error) {
-	if !m.Terminal {
-		return false, nil
-	}
-	return machineapps.Pending(ctx, s.db, m.NodeID)
 }
 func (s *Server) machineStatus(w http.ResponseWriter, r *http.Request) {
 	m, e := s.authenticateMachine(r.Context(), r.PathValue("node_id"), bearer(r), true)

@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/livepeer/control-center/api/internal/controlplane/machineapps"
 	"golang.org/x/sync/errgroup"
 	"net/http"
 	"net/url"
@@ -347,7 +346,6 @@ func (l *tunnelLease) rotateConnector(ctx context.Context) error {
 		}
 	}
 	l.state.CredentialGeneration++
-	l.state.Generation++
 	l.state.RotateTunnel = false
 	l.state.RotationStarted = false
 	l.state.Compromised = false
@@ -356,6 +354,8 @@ func (l *tunnelLease) rotateConnector(ctx context.Context) error {
 	l.state.Ready = false
 	if l.state.Lifecycle == "removed" {
 		l.state.ConnectorRevoked = true
+	} else {
+		l.state.Generation++
 	}
 	return l.save(ctx)
 }
@@ -376,20 +376,6 @@ func (l *tunnelLease) retirePreviousEndpoints(ctx context.Context) error {
 	return l.releaseCertificates(ctx, wildcardHost(l.state.ProxyURLTemplate))
 }
 func (l *tunnelLease) cleanup(ctx context.Context) error {
-	if !l.state.Compromised && !l.state.ConnectorRevoked {
-		pending, err := machineapps.Pending(ctx, l.s.db, l.Machine.NodeID)
-		if err != nil {
-			return err
-		}
-		if pending {
-			if l.state.Reason != "app_cleanup_pending" {
-				l.state.Ready = false
-				l.state.Reason = "app_cleanup_pending"
-				return l.save(ctx)
-			}
-			return nil
-		}
-	}
 	if l.state.CleanupComplete {
 		complete, e := l.auditCompletedCleanup(ctx)
 		if e != nil || complete {

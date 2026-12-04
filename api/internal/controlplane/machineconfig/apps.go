@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 
 	"github.com/livepeer/control-center/runtime/appbundle"
 	"github.com/livepeer/control-center/runtime/artifact"
@@ -161,28 +162,11 @@ func addManagedApps(files map[string][]byte, m Desired) error {
 	if err == nil && m.Terminal {
 		// Both phases are centrally rendered in the write-once terminal bundle.
 		// The adapter selects cleanup only after the backend confirms all app receipts.
-		cleanup := map[string][]byte{}
-		for name, data := range files {
-			cleanup[name] = data
-		}
-		finalMetadata := metadata
-		finalMetadata.TerminalCleanup = true
-		cleanup["runtime.json"], err = json.Marshal(finalMetadata)
+		cleanup := maps.Clone(files)
+		metadata.TerminalCleanup = true
+		cleanup["runtime.json"], err = json.Marshal(metadata)
 		for name, data := range cleanup {
 			files["terminal-cleanup/"+name] = data
-		}
-		for _, name := range []string{"system/connector/tunnel.yaml", "system/connector/network.yaml"} {
-			if data := m.RetainedFiles[name]; data != nil {
-				files[name] = data
-			}
-		}
-		if prior, e := transport.ReadMetadata(m.RetainedFiles["runtime.json"]); e == nil {
-			metadata.ConfigDigest = prior.ConfigDigest
-			metadata.Onchain = prior.Onchain
-			metadata.OnchainActive = false
-			// Retained connectors may restart while the backend still authorizes app cleanup.
-			metadata.TunnelID, metadata.TokenGeneration, metadata.ProviderVersion, metadata.ConnectorTokenRef = prior.TunnelID, prior.TokenGeneration, prior.ProviderVersion, prior.ConnectorTokenRef
-			files["runtime.json"], err = json.Marshal(metadata)
 		}
 	}
 	return err

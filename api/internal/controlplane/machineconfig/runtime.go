@@ -95,7 +95,7 @@ func DesiredRuntime(m Desired) Runtime {
 		d.SecretsProtocol = 1
 	}
 	d.Onchain = effectiveOnchain(m)
-	d.OnchainActive = !m.State.DrainRequested && m.State.ApplyingConfigDigest == "" && (!d.Onchain.Onchain() || (m.OnchainReady && m.State.ApprovedConfigDigest == d.ConfigDigest))
+	d.OnchainActive = !m.Terminal && !m.State.DrainRequested && m.State.ApplyingConfigDigest == "" && (!d.Onchain.Onchain() || (m.OnchainReady && m.State.ApprovedConfigDigest == d.ConfigDigest))
 	if d.Onchain.Onchain() && !m.Terminal {
 		d.OnchainCredentialsRef = "/v1/nodes/" + m.NodeID + "/onchain/credentials"
 	}

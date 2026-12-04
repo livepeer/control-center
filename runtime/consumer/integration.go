@@ -174,7 +174,7 @@ func (i *Integration) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (i *Integration) matches(a Association, m contract.Metadata) bool {
-	if m.TerminalCleanup || a.NodeID != m.NodeID {
+	if m.Terminal || m.TerminalCleanup || a.NodeID != m.NodeID {
 		return false
 	}
 	if i.Profile == Orchestrator {
@@ -188,7 +188,7 @@ func (i *Integration) authorized(m contract.Metadata) bool {
 	if i.Profile == Orchestrator {
 		ref = m.OnchainCredentialsRef
 	}
-	return !m.TerminalCleanup && !i.Control.AllowHTTP && ref == "/v1/nodes/"+m.NodeID+"/"+i.Profile.endpoint()
+	return !m.Terminal && !m.TerminalCleanup && !i.Control.AllowHTTP && ref == "/v1/nodes/"+m.NodeID+"/"+i.Profile.endpoint()
 }
 
 func (i *Integration) fetch(ctx context.Context, launch Launch) (Grant, error) {

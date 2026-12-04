@@ -42,65 +42,52 @@ func TestAppReconcilerReportOrderingAndDuplicateFreshness(t *testing.T) {
 	requireStatus(t, request(t, s, "POST", path, c["token"], payload), 409)
 }
 
-func TestTerminalConnectorSurvivesOnlyPendingAppCleanup(t *testing.T) {
-	for _, compromise := range []string{"none", "connector"} {
-		t.Run(compromise, func(t *testing.T) {
-			s, f := tunnelTestServer(t)
-			adminA(t, s)
-			c := enroll(t, s, ownerA, strings.Repeat("f", 64))
-			initial := readyTunnel(t, s, c)
-			s.params.AppStopSignals = true
-			s.configs = s.newConfigurationManager()
-			requireStatus(t, request(t, s, "POST", "/v1/nodes/"+c["node_id"]+"/status", c["token"], currentReport(t, s, c["node_id"], machineconfig.Report{NodeID: c["node_id"], CredentialVersion: 1, Component: "runtime", Generation: initial.Generation, BundleFormat: contract.BundleFormat, Reason: "ready"})), 200)
-			if err := s.reconcile(t.Context()); err != nil {
-				t.Fatal(err)
-			}
-			revision := publishAssignmentRevision(t, s, registryFixture(t), "")
-			requireStatus(t, putApp(t, s, c, revision, 0, 1), 202)
-			if err := s.reconcile(t.Context()); err != nil {
-				t.Fatal(err)
-			}
-			if compromise != "none" {
-				requireStatus(t, request(t, s, "POST", "/api/admin/machines/"+c["node_id"]+"/tunnel/rotate", "session-a", map[string]any{"kind": compromise, "compromised": true}), 202)
-			}
-			requireStatus(t, request(t, s, "DELETE", "/api/admin/machines/"+c["node_id"], "session-a", map[string]any{"force": true}), 202)
-			path := "/v1/nodes/" + c["node_id"] + "/tunnel/connector-token"
-			if compromise != "none" {
-				requireStatus(t, request(t, s, "POST", path, c["token"], map[string]any{}), 409)
-			}
-			driveTunnels(t, s)
-			retained, _, err := s.loadTunnel(t.Context(), c["node_id"])
-			if compromise != "none" {
-				if err != nil || !retained.CleanupComplete || len(f.resources) != 0 {
-					t.Fatal("known compromise did not override app cleanup hold", retained, err)
-				}
-				return
-			}
-			if err != nil || retained.ConnectorRevoked || retained.CleanupComplete || f.disconnected != 0 || len(f.resources) == 0 {
-				t.Fatal("provider routes/credentials removed before app cleanup", retained, err)
-			}
-			requireStatus(t, request(t, s, "POST", path, c["token"], map[string]any{}), 200)
-			terminal := request(t, s, "GET", "/v1/nodes/"+c["node_id"]+"/config", c["token"], nil)
-			requireStatus(t, terminal, 200)
-			files := archiveFiles(t, terminal.Body.Bytes())
-			if terminal.Header().Get("X-Livepeer-App-Cleanup-Ready") == "true" || strings.Contains(files["system/node/orchestrator.yaml"], "kind: Deployment") {
-				t.Fatal("forced retirement retained Node or skipped pending app receipts")
-			}
-			raw := []byte(files[appbundle.IntentFile])
-			set, err := schema.DecodeAssignmentSet(raw)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, a := range set.Entries {
-				requireStatus(t, appReport(t, s, c, a, schema.Digest(raw), "removed"), 200)
-			}
-			requireStatus(t, request(t, s, "POST", path, c["token"], map[string]any{}), 401)
-			driveTunnels(t, s)
-			final, _, err := s.loadTunnel(t.Context(), c["node_id"])
-			if err != nil || !final.CleanupComplete || len(f.resources) != 0 {
-				t.Fatal("provider cleanup failed after receipts", final, err)
-			}
-		})
+func TestForcedRetirementRevokesTunnelBeforeAppCleanup(t *testing.T) {
+	s, base := tunnelTestServer(t)
+	adminA(t, s)
+	c := enroll(t, s, ownerA, strings.Repeat("f", 64))
+	node, token := c["node_id"], c["token"]
+	initial := readyTunnel(t, s, c)
+	original := base.tokens[initial.TunnelID]
+	provider := &rotationFailures{simulatedCloudflare: base, lose: true}
+	testTunnelDeps(s).Provider = provider
+	configureTestTunnels(t, s)
+	revision := publishAssignmentRevision(t, s, registryFixture(t), "")
+	requireStatus(t, putApp(t, s, c, revision, 0, 1), 202)
+	appBundle(t, s, c)
+
+	requireStatus(t, request(t, s, "DELETE", "/api/admin/machines/"+node, "session-a", map[string]any{"force": true}), 202)
+	requireStatus(t, request(t, s, "POST", "/v1/nodes/"+node+"/tunnel/connector-token", token, map[string]any{}), 401)
+	driveTunnels(t, s)
+	rules := base.configurations[initial.TunnelID]
+	if len(rules) != 1 || rules[0].Hostname != "" || rules[0].Service != "http_status:404" || base.tokens[initial.TunnelID] == original {
+		t.Fatal("first teardown pass did not deny ingress and rotate the credential")
+	}
+	path := "/v1/nodes/" + node + "/config"
+	terminal := request(t, s, "GET", path, token, nil)
+	requireStatus(t, terminal, 200)
+	if terminal.Header().Get("X-Livepeer-App-Cleanup-Ready") == "true" {
+		t.Fatal("terminal bundle skipped pending app receipts")
+	}
+	files := archiveFiles(t, terminal.Body.Bytes())
+	var metadata contract.Metadata
+	requireNoError(t, json.Unmarshal([]byte(files["runtime.json"]), &metadata))
+
+	driveTunnels(t, s)
+	state, _, err := s.loadTunnel(t.Context(), node)
+	if err != nil || !state.ConnectorRevoked || !state.CleanupComplete || base.disconnected == 0 || len(base.resources) != 0 || provider.calls != 1 {
+		t.Fatal("teardown did not converge before app cleanup", state, provider.calls, err)
+	}
+	diagnosis := currentReport(t, s, node, machineconfig.Report{NodeID: node, CredentialVersion: metadata.CredentialVersion, Component: "app-reconciler", Generation: metadata.Generation, Reason: "failed", Apps: &contract.AppStatus{Reason: "state_recovery_failed", Instances: []contract.InstanceStatus{}}})
+	requireStatus(t, request(t, s, "POST", "/v1/nodes/"+node+"/status", token, diagnosis), 200)
+	raw := []byte(files[appbundle.IntentFile])
+	set, err := schema.DecodeAssignmentSet(raw)
+	requireNoError(t, err)
+	requireStatus(t, appReport(t, s, c, findApp(t, set, revision.RevisionID), schema.Digest(raw), "removed"), 200)
+	final := request(t, s, "GET", path, token, nil)
+	requireStatus(t, final, 200)
+	if final.Header().Get("X-Livepeer-App-Cleanup-Ready") != "true" || final.Header().Get("ETag") != terminal.Header().Get("ETag") {
+		t.Fatal("app receipt did not release final local cleanup with the original bundle")
 	}
 }
 

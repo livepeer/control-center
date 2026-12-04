@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"github.com/livepeer/control-center/api/internal/controlplane/machineapps"
-	"github.com/livepeer/control-center/runtime/artifact"
 	"github.com/livepeer/control-center/runtime/onchain"
 	"github.com/livepeer/control-center/schema"
 	"log/slog"
@@ -238,12 +237,6 @@ func (s *Manager) reconcile(ctx context.Context, m Machine) error {
 		// would remove a running agent.
 		s.deps.Logger.Warn("keeping previous configuration", "node_id", m.NodeID, "reason", "report_unavailable")
 		return nil
-	}
-	if m.Terminal {
-		var prior []byte
-		if s.store.DB.QueryRowContext(ctx, `SELECT retained_bundle FROM lpcc.enrollments WHERE node_id=$1`, m.NodeID).Scan(&prior) == nil {
-			desired.RetainedFiles, _ = artifact.Read(prior)
-		}
 	}
 	err = s.store.DB.QueryRowContext(ctx, `SELECT managed,encryption_ready FROM lpcc.secret_machines WHERE node_id=$1`, m.NodeID).Scan(&desired.ManagedSecrets, &desired.SecretsEncryptionReady)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {

@@ -150,9 +150,9 @@ curl -fsSL https://controlcenter.livepeer.live/bootstrap.sh |
   LIVEPEER_ENROLLMENT_TOKEN='<FRESH_TOKEN>' sh -s -- --reenroll --install-dir /opt/livepeer
 ```
 
-Forced enrollment removal stops Node and preserves its database. Routes and
-connector access remain available while app cleanup is pending, unless
-credentials are compromised. Public Trickle is unsupported.
+Forced removal stops Node and preserves its database. Keep the Control Center
+API reachable so Runtime can fetch its terminal bundle, report app cleanup, and
+acknowledge removal. Public Trickle is unsupported.
 
 ## Host operation and recovery
 

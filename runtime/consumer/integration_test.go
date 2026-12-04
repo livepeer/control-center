@@ -323,7 +323,7 @@ func TestGrantAssociationSurvivesAgentRestartButRequiresFreshEvidence(t *testing
 func TestGrantFetchFencesConcurrentSecurityAndProcessChanges(t *testing.T) {
 	for _, profile := range []Profile{Connector, Orchestrator} {
 		for _, checkpoint := range []string{"fetch", "final-pod-lookup"} {
-			for _, change := range []string{"node_id", "generation", "credential", "terminal_cleanup"} {
+			for _, change := range []string{"node_id", "generation", "credential", "terminal", "terminal_cleanup"} {
 				t.Run(fmt.Sprintf("%d/%s/%s", profile, checkpoint, change), func(t *testing.T) {
 					f := fixture(t, profile)
 					mutate := func() {
@@ -335,6 +335,8 @@ func TestGrantFetchFencesConcurrentSecurityAndProcessChanges(t *testing.T) {
 							f.m.Onchain.Generation++
 						case "credential":
 							os.WriteFile(f.i.Control.TokenFile, []byte(strings.Repeat("c", 64)), 0600)
+						case "terminal":
+							f.m.Terminal = true
 						case "terminal_cleanup":
 							f.m.TerminalCleanup = true
 						}
@@ -361,14 +363,16 @@ func TestGrantFetchFencesConcurrentSecurityAndProcessChanges(t *testing.T) {
 	}
 }
 
-func TestTerminalRetainedGrantStillRequiresBackendAuthorization(t *testing.T) {
+func TestTerminalBundleRejectsRetainedConnectorGrant(t *testing.T) {
 	f := fixture(t)
+	old := f.launch(t, "a")
 	f.m.Terminal = true
-	f.launch(t, "a")
-	f.m.TerminalCleanup = true
 	w := operation(t, f.i, "tunnel/connector-token", Launch{PodName: "tunnel-pod", PodUID: "pod-uid", LaunchID: strings.Repeat("b", 32)})
 	if w.Code == 200 || f.fetched != 1 {
-		t.Fatal("final cleanup could obtain a connector credential")
+		t.Fatal("retired machine requested a connector credential")
+	}
+	if operation(t, f.i, "tunnel/observation", Observation{Association: old.Association}).Code != http.StatusConflict {
+		t.Fatal("retired connector observation was accepted")
 	}
 	w = operation(t, f.i, "status", map[string]any{})
 	if w.Code != http.StatusForbidden {
