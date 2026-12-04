@@ -134,7 +134,7 @@ func (s *Server) refreshCredentials(w http.ResponseWriter, r *http.Request) {
 			s.databaseError(w, e)
 			return
 		}
-		if _, e = tx.ExecContext(r.Context(), `UPDATE lpcc.machines SET credential_version=$2 WHERE node_id=$1`, m.NodeID, m.CredentialVersion); e != nil {
+		if _, e = tx.ExecContext(r.Context(), `UPDATE lpcc.machines SET credential_version=$2,last_status_at=NULL WHERE node_id=$1`, m.NodeID, m.CredentialVersion); e != nil {
 			s.databaseError(w, e)
 			return
 		}

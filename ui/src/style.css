@@ -116,3 +116,27 @@
 .orchestrator-claim{display:grid;gap:12px;max-width:760px;margin-top:16px;padding:20px;border:1px solid #dce3d5;border-radius:10px;background:#fff}.orchestrator-claim label{display:grid;gap:6px;font-weight:600}.orchestrator-claim input{box-sizing:border-box;width:100%;padding:10px;border:1px solid #aab5a3;border-radius:6px;font:inherit}.orchestrator-claim pre{margin:0;padding:14px;border-radius:6px;background:#f3f5f0;white-space:pre-wrap;overflow-wrap:anywhere}.orchestrator-claim p{margin:0}.orchestrator-claim p a{color:#657e50;text-decoration:underline;text-underline-offset:2px}.orchestrator-claim .button{justify-self:start;margin-left:0}.orchestrator-claim [role=alert]{color:#a12b2b}
 
 .members-panel{border:1px solid #dce3d5;border-radius:10px;background:#fff;overflow-wrap:anywhere}.members-panel>summary{cursor:pointer;padding:18px 22px;font-size:14px;font-weight:600}.members-body,.invitation-acceptance{padding:22px;font-size:13px}.members-panel p{line-height:1.6;margin:0 0 14px}.members-panel .button{margin:0 8px 8px 0}.member-list{list-style:none;margin:16px 0;padding:0}.member-list li{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 0;border-top:1px solid #e3e7de}.member-list small{color:#63765a;font-weight:600}.member-list .button{flex-shrink:0}.invitation-link{margin-top:16px;padding-top:16px;border-top:1px solid #e3e7de}.invitation-link label{display:grid;grid-template-columns:minmax(0,1fr);justify-content:stretch;align-items:stretch;gap:8px;margin:0;font-weight:600}.invitation-link input{box-sizing:border-box;min-width:0;width:100%;padding:10px;border:1px solid #aab5a3;border-radius:6px;font:inherit;font-size:12px;margin-bottom:12px}.invitation-acceptance h2{margin-bottom:16px}@media(max-width:600px){.member-list li{align-items:flex-start;flex-direction:column;gap:8px}.members-body,.invitation-acceptance{padding:18px}}
+
+.orchestrator-history-link { margin-left: 12px; }
+.orchestrator-retirement-page { max-width: 880px; }
+.orchestrator-retirement-page h1 { margin: 24px 0; font-size: clamp(26px, 4vw, 38px); }
+.orchestrator-retirement-page h2 { margin: 26px 0 12px; font-size: 19px; }
+.retirement-list { list-style: none; padding: 0; margin: 14px 0; background: #fff; border: 1px solid #dce3d5; border-radius: 10px; }
+.retirement-list > li { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 18px 20px; }
+.retirement-list > li + li { border-top: 1px solid #e3e7de; }
+.retirement-identity { display: grid; gap: 5px; min-width: 0; font-size: 13px; overflow-wrap: anywhere; }
+.retirement-identity code { color: #505c4b; }
+.retirement-dialog { width: min(500px, calc(100% - 32px)); padding: 24px; border: 1px solid #dce3d5; border-radius: 12px; color: #202923; }
+.retirement-dialog::backdrop { background: #19231e80; }
+.retirement-dialog h2 { margin-bottom: 12px; }
+.retirement-dialog p { margin-bottom: 12px; font-size: 13px; line-height: 1.5; }
+.retirement-dialog fieldset { padding: 14px; border: 1px solid #dce3d5; border-radius: 7px; }
+.retirement-dialog fieldset label { display: flex; justify-content: flex-start; gap: 10px; margin: 4px 0 12px; cursor: pointer; }
+.retirement-dialog fieldset label:last-child { margin-bottom: 0; }
+.retirement-dialog fieldset label span { display: grid; gap: 4px; font-weight: 400; }
+.retirement-dialog input[type='radio'] { width: auto; height: auto; margin: 0; accent-color: #35513d; }
+.retirement-reason { display: grid; gap: 6px; justify-content: stretch; }
+.retirement-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
+.retirement-confirm { background: #963c2d; color: #fff; }
+.retirement-confirm:hover:not(:disabled) { background: #783024; }
+@media (max-width: 600px) { .retirement-list > li { flex-direction: column; } }

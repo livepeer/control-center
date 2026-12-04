@@ -16,6 +16,13 @@ var ErrStatusAhead = errors.New("status generation is ahead of desired state")
 var ErrStaleStatus = errors.New("stale status")
 var ErrReportOrder = errors.New("report ordering state must be restored")
 
+// RecordContact counts accepted reports without making old observations fresh.
+// The caller holds the live machine lock and commits only accepted reports.
+func RecordContact(ctx context.Context, tx *sql.Tx, node string) error {
+	_, err := tx.ExecContext(ctx, `UPDATE lpcc.machines SET last_status_at=statement_timestamp() WHERE node_id=$1`, node)
+	return err
+}
+
 // RecordReport binds observations to the current enrollment credential and
 // rejects observations ahead of the persisted machine rollout. It returns
 // whether the observation can advance an outstanding drain.
@@ -69,8 +76,13 @@ func (s *Manager) RecordReport(ctx context.Context, m Machine, report Report) (b
 	if !reasons[report.Reason] {
 		report.Reason = "failed"
 	}
+	if !m.Terminal {
+		if err = RecordContact(ctx, tx, m.NodeID); err != nil {
+			return false, err
+		}
+	}
 	if report.Sequence == previous.Sequence && reflect.DeepEqual(previous, report) {
-		return false, nil
+		return false, tx.Commit()
 	}
 
 	if report.Component == "runner" {

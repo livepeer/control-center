@@ -34,6 +34,7 @@ async function setup(page: Page, { empty = false, admin = false, hold = false, s
     if(path==='/api/orchestrators'&&req.method()==='POST') {const body=req.postDataJSON() as Record<string,string>;state.claims.push(body);const claimed=(body.address||'0x0000000000000000000000000000000000000000').toLowerCase();state.groups=[...state.groups,{address:claimed,display_name:''}];return route.fulfill({status:201,json:{address:claimed}})}
     if(path==='/api/orchestrators'){state.membershipTokens.push(req.headers().authorization);return route.fulfill(state.fail?{status:503,json:{error:'Membership service unavailable.'}}:{json:{orchestrators:state.groups}})}
     if(path==='/api/operator/config')return route.fulfill({json:{public_api_url:'https://api.example',mode,secrets_url:'https://secrets.test'}})
+    if(path==='/api/me')return route.fulfill({json:{user_id:user,is_admin:admin}})
     if(path==='/api/admin/overview')return route.fulfill({json:{user_id:req.headers().authorization===`Bearer ${session(otherUser).access_token}`?otherUser:user,is_admin:admin,administrators:[],machines:[]}})
     if(path.startsWith('/api/admin/'))return route.fulfill({json:{administrators:[],machines:[],apps:[]}})
     if(path==='/api/bootstrap-token'){
@@ -103,6 +104,141 @@ test('no membership hides scoped content while global Administration remains ava
   state.groups=groups
   await page.evaluate(()=>window.dispatchEvent(new Event('focus')))
   await expect(page.getByLabel('Bootstrap command')).toContainText(enrollmentToken(`control-${a}`,`setup-${a}`))
+})
+
+test('members can cancel, retire gracefully, and follow machine removal', async ({ page }) => {
+  const state = await setup(page)
+  let record = { address: a, display_name: 'Alpha', requested_at: '2026-11-06T00:00:00Z', status: 'retiring', machine_count: 2, remaining_machines: 1 }
+  let submitted = 0
+  await page.route(`**/api/orchestrators/${a}/retirement`, route => {
+    expect(route.request().method()).toBe('POST')
+    expect(route.request().postDataJSON()).toEqual({ mode: 'graceful', reason: '' })
+    submitted++
+    state.groups = groups.filter(o => o.address !== a)
+    return route.fulfill({ json: record })
+  })
+  await page.route('**/api/orchestrators/retirements', route => route.fulfill({ json: { orchestrators: [record] } }))
+  await page.route(`**/api/orchestrators/${a}/retirement/force`, route => {
+    expect(route.request().postDataJSON()).toEqual({ reason: '' })
+    record = { ...record, status: 'retired', remaining_machines: 0 }
+    return route.fulfill({ json: record })
+  })
+
+  const retire = page.getByRole('button', { name: 'Retire orchestrator', exact: true })
+  await retire.click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByRole('radio', { name: /Graceful/ })).toBeChecked()
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  expect(submitted).toBe(0)
+  await retire.click()
+  await dialog.getByRole('button', { name: 'Retire orchestrator' }).click()
+  await expect(page).toHaveURL(`/orchestrators/retired?address=${a}`)
+  await expect(page.getByText('1 of 2 machines retired', { exact: false })).toBeVisible()
+  expect(await page.evaluate(id => localStorage.getItem(`lpcc-orchestrator:${id}`), user)).toBeNull()
+  await page.getByRole('button', { name: 'Retire remaining machines for Alpha' }).click()
+  await dialog.getByRole('button', { name: 'Retire remaining machines' }).click()
+  await expect(page.getByText('2 of 2 machines retired', { exact: false })).toBeVisible()
+  await page.getByRole('link', { name: 'All retired orchestrators' }).click()
+  await page.getByRole('link', { name: 'Back to workspace' }).click()
+  await expect(page.getByRole('combobox', { name: 'Orchestrator' })).toHaveValue(b)
+  await expect(page.getByRole('option', { name: /Alpha/ })).toHaveCount(0)
+})
+
+test('a retirement draft survives access retry and token renewal', async ({ page }) => {
+  await setup(page)
+  let checks = 0
+  const renewed = { ...session(), access_token: session().access_token.replace('.fixture', '.renewed') }
+  await page.route('**/api/me', route => route.fulfill(++checks === 1
+    ? { status: 503, json: { error: 'Verification unavailable.' } }
+    : { json: { user_id: user, is_admin: false } }))
+  await page.route(`**/api/orchestrators/${a}/retirement`, route => {
+    expect(route.request().headers().authorization).toBe(`Bearer ${renewed.access_token}`)
+    expect(route.request().postDataJSON()).toEqual({ mode: 'immediate', reason: 'Hardware returned' })
+    return route.fulfill({ status: 409, json: { error: 'Retirement already started.' } })
+  })
+  await page.getByRole('button', { name: 'Retire orchestrator', exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('radio', { name: /Immediate/ }).check()
+  await expect(dialog.getByRole('alert')).toContainText('Verification unavailable.')
+  await dialog.getByRole('button', { name: 'Retry' }).click()
+  const reason = dialog.getByLabel('Reason (optional)')
+  await reason.fill('Hardware returned')
+  const reloaded = page.waitForRequest(request => request.url().endsWith('/api/orchestrators') && request.headers().authorization === `Bearer ${renewed.access_token}`)
+  await page.evaluate(saved => {
+    localStorage.setItem('sb-auth-auth-token', JSON.stringify(saved))
+    new BroadcastChannel('sb-auth-auth-token').postMessage({ event: 'TOKEN_REFRESHED', session: saved })
+  }, renewed)
+  await reloaded
+  await expect(reason).toBeFocused()
+  expect(checks).toBe(2)
+  await dialog.getByRole('button', { name: 'Retire orchestrator' }).click()
+  await expect(dialog.getByRole('alert')).toContainText('Retirement already started.')
+})
+
+test('administrators give a reason on both retirement screens', async ({ page }) => {
+  await setup(page, { admin: true })
+  await page.getByRole('button', { name: 'Retire orchestrator', exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByLabel('Reason', { exact: true })).toBeVisible()
+  await expect(dialog.getByRole('button', { name: 'Retire orchestrator' })).toBeDisabled()
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+
+  let record = {
+    address: b, display_name: 'Beta', status: 'active', machine_count: 1, remaining_machines: 1,
+    reason: '', requested_by_email: '', requested_by: '', requested_at: '',
+  }
+  await page.route('**/api/admin/orchestrators', route => route.fulfill({ json: { orchestrators: [record] } }))
+  await page.route(`**/api/admin/orchestrators/${b}/retirement`, route => {
+    expect(route.request().method()).toBe('POST')
+    expect(route.request().postDataJSON()).toEqual({ mode: 'immediate', reason: 'Hardware returned' })
+    record = { ...record, status: 'retired', remaining_machines: 0,
+      reason: 'Hardware returned', requested_by_email: 'admin@example.invalid', requested_by: user, requested_at: '2026-11-06T00:00:00Z',
+    }
+    return route.fulfill({ json: record })
+  })
+  await page.getByRole('link', { name: 'Orchestrators', exact: true }).click()
+  await expect(page).toHaveURL('/admin/orchestrators')
+  await page.getByRole('button', { name: 'Retire Beta' }).click()
+  await dialog.getByRole('radio', { name: /Immediate/ }).check()
+  await expect(dialog.getByText(/Active sessions can be interrupted/)).toBeVisible()
+  await expect(dialog.getByRole('button', { name: 'Retire orchestrator' })).toBeDisabled()
+  await dialog.getByLabel('Reason', { exact: true }).fill('Hardware returned')
+  await dialog.getByRole('button', { name: 'Retire orchestrator' }).click()
+  await expect(page.getByRole('heading', { name: 'Retirement history' })).toBeVisible()
+  await expect(page.getByText(/Hardware returned/)).toBeVisible()
+  await expect(page.getByText(/admin@example.invalid/)).toBeVisible()
+  await expect(page.getByText('1 of 1 machines retired', { exact: false })).toBeVisible()
+})
+
+test('admin retirement hides privileged data when access verification fails', async ({ page }) => {
+  await setup(page, { admin: true })
+  const record = {
+    address: b, display_name: 'Beta', status: 'retiring', machine_count: 1, remaining_machines: 1,
+    reason: 'Private retirement reason', requested_by: user, requested_at: '2026-11-06T00:00:00Z',
+  }
+  let unavailable = false
+  await page.route('**/api/admin/orchestrators', route => route.fulfill(unavailable
+    ? { status: 503, json: { error: 'Verification unavailable.' } }
+    : { json: { orchestrators: [record] } }))
+  await page.route(`**/api/admin/orchestrators/${b}/retirement/force`, route => {
+    unavailable = true
+    return route.fulfill({ status: 403, json: { error: 'Administrator access is required.' } })
+  })
+  await page.getByRole('link', { name: 'Orchestrators', exact: true }).click()
+  const history = page.getByText(/Private retirement reason/)
+  await expect(history).toBeVisible()
+  unavailable = true
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  await expect(page.getByRole('alert')).toContainText('Verification unavailable.')
+  await expect(history).toHaveCount(0)
+  unavailable = false
+  await page.getByRole('button', { name: 'Retry' }).click()
+  await page.getByRole('button', { name: 'Retire remaining machines for Beta' }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByLabel('Reason', { exact: true }).fill('Drain stalled')
+  await dialog.getByRole('button', { name: 'Retire remaining machines' }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect(history).toHaveCount(0)
 })
 
 test('onchain address check reveals signing instructions and claim selects enrollment',async({page})=>{

@@ -10,27 +10,61 @@ import (
 	protocol "github.com/livepeer/control-center/secrets"
 )
 
-// lockMembership serializes authorization with account deletion and externally
-// provisioned membership changes. Always lock account, membership, then machine.
+// Lock account, membership, orchestrator, then machine. Operational writes hold
+// the shared orchestrator lock so retirement includes any enrollment they commit.
 func lockMembership(ctx context.Context, tx *sql.Tx, user, address string) error {
-	var id string
-	err := tx.QueryRowContext(ctx, `SELECT id::text FROM auth.users WHERE id=$1 AND deleted_at IS NULL FOR SHARE`, user).Scan(&id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return problem(403, "orchestrator_access_required", "Orchestrator access is required.")
-	}
-	if err != nil {
+	if err := lockLiveAccount(ctx, tx, user); err != nil {
 		return err
 	}
-	err = tx.QueryRowContext(ctx, `SELECT orchestrator_address FROM lpcc.orchestrator_memberships WHERE user_id=$1 AND orchestrator_address=$2 FOR SHARE`, user, address).Scan(&id)
+	if err := lockMemberRow(ctx, tx, user, address); err != nil {
+		return err
+	}
+	var id string
+	err := tx.QueryRowContext(ctx, `SELECT address FROM lpcc.orchestrators WHERE address=$1 AND retirement_requested_at IS NULL FOR SHARE`, address).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return problem(403, "orchestrator_access_required", "Orchestrator access is required.")
 	}
 	return err
 }
 
+func lockLiveAccount(ctx context.Context, tx *sql.Tx, user string) error {
+	var id string
+	err := tx.QueryRowContext(ctx, `SELECT id::text FROM auth.users WHERE id=$1 AND deleted_at IS NULL FOR SHARE`, user).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return problem(403, "orchestrator_access_required", "Orchestrator access is required.")
+	}
+	return err
+}
+
+func lockMemberRow(ctx context.Context, tx *sql.Tx, user, address string) error {
+	var id string
+	err := tx.QueryRowContext(ctx, `SELECT orchestrator_address FROM lpcc.orchestrator_memberships WHERE user_id=$1 AND orchestrator_address=$2 FOR SHARE`, user, address).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return problem(403, "orchestrator_access_required", "Orchestrator access is required.")
+	}
+	return err
+}
+
+func lockOrchestratorMachines(ctx context.Context, tx *sql.Tx, address string) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT node_id FROM lpcc.machines WHERE orchestrator_address=$1 ORDER BY node_id FOR UPDATE`, address)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var nodes []string
+	for rows.Next() {
+		var node string
+		if err = rows.Scan(&node); err != nil {
+			return nil, err
+		}
+		nodes = append(nodes, node)
+	}
+	return nodes, rows.Err()
+}
+
 func member(ctx context.Context, q rowQuerier, user, address string) (bool, error) {
 	var yes bool
-	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM lpcc.orchestrator_memberships m JOIN auth.users u ON u.id=m.user_id WHERE m.user_id=$1 AND m.orchestrator_address=$2 AND u.deleted_at IS NULL)`, user, address).Scan(&yes)
+	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM lpcc.orchestrator_memberships m JOIN auth.users u ON u.id=m.user_id JOIN lpcc.orchestrators o ON o.address=m.orchestrator_address WHERE m.user_id=$1 AND m.orchestrator_address=$2 AND u.deleted_at IS NULL AND o.retirement_requested_at IS NULL)`, user, address).Scan(&yes)
 	return yes, err
 }
 
@@ -55,7 +89,7 @@ func (s *Server) listOrchestrators(w http.ResponseWriter, r *http.Request) {
 		s.respondError(w, err)
 		return
 	}
-	rows, err := s.db.QueryContext(r.Context(), `SELECT o.address,COALESCE(o.display_name,'') FROM lpcc.orchestrators o JOIN lpcc.orchestrator_memberships m ON m.orchestrator_address=o.address JOIN auth.users u ON u.id=m.user_id WHERE m.user_id=$1 AND u.deleted_at IS NULL ORDER BY o.address`, u.ID)
+	rows, err := s.db.QueryContext(r.Context(), `SELECT o.address,COALESCE(o.display_name,'') FROM lpcc.orchestrators o JOIN lpcc.orchestrator_memberships m ON m.orchestrator_address=o.address JOIN auth.users u ON u.id=m.user_id WHERE m.user_id=$1 AND u.deleted_at IS NULL AND o.retirement_requested_at IS NULL ORDER BY o.address`, u.ID)
 	if err != nil {
 		s.respondError(w, err)
 		return

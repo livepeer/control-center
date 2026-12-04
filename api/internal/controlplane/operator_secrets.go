@@ -318,11 +318,12 @@ func (s *Server) operatorPolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
-	if e = lockMembership(r.Context(), tx, u.ID, address); e != nil {
+	// Take the policy lock before membership and orchestrator locks, as retirement does.
+	if _, e = tx.ExecContext(r.Context(), `SELECT pg_advisory_xact_lock(1129073483,2)`); e != nil {
 		s.respondError(w, e)
 		return
 	}
-	if _, e = tx.ExecContext(r.Context(), `SELECT pg_advisory_xact_lock(1129073483,2)`); e != nil {
+	if e = lockMembership(r.Context(), tx, u.ID, address); e != nil {
 		s.respondError(w, e)
 		return
 	}
@@ -354,20 +355,7 @@ func (s *Server) operatorPolicy(w http.ResponseWriter, r *http.Request) {
 		s.databaseError(w, e)
 		return
 	}
-	rows, e := tx.QueryContext(r.Context(), `SELECT node_id FROM lpcc.machines WHERE orchestrator_address=$1 ORDER BY node_id FOR UPDATE`, address)
-	if e != nil {
-		s.databaseError(w, e)
-		return
-	}
-	nodes := []string{}
-	for rows.Next() {
-		var node string
-		if e = rows.Scan(&node); e != nil {
-			break
-		}
-		nodes = append(nodes, node)
-	}
-	rows.Close()
+	nodes, e := lockOrchestratorMachines(r.Context(), tx, address)
 	if e != nil {
 		s.databaseError(w, e)
 		return

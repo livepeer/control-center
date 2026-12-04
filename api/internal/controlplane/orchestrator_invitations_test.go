@@ -3,7 +3,6 @@ package controlplane
 import (
 	"context"
 	"encoding/json"
-	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,7 +12,6 @@ import (
 	"uuid"
 
 	"github.com/golang-jwt/jwt/v5"
-	"github.com/livepeer/control-center/api/internal/migrations"
 )
 
 func invitation(t *testing.T, s *Server, session, address string) string {
@@ -390,16 +388,8 @@ func TestInvitationExpiryIsRecheckedAfterWaiting(t *testing.T) {
 func TestInvitationMigrationPreservesExistingData(t *testing.T) {
 	s := newTestServer(t)
 	m := enroll(t, s, ownerA, strings.Repeat("a", 64))
-	files, err := fs.Sub(MigrationFiles, "migrations")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = migrations.Down(t.Context(), s.db, files); err != nil {
-		t.Fatal(err)
-	}
-	if err = Migrate(t.Context(), s.db); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, rollbackMigrationsThrough(t.Context(), s.db, 12))
+	requireNoError(t, Migrate(t.Context(), s.db))
 	if count(t, s, `SELECT count(*) FROM lpcc.orchestrator_memberships`) != 2 {
 		t.Fatal("membership migration lost data")
 	}

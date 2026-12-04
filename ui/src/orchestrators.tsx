@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 import type { Session } from '@supabase/supabase-js'
 import { api, APIError } from './api'
 import { InvitationAcceptance, OrchestratorMembers } from './orchestrator-members'
+import { RetirementDialog, retiredOrchestratorsPath, retirementRecordURL } from './orchestrator-retirement'
 
 type Orchestrator = { address: string; display_name: string }
 type Props = { session: Session; invitation: string | null; clearInvitation: () => void; header: (selector: ReactNode) => ReactNode; children: (address: string | null, authorityFailure: (error: unknown) => void) => ReactNode }
@@ -19,6 +20,7 @@ export function OrchestratorWorkspace({ session, invitation, clearInvitation, he
   const [signature, setSignature] = useState('')
   const [working, setWorking] = useState(false)
   const [claimProblem, setClaimProblem] = useState('')
+  const [retiring, setRetiring] = useState<Orchestrator | null>(null)
   const active = useRef<AbortController | null>(null)
   const preferredSelection = useRef<string | null>(null)
   const latestSession = useRef(session)
@@ -82,6 +84,7 @@ export function OrchestratorWorkspace({ session, invitation, clearInvitation, he
     setTimeout(() => URL.revokeObjectURL(url), 0)
   }
   const reset = () => { setAdding(!adding); setAddress(''); setChallenge(''); setExpiresAt(''); setSignature(''); setClaimProblem('') }
+  const current = orchestrators?.find(orchestrator => orchestrator.address === selected)
   return <>
     {header(<label className="orchestrator-picker"><span>Orchestrator</span><select aria-label="Orchestrator" value={selected ?? ''} disabled={!orchestrators?.length} onChange={e => { preferredSelection.current = null; setSelected(e.target.value) }}>
       {!selected && <option value="">{problem ? 'Orchestrators unavailable' : orchestrators ? 'No orchestrators' : 'Loading orchestrators…'}</option>}
@@ -90,6 +93,8 @@ export function OrchestratorWorkspace({ session, invitation, clearInvitation, he
     {problem ? <div className="orchestrator-notice notice error" role="alert">{problem}<button className="button" onClick={() => void refresh()}>Retry orchestrators</button></div> : orchestrators === null ? <p className="orchestrator-notice" role="status">Loading orchestrators…</p> : <div className="orchestrator-notice">
       {!orchestrators.length && <p>No orchestrators are linked to your account.</p>}
       <button className="button" type="button" onClick={reset}>{adding ? 'Cancel' : 'Add orchestrator'}</button>
+      {current && <button className="button" type="button" onClick={() => setRetiring(current)}>Retire orchestrator</button>}
+      <a className="button orchestrator-history-link" href={retiredOrchestratorsPath}>Retired orchestrators</a>
       {adding && mode && <div className="orchestrator-claim">
         <label>Orchestrator address <input aria-label="Orchestrator address" value={address} onChange={e => { setAddress(e.target.value); setChallenge(''); setExpiresAt(''); setSignature('') }} placeholder={mode === 'offchain' ? 'Optional; defaults to the zero address' : '0x…'} /></label>
         {mode === 'onchain' ? !challenge ? <button className="button" type="button" disabled={working || !address} onClick={() => void checkAddress()}>Check active address</button> : <>
@@ -105,6 +110,10 @@ export function OrchestratorWorkspace({ session, invitation, clearInvitation, he
     </div>}
     {invitation && <div className="orchestrator-notice"><InvitationAcceptance session={session} token={invitation} dismiss={clearInvitation} accepted={async (address, signal) => { await refresh(address); if (!signal.aborted) clearInvitation() }} /></div>}
     {selected && <div className="orchestrator-notice"><OrchestratorMembers key={`${session.user.id}:${selected}`} session={session} address={selected} authorityFailure={authorityFailure} changed={() => refresh()} /></div>}
+    {retiring && retiring.address === current?.address && <RetirementDialog session={session} orchestrator={retiring} close={() => setRetiring(null)} authorityFailure={authorityFailure} retired={record => {
+      try { if (localStorage.getItem(storageKey) === record.address) localStorage.removeItem(storageKey) } catch { /* Optional preference. */ }
+      window.location.assign(retirementRecordURL(record.address))
+    }} />}
     {children(selected,authorityFailure)}
   </>
 }

@@ -9,6 +9,7 @@ import { OperatorSecrets, enrollSecretsService, enrollmentEnvelope } from './ope
 import { bootstrapCommand } from './bootstrap'
 import { Administration, fleetMachineView } from './administration'
 import { OrchestratorWorkspace } from './orchestrators'
+import { OrchestratorRetirementPage, adminOrchestratorsPath, retiredOrchestratorsPath } from './orchestrator-retirement'
 import { clearInvitation, pendingInvitation } from './orchestrator-members'
 import { MachineStatus, MachineReadinessBadge, type MachineReadinessSummary } from './machine-status'
 import { FleetTelemetry, MachineTelemetry } from './telemetry-lazy'
@@ -20,18 +21,23 @@ type Enrollment = { token: string; expires_at: string }
 
 const pendingMachinePageKey = 'lpcc-pending-machine-page'
 
-function rememberMachinePage(pathname = '') {
+function consolePage(destination: string) {
+  const path = destination.split('?')[0]
+  return fleetMachineView(path) || path === retiredOrchestratorsPath || path === adminOrchestratorsPath
+}
+
+function rememberConsolePage(destination = '') {
   try {
-    if (fleetMachineView(pathname)) sessionStorage.setItem(pendingMachinePageKey, pathname)
+    if (consolePage(destination)) sessionStorage.setItem(pendingMachinePageKey, destination)
     else sessionStorage.removeItem(pendingMachinePageKey)
   } catch { /* Sign-in can fall back to the dashboard. */ }
 }
 
-function consumeMachinePage() {
+function consumeConsolePage() {
   try {
     const pathname = sessionStorage.getItem(pendingMachinePageKey)
     sessionStorage.removeItem(pendingMachinePageKey)
-    if (pathname && fleetMachineView(pathname)) return pathname
+    if (pathname && consolePage(pathname)) return pathname
   } catch { /* Sign-in can fall back to the dashboard. */ }
   return '/'
 }
@@ -57,7 +63,7 @@ function Login({ client }: { client: SupabaseClient }) {
   const [message, setMessage] = useState('')
   async function submit(event: React.FormEvent) {
     event.preventDefault(); setBusy(true); setProblem(''); setMessage('')
-    rememberMachinePage()
+    rememberConsolePage()
     try {
       const result = signup
         ? await client.auth.signUp({ email, password, options: { emailRedirectTo: `${window.location.origin}/auth/callback` } })
@@ -69,12 +75,12 @@ function Login({ client }: { client: SupabaseClient }) {
   }
   async function google() {
     setBusy(true); setProblem('')
-    rememberMachinePage(window.location.pathname)
+    rememberConsolePage(window.location.pathname + window.location.search)
     try {
       const { error } = await client.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: `${window.location.origin}/auth/callback` } })
       if (error) throw error
     } catch (error) {
-      rememberMachinePage()
+      rememberConsolePage()
       setProblem(error instanceof Error ? error.message : 'Could not start Google sign-in.')
       setBusy(false)
     }
@@ -206,6 +212,8 @@ function MachineConsole({ session, address, authorityFailure }: { session: Sessi
 function Dashboard({ client, session, invitation, dismissInvitation }: { client: SupabaseClient; session: Session; invitation: string | null; dismissInvitation: () => void }) {
   const [logoutProblem, setLogoutProblem] = useState('')
   const machineView = fleetMachineView(window.location.pathname)
+  const adminOrchestrators = window.location.pathname === adminOrchestratorsPath
+  const retirementPage = adminOrchestrators || window.location.pathname === retiredOrchestratorsPath
   async function logout() {
     const { error } = await client.auth.signOut()
     if (error) setLogoutProblem(error.message)
@@ -214,10 +222,12 @@ function Dashboard({ client, session, invitation, dismissInvitation }: { client:
   const content = (overview?: React.ReactNode) => <main className="dashboard">
     {logoutProblem && <Notice>{logoutProblem}</Notice>}
     {overview}
-    <Administration key={session.user.id} session={session} machineView={machineView} />
+    {retirementPage
+      ? <OrchestratorRetirementPage session={session} admin={adminOrchestrators} />
+      : <Administration key={session.user.id} session={session} machineView={machineView} />}
     <footer className="dashboard-footer"><span>LIVEPEER / CONTROL CENTER</span><span>YOUR MACHINES. OPEN POSSIBILITIES.</span></footer>
   </main>
-  return <div className="console">{machineView ? <>{header()}{content()}</> :
+  return <div className="console">{machineView || retirementPage ? <>{header()}{content()}</> :
     <OrchestratorWorkspace session={session} invitation={invitation} clearInvitation={dismissInvitation} header={header}>
       {(address, authorityFailure) => content(address && <MachineConsole key={`${session.user.id}:${address}`} session={session} address={address} authorityFailure={authorityFailure} />)}
     </OrchestratorWorkspace>
@@ -260,7 +270,7 @@ function App() {
         if (!active) return
         const authProblem = initialized.error?.message || callbackError
         if (callbackURL.pathname === '/auth/callback') {
-          const destination = consumeMachinePage()
+          const destination = consumeConsolePage()
           window.history.replaceState({}, '', data.session && !error && !authProblem ? destination : '/')
         }
         if (error) throw error

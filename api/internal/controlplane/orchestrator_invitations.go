@@ -71,7 +71,7 @@ func (s *Server) pathMember(r *http.Request) (UserIdentity, string, error) {
 }
 
 // Lock accounts in a stable order before serializing membership writers. Readers
-// retain the existing account -> membership -> machine order, without this lock.
+// take account, membership, and orchestrator row locks without this lock.
 func (s *Server) membershipTx(ctx context.Context, address string, users ...string) (*sql.Tx, error) {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
@@ -86,11 +86,16 @@ func (s *Server) membershipTx(ctx context.Context, address string, users ...stri
 			return nil, err
 		}
 	}
-	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,17241))`, address); err != nil {
+	if err = lockMembershipWriters(ctx, tx, address); err != nil {
 		tx.Rollback()
 		return nil, err
 	}
 	return tx, nil
+}
+
+func lockMembershipWriters(ctx context.Context, tx *sql.Tx, address string) error {
+	_, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,17241))`, address)
+	return err
 }
 
 func (s *Server) listMembers(w http.ResponseWriter, r *http.Request) {

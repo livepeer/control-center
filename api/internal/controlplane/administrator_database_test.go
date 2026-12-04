@@ -1,11 +1,31 @@
 package controlplane
 
 import (
-	"github.com/livepeer/control-center/api/internal/migrations"
-	"github.com/livepeer/control-center/api/internal/testdb"
+	"context"
+	"database/sql"
 	"io/fs"
 	"testing"
+
+	"github.com/livepeer/control-center/api/internal/migrations"
+	"github.com/livepeer/control-center/api/internal/testdb"
 )
+
+func rollbackMigrationsThrough(ctx context.Context, db *sql.DB, version int) error {
+	files, err := fs.Sub(MigrationFiles, "migrations")
+	if err != nil {
+		return err
+	}
+	var latest int
+	if err = db.QueryRowContext(ctx, `SELECT COALESCE(max(version),0) FROM lpcc.migrations`).Scan(&latest); err != nil {
+		return err
+	}
+	for ; latest >= version; latest-- {
+		if err = migrations.Down(ctx, db, files); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 func TestAdministratorDatabasePrivileges(t *testing.T) {
 	db := testdb.Open(t)
@@ -13,23 +33,8 @@ func TestAdministratorDatabasePrivileges(t *testing.T) {
 	if err := Migrate(t.Context(), db); err != nil {
 		t.Fatal(err)
 	}
-	files, err := fs.Sub(MigrationFiles, "migrations")
-	if err != nil {
-		t.Fatal(err)
-	}
 	// Reapply administrator and all later migrations under hostile grants.
-	for {
-		var newer bool
-		if err := db.QueryRow(`SELECT EXISTS(SELECT FROM lpcc.migrations WHERE version>=2)`).Scan(&newer); err != nil {
-			t.Fatal(err)
-		}
-		if !newer {
-			break
-		}
-		if err := migrations.Down(t.Context(), db, files); err != nil {
-			t.Fatal(err)
-		}
-	}
+	requireNoError(t, rollbackMigrationsThrough(t.Context(), db, 2))
 	for _, role := range []string{"anon", "authenticated"} {
 		var exists bool
 		if err := db.QueryRow(`SELECT EXISTS(SELECT FROM pg_roles WHERE rolname=$1)`, role).Scan(&exists); err != nil {
@@ -55,9 +60,7 @@ func TestAdministratorDatabasePrivileges(t *testing.T) {
 	}
 	// Rolling back the credential-table removal must also override the hostile
 	// default grants, including TRUNCATE, which row-level security cannot block.
-	if err := migrations.Down(t.Context(), db, files); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, rollbackMigrationsThrough(t.Context(), db, 13))
 	for _, role := range []string{"anon", "authenticated"} {
 		var privilege bool
 		if err := db.QueryRow(`SELECT has_table_privilege($1,'lpcc.access_credentials','SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')`, role).Scan(&privilege); err != nil || privilege {

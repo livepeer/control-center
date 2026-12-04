@@ -6,6 +6,7 @@ import { Catalog } from './catalog'
 import { MachineApps } from './machine-apps'
 import { MachineStatus, MachineReadinessBadge, type MachineReadinessSummary } from './machine-status'
 import { MachineTelemetry } from './telemetry-lazy'
+import { adminOrchestratorsPath } from './orchestrator-retirement'
 
 type Grant = { grant_id: string; email: string; user_id: string | null; current_email: string | null; revision: number; state: 'pending' | 'bound' | 'account_missing' }
 type FleetMachine = MachineReadinessSummary & { node_id: string; hostname: string; orchestrator_address: string; k3s_version: string; created_at: string }
@@ -136,7 +137,7 @@ export function Administration({ session, machineView }: { session: Session; mac
 
   if (capability !== 'admin') return capability === 'unavailable' ? <div className="notice error" role="alert">{accessUnavailable}</div> : null
   return <section className="administration" aria-labelledby="administration-title">
-    <div className="section-heading"><div><h2 id="administration-title">Administration</h2><p className="muted">Manage administrator access and view the machine fleet.</p></div></div>
+    <div className="section-heading"><div><h2 id="administration-title">Administration</h2><p className="muted">Manage administrator access and view the machine fleet.</p></div><a className="button fleet-action" href={adminOrchestratorsPath}>Orchestrators</a></div>
     {problem && <div className="notice error" role="alert">{problem}</div>}
     {message && <div className="notice success" role="status">{message}</div>}
     <div className="admin-access">

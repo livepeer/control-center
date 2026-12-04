@@ -42,40 +42,89 @@ func (s *Manager) Remove(ctx context.Context, tx *sql.Tx, node string, force boo
 		return result, err
 	}
 	if force {
-		_, err = tx.ExecContext(ctx, `DELETE FROM lpcc.machines WHERE node_id=$1`, node)
 		result.Changed = true
-		return result, err
+		return result, removeMachines(ctx, tx, []string{node})
 	}
-	var raw []byte
-	state := InitialState(false)
-	err = tx.QueryRowContext(ctx, `SELECT rollout FROM lpcc.machine_states WHERE node_id=$1 FOR UPDATE`, node).Scan(&raw)
-	if err == nil {
-		err = json.Unmarshal(raw, &state)
-	} else if errors.Is(err, sql.ErrNoRows) {
-		err = nil
+	changes, err := drainMachines(ctx, tx, []string{node})
+	return changes[node], err
+}
+
+// RemoveFleet applies the same drain and deletion paths in batches. The caller
+// holds all of the live machine locks in node order.
+func (s *Manager) RemoveFleet(ctx context.Context, tx *sql.Tx, drain, immediate []string) error {
+	if len(drain) != 0 {
+		if _, err := drainMachines(ctx, tx, drain); err != nil {
+			return err
+		}
 	}
+	return removeMachines(ctx, tx, immediate)
+}
+
+func removeMachines(ctx context.Context, tx *sql.Tx, nodes []string) error {
+	if len(nodes) == 0 {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `DELETE FROM lpcc.machines WHERE node_id=ANY($1::text[])`, nodes)
+	return err
+}
+
+func drainMachines(ctx context.Context, tx *sql.Tx, nodes []string) (map[string]Change, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT node_id,rollout FROM lpcc.machine_states WHERE node_id=ANY($1::text[]) ORDER BY node_id FOR UPDATE`, nodes)
 	if err != nil {
-		return result, err
+		return nil, err
 	}
-	result.Changed = state.Lifecycle != "draining"
-	if result.Changed {
-		state.Generation++
-		state.Lifecycle = "draining"
-		state.DrainRequested = true
-		state.DrainStartedAt = time.Now().UTC()
-		state.Target = ""
-		state.PendingConfigDigest = ""
-		state.ForcedDrainTarget = ""
-		state.RolloutReason = "drain_pending"
-		raw, _ = json.Marshal(state)
-		_, err = tx.ExecContext(ctx, `INSERT INTO lpcc.machine_states(node_id,state,rollout) VALUES($1,'{}',$2) ON CONFLICT(node_id) DO UPDATE SET rollout=EXCLUDED.rollout,revision=lpcc.machine_states.revision+1,next_attempt_at=now()`, node, string(raw))
+	defer rows.Close()
+	states := make(map[string]State, len(nodes))
+	for rows.Next() {
+		var node string
+		var raw []byte
+		if err = rows.Scan(&node, &raw); err != nil {
+			return nil, err
+		}
+		state := InitialState(false)
+		if err = json.Unmarshal(raw, &state); err != nil {
+			return nil, err
+		}
+		states[node] = state
 	}
-	if err == nil {
-		_, err = tx.ExecContext(ctx, `SELECT lpcc.remove_machine_apps($1,'system:machine-removal')`, node)
+	if err = rows.Err(); err != nil {
+		return nil, err
 	}
-	result.Lifecycle = "draining"
-	result.Generation = state.Generation
-	return result, err
+	changes := make(map[string]Change, len(nodes))
+	rollouts := make(map[string]State)
+	now := time.Now().UTC()
+	for _, node := range nodes {
+		state, exists := states[node]
+		if !exists {
+			state = InitialState(false)
+		}
+		changed := state.Lifecycle != "draining"
+		if changed {
+			state.Generation++
+			state.Lifecycle = "draining"
+			state.DrainRequested = true
+			state.DrainStartedAt = now
+			state.Target = ""
+			state.PendingConfigDigest = ""
+			state.ForcedDrainTarget = ""
+			state.RolloutReason = "drain_pending"
+			rollouts[node] = state
+		}
+		changes[node] = Change{NodeID: node, Lifecycle: "draining", Generation: state.Generation, Changed: changed}
+	}
+	if len(rollouts) != 0 {
+		raw, err := json.Marshal(rollouts)
+		if err != nil {
+			return nil, err
+		}
+		if _, err = tx.ExecContext(ctx, `INSERT INTO lpcc.machine_states(node_id,state,rollout)
+ SELECT key,'{}',value FROM jsonb_each($1::jsonb)
+ ON CONFLICT(node_id) DO UPDATE SET rollout=EXCLUDED.rollout,revision=lpcc.machine_states.revision+1,next_attempt_at=now()`, string(raw)); err != nil {
+			return nil, err
+		}
+	}
+	_, err = tx.ExecContext(ctx, `SELECT lpcc.remove_machine_apps(node,'system:machine-removal') FROM unnest($1::text[]) n(node)`, nodes)
+	return changes, err
 }
 
 // RetryDrain starts a fresh drain or authorizes replacement of the held workload.

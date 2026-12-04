@@ -38,6 +38,16 @@ Claiming adds membership, selects the orchestrator, and displays its enrollment 
 
 In offchain mode, **Add orchestrator** creates the zero-address workspace by default, or enter a distinct Ethereum address for another workspace. The shared [Vault policy](operator-secrets.md#deploy-the-secrets-service-and-vault) covers new orchestrators.
 
+### Retire an orchestrator
+
+A current member can select **Retire orchestrator** in the workspace. Global administrators can also retire any address under **Administration → Orchestrators**. Administrators must give a reason on either page.
+
+**Graceful** drains machines with an accepted report under their current credential or a successful configuration fetch within `TunnelStatusTTL` (default two minutes). Other machines retire immediately. **Immediate** retires all machines at once and can interrupt active sessions. If a graceful drain stalls, select **Retire remaining machines**.
+
+Retirement immediately closes enrollment and operational access and permanently reserves the address. Members can track removal under **Retired orchestrators**. Administrators can also see who retired the orchestrator or forced machine removal, and why. Host and provider cleanup can continue after history shows **Retired**. [Machine cleanup](machine-tunnels.md#rotate-connectors-drain-and-remove-machines)
+
+Once a retirement is recorded, its migration protects the history and address reservation against rollback.
+
 ### Membership and migrations
 
 Stateless invitations expire in `24h` and work once. Member removals and departures log to `lpcc.admin_audit_events`. Removing a member preserves orchestrators and machines, and the last member cannot leave.

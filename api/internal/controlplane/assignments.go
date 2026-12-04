@@ -14,6 +14,7 @@ import (
 	"uuid"
 
 	"github.com/livepeer/control-center/api/internal/controlplane/machineapps"
+	"github.com/livepeer/control-center/api/internal/controlplane/machineconfig"
 	"github.com/livepeer/control-center/schema"
 )
 
@@ -516,6 +517,22 @@ func (s *Server) assignmentStatus(w http.ResponseWriter, r *http.Request) {
 		s.respondError(w, problem(409, "enrollment_changed", "Enrollment changed during reporting."))
 		return
 	}
+	accept := func(status string) {
+		if !m.Terminal {
+			if err := machineconfig.RecordContact(ctx, tx, m.NodeID); err != nil {
+				s.respondError(w, err)
+				return
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			s.respondError(w, err)
+			return
+		}
+		if status == "accepted" && report.Phase == "removed" {
+			s.requestReconcile()
+		}
+		respond(w, 200, map[string]string{"status": status})
+	}
 	var receiptDigest string
 	err = tx.QueryRowContext(ctx, `SELECT apps_digest FROM lpcc.machine_app_completions WHERE node_id=$1 AND revision_id=$2 AND generation=$3 AND activation_generation=$4 AND phase=$5`, m.NodeID, id, report.Generation, report.ActivationGeneration, report.Phase).Scan(&receiptDigest)
 	recorded := err == nil
@@ -524,7 +541,7 @@ func (s *Server) assignmentStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if recorded && receiptDigest == report.AppsDigest {
-		respond(w, 200, map[string]string{"status": "already_recorded"})
+		accept("already_recorded")
 		return
 	}
 	if m.Terminal && !recorded && report.Phase != "removed" {
@@ -558,7 +575,7 @@ func (s *Server) assignmentStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if recorded {
-		respond(w, 200, map[string]string{"status": "already_recorded"})
+		accept("already_recorded")
 		return
 	}
 	head, err := machineapps.Head(ctx, tx, m.NodeID, id)
@@ -571,7 +588,7 @@ func (s *Server) assignmentStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if head.CompletedAt != nil {
-		respond(w, 200, map[string]string{"status": "already_recorded"})
+		accept("already_recorded")
 		return
 	}
 	if report.Phase == "failed" {
@@ -582,17 +599,11 @@ func (s *Server) assignmentStatus(w http.ResponseWriter, r *http.Request) {
 			err = machineapps.Bump(ctx, tx, m.NodeID)
 		}
 	}
-	if err == nil {
-		err = tx.Commit()
-	}
 	if err != nil {
 		s.respondError(w, err)
 		return
 	}
-	if report.Phase == "removed" {
-		s.requestReconcile()
-	}
-	respond(w, 200, map[string]string{"status": "accepted"})
+	accept("accepted")
 }
 func digestRefPattern(s string) bool {
 	return len(s) == 71 && s[:7] == "sha256:" && fingerprintPattern.MatchString(s[7:])
