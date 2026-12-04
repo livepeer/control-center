@@ -91,7 +91,24 @@ func TestTraefikIngressRoutingAndAuthentication(t *testing.T) {
 	handler, _ := ingressauth.Handler(signer.Keys, m.NodeID)
 	auth := httptest.NewServer(handler)
 	defer auth.Close()
+	const uploadStart, uploadEnd = "start", "end"
+	uploadStarted := make(chan struct{})
 	node := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Has("streaming") {
+			var start [len(uploadStart)]byte
+			if _, err := io.ReadFull(r.Body, start[:]); err != nil || string(start[:]) != uploadStart {
+				http.Error(w, "invalid start of upload", http.StatusBadRequest)
+				return
+			}
+			close(uploadStarted)
+			end, err := io.ReadAll(r.Body)
+			if err != nil || string(end) != uploadEnd {
+				http.Error(w, "invalid end of upload", http.StatusBadRequest)
+				return
+			}
+			_, _ = io.WriteString(w, string(start[:])+string(end))
+			return
+		}
 		if _, err := io.Copy(io.Discard, r.Body); err != nil {
 			http.Error(w, "incomplete upload", http.StatusBadRequest)
 			return
@@ -251,31 +268,32 @@ func TestTraefikIngressRoutingAndAuthentication(t *testing.T) {
 		})
 	}
 	t.Run("streaming-upload", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(t.Context(), 75*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
 		body, writer := io.Pipe()
 		defer body.Close()
 		go func() {
 			defer writer.Close()
-			if _, err := writer.Write([]byte("start")); err != nil {
+			if _, err := io.WriteString(writer, uploadStart); err != nil {
 				return
 			}
 			select {
-			case <-time.After(61 * time.Second):
+			case <-uploadStarted:
+				_, _ = io.WriteString(writer, uploadEnd)
 			case <-ctx.Done():
-				return
+				_ = writer.CloseWithError(ctx.Err())
 			}
-			_, _ = writer.Write([]byte("end"))
 		}()
-		r, _ := http.NewRequestWithContext(ctx, "POST", "http://"+addresses["livepeer-apps"]+"/v1/completions", body)
+		r, _ := http.NewRequestWithContext(ctx, "POST", "http://"+addresses["livepeer-apps"]+"/v1/completions?streaming=1", body)
 		r.Host = "app.node.example"
-		res, err := (&http.Client{Timeout: 75 * time.Second}).Do(r)
+		res, err := http.DefaultClient.Do(r)
 		if err != nil {
 			t.Fatal("streaming upload interrupted", err)
 		}
-		res.Body.Close()
-		if res.StatusCode != 200 {
-			t.Fatal("streaming upload rejected", res.StatusCode)
+		defer res.Body.Close()
+		received, err := io.ReadAll(res.Body)
+		if err != nil || res.StatusCode != http.StatusOK || string(received) != uploadStart+uploadEnd {
+			t.Fatalf("streaming upload status=%d body=%q err=%v", res.StatusCode, received, err)
 		}
 	})
 	auth.Close()

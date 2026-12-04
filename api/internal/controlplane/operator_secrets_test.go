@@ -9,6 +9,7 @@ import (
 	"github.com/livepeer/control-center/api/internal/controlplane/machineapps"
 	"github.com/livepeer/control-center/schema"
 	protocol "github.com/livepeer/control-center/secrets"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -178,7 +179,12 @@ func TestOperatorAppsBatchesOwnerUsage(t *testing.T) {
 	// Auth's fixture keeps its original pool; count only the handler's SQL reads.
 	s.db = stdlib.OpenDB(*config)
 	t.Cleanup(func() { s.db.Close() })
-	s.db.SetMaxOpenConns(1)
+	readCatalog := func(session string) *httptest.ResponseRecorder {
+		s.db.SetMaxOpenConns(1)
+		defer s.db.SetMaxOpenConns(0)
+		queries.Store(0)
+		return request(t, s, "GET", "/api/operator/apps?orchestrator_address="+orchA, session, nil)
+	}
 	type appView struct {
 		Name      string                     `json:"name"`
 		Machines  []string                   `json:"machines"`
@@ -189,8 +195,7 @@ func TestOperatorAppsBatchesOwnerUsage(t *testing.T) {
 	}
 	read := func(wantQueries int64, wantApps int) []appView {
 		t.Helper()
-		queries.Store(0)
-		w := request(t, s, "GET", "/api/operator/apps?orchestrator_address="+orchA, "session-a", nil)
+		w := readCatalog("session-a")
 		requireStatus(t, w, 200)
 		if got := queries.Load(); got != wantQueries {
 			t.Fatalf("catalog SQL reads = %d, want %d", got, wantQueries)
@@ -236,8 +241,7 @@ func TestOperatorAppsBatchesOwnerUsage(t *testing.T) {
 	if app.Name != "whoami" || !slices.Equal(app.Machines, wantMachines) || !slices.Equal(app.Requested, wantMachines) || len(app.Secrets) != 1 || app.Secrets[0].Secret != "lp-app-pinned" || len(app.Catalog) != 1 || app.Catalog[0].Secret != "lp-app-head" || len(app.Aliases) != 2 || app.Aliases[0].Name != "head" || app.Aliases[1].Name != "pinned" {
 		t.Fatal("owner usage, pinned declarations, or deduplication changed", app)
 	}
-	queries.Store(0)
-	requireStatus(t, request(t, s, "GET", "/api/operator/apps?orchestrator_address="+orchA, "session-b", nil), 403)
+	requireStatus(t, readCatalog("session-b"), 403)
 	if queries.Load() != 1 {
 		t.Fatal("unauthorized catalog queried usage")
 	}

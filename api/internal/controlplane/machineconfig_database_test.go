@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -243,6 +244,20 @@ func TestManualForceOnlyReleasesItsPendingWorkload(t *testing.T) {
 	}
 }
 
+func useShortObservationLockTimeout(t *testing.T) {
+	t.Helper()
+	raw := os.Getenv("TEST_DATABASE_URL")
+	if raw == "" {
+		return
+	}
+	dsn, err := url.Parse(raw)
+	requireNoError(t, err)
+	params := dsn.Query()
+	params.Set("lock_timeout", "100ms")
+	dsn.RawQuery = params.Encode()
+	t.Setenv("TEST_DATABASE_URL", dsn.String())
+}
+
 func reconcileWithFailedOnchainObservation(t *testing.T, s *Server) {
 	t.Helper()
 	ctx := t.Context()
@@ -256,6 +271,7 @@ func reconcileWithFailedOnchainObservation(t *testing.T, s *Server) {
 }
 
 func TestAutomaticForceAndRollback(t *testing.T) {
+	useShortObservationLockTimeout(t)
 	s := newTestServer(t)
 	c := enroll(t, s, ownerA, strings.Repeat("7", 64))
 	m, _ := priorMachineConfiguration(t, s, c, nil)
@@ -351,6 +367,9 @@ func TestConnectorRotationDuringForcedPublication(t *testing.T) {
 func TestForceAcrossRetryOrObservationFailure(t *testing.T) {
 	for _, action := range []string{"ordinary retry", "timeout before publication", "timeout after publication"} {
 		t.Run(action, func(t *testing.T) {
+			if action != "ordinary retry" {
+				useShortObservationLockTimeout(t)
+			}
 			s, _ := tunnelTestServer(t)
 			c := enroll(t, s, ownerA, strings.Repeat("9", 64))
 			readyTunnel(t, s, c)
@@ -411,6 +430,7 @@ func TestRolloutRetriesPublicationAfterObservationFailure(t *testing.T) {
 }
 
 func checkRolloutPublicationAfterObservationFailure(t *testing.T, retryDrain bool) {
+	useShortObservationLockTimeout(t)
 	ctx := t.Context()
 	s, _, c := onchainMachine(t)
 	node := c["node_id"]
@@ -517,6 +537,7 @@ func checkRolloutPublicationAfterObservationFailure(t *testing.T, retryDrain boo
 }
 
 func TestObservationFailureKeepsReadyWorkloadServing(t *testing.T) {
+	useShortObservationLockTimeout(t)
 	s, _ := tunnelTestServer(t)
 	c := enroll(t, s, ownerA, strings.Repeat("6", 64))
 	readyTunnel(t, s, c)
