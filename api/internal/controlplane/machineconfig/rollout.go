@@ -91,7 +91,11 @@ func (s *Manager) Gate(ctx context.Context, m Machine, state *State, desired Des
 		state.ApplyingConfigDigest = ""
 		state.ApplyingUpgradeVersion = ""
 	}
-	if !state.DrainRequested && state.HeldOrchestrator == "" && old.ConfigDigest == digest && digest != state.UnconfirmedForcedDigest {
+	if !state.DrainRequested && old.ConfigDigest == digest && digest != state.UnconfirmedForcedDigest {
+		if state.HeldOrchestrator != "" {
+			state.HeldOrchestrator, state.HeldUpgradePlan, state.RolloutReason = "", "", ""
+		}
+		state.PendingConfigDigest = ""
 		if desired.Onchain.Onchain() && state.ApprovedConfigDigest != digest {
 			if !desired.OnchainReady {
 				state.RolloutReason = "onchain_startup_pending"

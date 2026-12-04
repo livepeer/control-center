@@ -404,6 +404,40 @@ func TestForceAcrossRetryOrObservationFailure(t *testing.T) {
 	}
 }
 
+func TestObservationFailureKeepsReadyWorkloadServing(t *testing.T) {
+	s, _ := tunnelTestServer(t)
+	c := enroll(t, s, ownerA, strings.Repeat("6", 64))
+	readyTunnel(t, s, c)
+	node := c["node_id"]
+	before, _ := publishedMachineConfiguration(t, s, node)
+
+	tx, err := s.db.Begin()
+	requireNoError(t, err)
+	defer tx.Rollback()
+	_, err = tx.Exec(`LOCK TABLE lpcc.onchain_state IN ACCESS EXCLUSIVE MODE`)
+	requireNoError(t, err)
+	requireNoError(t, s.configs.Reconcile(t.Context()))
+	requireNoError(t, tx.Rollback())
+	held, _, err := s.loadTunnel(t.Context(), node)
+	requireNoError(t, err)
+	if held.DrainRequested || held.HeldOrchestrator == "" || held.RolloutReason != "lifecycle_observation_failed" {
+		t.Fatal("expected the failed observation to hold the workload without draining")
+	}
+
+	for range 2 {
+		requireNoError(t, s.reconcile(t.Context()))
+		after, _ := publishedMachineConfiguration(t, s, node)
+		if after.DrainRequested || after.Generation != before.Generation || after.ConfigDigest != before.ConfigDigest {
+			t.Fatalf("drained an unchanged workload: drain=%t generation %d -> %d, same config=%t", after.DrainRequested, before.Generation, after.Generation, after.ConfigDigest == before.ConfigDigest)
+		}
+		state, _, err := s.loadTunnel(t.Context(), node)
+		requireNoError(t, err)
+		if !state.Ready || state.HeldOrchestrator != "" || state.HeldUpgradePlan != "" || state.RolloutReason != "" {
+			t.Fatalf("expected the tunnel to be ready with the hold cleared: ready=%t reason=%q", state.Ready, state.RolloutReason)
+		}
+	}
+}
+
 func TestRemovalDuringForceRetainsUpgradePlan(t *testing.T) {
 	s, _ := tunnelTestServer(t)
 	c := enroll(t, s, ownerA, strings.Repeat("5", 64))
