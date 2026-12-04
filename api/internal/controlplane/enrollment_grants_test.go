@@ -30,8 +30,12 @@ func TestEnrollmentIssuanceCreatesNoEnrollmentState(t *testing.T) {
 		seen[c.ID] = true
 	}
 	w := request(t, s, "GET", "/metrics", "", nil)
-	if w.Body.String() != "control_enrollment_grants_issued_total 100\ncontrol_enrollment_grants_rejected_total 0\n" {
-		t.Fatal("issuance metric cardinality", w.Body.String())
+	want := "control_enrollment_grants_issued_total 100\ncontrol_enrollment_grants_rejected_total 0\n" +
+		"# TYPE control_deployment_info gauge\n" +
+		fmt.Sprintf("control_deployment_info{revision=%q,runtime_image=%q,runtime_connector_image=%q,runtime_node_image=%q} 1\n",
+			buildRevision, s.params.RuntimeImage, s.params.RuntimeConnectorImage, s.params.RuntimeNodeImage)
+	if w.Body.String() != want {
+		t.Fatalf("metrics = %q, want %q", w.Body.String(), want)
 	}
 }
 

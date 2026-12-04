@@ -179,6 +179,10 @@ func (s *Server) revokeEnrollmentGrant(w http.ResponseWriter, r *http.Request) {
 func (s *Server) enrollmentMetrics(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
 	fmt.Fprintf(w, "control_enrollment_grants_issued_total %d\ncontrol_enrollment_grants_rejected_total %d\n", s.grantsIssued.Load(), s.grantsRejected.Load())
+	d := s.deploymentInfo()
+	fmt.Fprintf(w, "# TYPE control_deployment_info gauge\n"+
+		"control_deployment_info{revision=%q,runtime_image=%q,runtime_connector_image=%q,runtime_node_image=%q} 1\n",
+		d.Revision, d.RuntimeImage, d.RuntimeConnectorImage, d.RuntimeNodeImage)
 	io.WriteString(w, s.telemetryMetricsText())
 	io.WriteString(w, s.tunnels.Metrics(r.Context()))
 }
