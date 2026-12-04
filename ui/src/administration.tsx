@@ -7,6 +7,7 @@ import { MachineApps } from './machine-apps'
 import { MachineStatus, MachineReadinessBadge, type MachineReadinessSummary } from './machine-status'
 import { MachineTelemetry } from './telemetry-lazy'
 import { adminOrchestratorsPath } from './orchestrator-retirement'
+import { orchestratorBlocklistPath } from './orchestrator-blocklist'
 
 type Grant = { grant_id: string; email: string; user_id: string | null; current_email: string | null; revision: number; state: 'pending' | 'bound' | 'account_missing' }
 type FleetMachine = MachineReadinessSummary & { node_id: string; hostname: string; orchestrator_address: string; k3s_version: string; created_at: string }
@@ -34,6 +35,7 @@ export function Administration({ session, machineView }: { session: Session; mac
   const refreshing = useRef(false)
   const mounted = useRef(true)
   const refresh = useRef<() => void>(() => {})
+  const administrationHeading = useRef<HTMLHeadingElement>(null)
   const fleetHeading = useRef<HTMLHeadingElement>(null)
 
   function invalidate(next: Capability) {
@@ -83,10 +85,28 @@ export function Administration({ session, machineView }: { session: Session; mac
   }, [session.access_token, session.user.id])
 
   useEffect(() => {
-    if (capability === 'admin' && window.location.hash === '#machine-fleet') {
-      fleetHeading.current?.focus({ preventScroll: true })
-      fleetHeading.current?.scrollIntoView({ behavior: 'instant' })
+    if (capability !== 'admin') return
+    const fragment = window.location.hash
+    const heading = fragment === '#administration-title' ? administrationHeading.current : fragment === '#machine-fleet' ? fleetHeading.current : null
+    if (!heading) return
+    heading.focus({ preventScroll: true })
+    heading.scrollIntoView({ behavior: 'instant' })
+    if (fragment !== '#administration-title') return
+    // The workspace above Administration can load after this heading mounts.
+    const observer = new ResizeObserver(() => {
+      const bounds = heading.getBoundingClientRect()
+      if (bounds.top < 0 || bounds.bottom > window.innerHeight) {
+        heading.scrollIntoView({ behavior: 'instant' })
+      }
+    })
+    const events = new AbortController()
+    const stop = () => { observer.disconnect(); events.abort() }
+    heading.addEventListener('blur', stop, { signal: events.signal })
+    for (const event of ['wheel', 'pointerdown', 'keydown']) {
+      window.addEventListener(event, stop, { capture: true, passive: true, signal: events.signal })
     }
+    observer.observe(document.body)
+    return stop
   }, [capability])
 
   async function change(path: string, method: string, body?: unknown) {
@@ -137,7 +157,7 @@ export function Administration({ session, machineView }: { session: Session; mac
 
   if (capability !== 'admin') return capability === 'unavailable' ? <div className="notice error" role="alert">{accessUnavailable}</div> : null
   return <section className="administration" aria-labelledby="administration-title">
-    <div className="section-heading"><div><h2 id="administration-title">Administration</h2><p className="muted">Manage administrator access and view the machine fleet.</p></div><a className="button fleet-action" href={adminOrchestratorsPath}>Orchestrators</a></div>
+    <div className="section-heading"><div><h2 id="administration-title" ref={administrationHeading} tabIndex={-1}>Administration</h2><p className="muted">Manage administrator access and view the machine fleet.</p></div><div className="administration-links"><a className="button fleet-action" href={adminOrchestratorsPath}>Orchestrators</a><a className="button fleet-action" href={orchestratorBlocklistPath}>Blocklist</a></div></div>
     {problem && <div className="notice error" role="alert">{problem}</div>}
     {message && <div className="notice success" role="status">{message}</div>}
     <div className="admin-access">

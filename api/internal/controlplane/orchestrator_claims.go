@@ -155,6 +155,10 @@ func (s *Server) orchestratorChallenge(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "invalid orchestrator address")
 		return
 	}
+	if err = checkOrchestratorBlock(r.Context(), s.db, address); err != nil {
+		s.respondError(w, err)
+		return
+	}
 	var exists bool
 	if err = s.db.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT FROM lpcc.orchestrators WHERE address=$1)`, address).Scan(&exists); err != nil {
 		s.databaseError(w, err)
@@ -173,9 +177,19 @@ func (s *Server) orchestratorChallenge(w http.ResponseWriter, r *http.Request) {
 		s.respondError(w, problem(403, "orchestrator_inactive", "Orchestrator is not active on chain."))
 		return
 	}
+	tx, err := s.beginOrchestratorClaim(r.Context(), address)
+	if err != nil {
+		s.respondError(w, err)
+		return
+	}
+	defer tx.Rollback()
 	challenge, expires, err := s.signOrchestratorClaim(user.ID, address)
 	if err != nil {
 		fail(w, 500, "could not issue orchestrator challenge")
+		return
+	}
+	if err = tx.Commit(); err != nil {
+		s.respondError(w, err)
 		return
 	}
 	respond(w, 200, map[string]any{"challenge": challenge, "expires_at": expires})
@@ -213,6 +227,10 @@ func (s *Server) createOrchestrator(w http.ResponseWriter, r *http.Request) {
 			fail(w, 403, "orchestrator signature does not match address")
 			return
 		}
+		if err = checkOrchestratorBlock(r.Context(), s.db, address); err != nil {
+			s.respondError(w, err)
+			return
+		}
 		active, err := s.checkActive(r.Context(), address)
 		if err != nil {
 			s.respondError(w, problem(503, "chain_unavailable", "Could not verify orchestrator activity. Try again."))
@@ -231,9 +249,9 @@ func (s *Server) createOrchestrator(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "invalid orchestrator address")
 		return
 	}
-	tx, err := s.db.BeginTx(r.Context(), nil)
+	tx, err := s.beginOrchestratorClaim(r.Context(), address)
 	if err != nil {
-		s.databaseError(w, err)
+		s.respondError(w, err)
 		return
 	}
 	defer tx.Rollback()
@@ -257,4 +275,17 @@ func (s *Server) createOrchestrator(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	respond(w, 201, map[string]string{"address": address})
+}
+
+func (s *Server) beginOrchestratorClaim(ctx context.Context, address string) (*sql.Tx, error) {
+	tx, err := s.membershipTx(ctx, address)
+	if err != nil {
+		return nil, err
+	}
+	// The separate read sees blocks committed while waiting for the address lock.
+	if err = checkOrchestratorBlock(ctx, tx, address); err != nil {
+		tx.Rollback()
+		return nil, err
+	}
+	return tx, nil
 }

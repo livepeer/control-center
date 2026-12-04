@@ -118,9 +118,11 @@
 .members-panel{border:1px solid #dce3d5;border-radius:10px;background:#fff;overflow-wrap:anywhere}.members-panel>summary{cursor:pointer;padding:18px 22px;font-size:14px;font-weight:600}.members-body,.invitation-acceptance{padding:22px;font-size:13px}.members-panel p{line-height:1.6;margin:0 0 14px}.members-panel .button{margin:0 8px 8px 0}.member-list{list-style:none;margin:16px 0;padding:0}.member-list li{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 0;border-top:1px solid #e3e7de}.member-list small{color:#63765a;font-weight:600}.member-list .button{flex-shrink:0}.invitation-link{margin-top:16px;padding-top:16px;border-top:1px solid #e3e7de}.invitation-link label{display:grid;grid-template-columns:minmax(0,1fr);justify-content:stretch;align-items:stretch;gap:8px;margin:0;font-weight:600}.invitation-link input{box-sizing:border-box;min-width:0;width:100%;padding:10px;border:1px solid #aab5a3;border-radius:6px;font:inherit;font-size:12px;margin-bottom:12px}.invitation-acceptance h2{margin-bottom:16px}@media(max-width:600px){.member-list li{align-items:flex-start;flex-direction:column;gap:8px}.members-body,.invitation-acceptance{padding:18px}}
 
 .orchestrator-history-link { margin-left: 12px; }
-.orchestrator-retirement-page { max-width: 880px; }
-.orchestrator-retirement-page h1 { margin: 24px 0; font-size: clamp(26px, 4vw, 38px); }
-.orchestrator-retirement-page h2 { margin: 26px 0 12px; font-size: 19px; }
+:is(.orchestrator-retirement-page, .orchestrator-blocklist-page) { max-width: 880px; }
+:is(.orchestrator-retirement-page, .orchestrator-blocklist-page) h1 { margin: 24px 0; font-size: clamp(26px, 4vw, 38px); }
+:is(.orchestrator-retirement-page, .orchestrator-blocklist-page) h2 { margin: 26px 0 12px; font-size: 19px; }
+.administration-links { display: flex; flex-wrap: wrap; gap: 8px; }
+.blocklist-form select { box-sizing: border-box; min-width: 0; width: 100%; padding: 10px; border: 1px solid #aab5a3; border-radius: 6px; font: inherit; background: #fff; }
 .retirement-list { list-style: none; padding: 0; margin: 14px 0; background: #fff; border: 1px solid #dce3d5; border-radius: 10px; }
 .retirement-list > li { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 18px 20px; }
 .retirement-list > li + li { border-top: 1px solid #e3e7de; }

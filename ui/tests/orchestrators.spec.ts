@@ -7,6 +7,7 @@ import { uiOrigin } from './ui-origin'
 
 const a = '0x1111111111111111111111111111111111111111'
 const b = '0x2222222222222222222222222222222222222222'
+const blocklist = '/admin/orchestrators/blocklist'
 const user = '11111111-1111-4111-8111-111111111111'
 const otherUser = '22222222-2222-4222-8222-222222222222'
 const groups = [{ address: b, display_name: 'Beta' }, { address: a, display_name: 'Alpha' }]
@@ -104,6 +105,188 @@ test('no membership hides scoped content while global Administration remains ava
   state.groups=groups
   await page.evaluate(()=>window.dispatchEvent(new Event('focus')))
   await expect(page.getByLabel('Bootstrap command')).toContainText(enrollmentToken(`control-${a}`,`setup-${a}`))
+})
+
+test('administrators block and unblock from a dedicated page', async ({ page }) => {
+  const state = await setup(page, { admin: true })
+  const path = `/api${blocklist}`
+  const unclaimed = '0x' + 'ab'.repeat(20)
+  const blockedAt = '2026-11-06T00:00:00Z'
+  let retired = false
+  let blocks: { block_id: string; address: string; reason: string; blocked_by: string; blocked_by_email: string; blocked_at: string }[] = []
+  const changes: { method: string; address: string; reason: string; block_id?: string }[] = []
+  await page.route('**/api/admin/orchestrators', route => route.fulfill({ json: { orchestrators: groups.map(o => ({
+    ...o, status: retired && o.address === b ? 'retired' : 'active', machine_count: 1,
+    remaining_machines: retired && o.address === b ? 0 : 1,
+  })) } }))
+  await page.route(`**${path}`, route => route.fulfill({ json: { blocks } }))
+  await page.route(`**${path}/*`, route => {
+    const request = route.request()
+    const address = new URL(request.url()).pathname.split('/').pop()!
+    const { reason, block_id } = request.postDataJSON()
+    const method = request.method()
+    changes.push({ method, address, reason, block_id })
+    if (method === 'PUT') {
+      blocks = [...blocks, { block_id: String(changes.length), address, reason, blocked_by: user, blocked_by_email: 'admin@example.invalid', blocked_at: blockedAt }]
+      if (address === b) { retired = true; state.groups = state.groups.filter(o => o.address !== b) }
+    } else if (blocks.some(block => block.address === address && block.block_id !== block_id)) {
+      return route.fulfill({ status: 409, json: { code: 'orchestrator_block_changed', error: 'This address has a newer block.' } })
+    } else blocks = blocks.filter(block => block.address !== address)
+    return route.fulfill({ status: 204 })
+  })
+
+  await expect(page.getByRole('button', { name: 'Review block' })).toHaveCount(0)
+  await page.getByRole('link', { name: 'Blocklist', exact: true }).click()
+  await expect(page).toHaveURL(blocklist)
+  await page.getByLabel('Active workspace').selectOption(b)
+  await expect(page.getByLabel('Orchestrator address')).toHaveValue(b)
+  await page.getByRole('button', { name: 'Review block' }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toContainText('Active sessions can be interrupted.')
+  await expect(dialog.getByRole('button', { name: 'Block orchestrator' })).toBeDisabled()
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  expect(changes).toHaveLength(0)
+  await page.getByRole('button', { name: 'Review block' }).click()
+  await dialog.getByLabel('Reason').fill('Retire Beta now')
+  await dialog.getByRole('button', { name: 'Block orchestrator' }).click()
+  await expect(page.getByRole('listitem').filter({ hasText: b })).toContainText('Retire Beta now')
+  await expect(page.getByText(/Blocked by admin@example.invalid/)).toBeVisible()
+  await expect(page.locator('time')).toHaveAttribute('datetime', blockedAt)
+  await expect(page.getByLabel('Active workspace').locator(`option[value="${b}"]`)).toHaveCount(0)
+
+  await page.getByLabel('Orchestrator address').fill('0x' + 'AB'.repeat(20))
+  await page.getByRole('button', { name: 'Review block' }).click()
+  await dialog.getByLabel('Reason').fill('Prevent claim')
+  await dialog.getByRole('button', { name: 'Block orchestrator' }).click()
+  await page.getByRole('button', { name: `Unblock ${unclaimed}` }).click()
+  await expect(dialog.getByRole('button', { name: 'Unblock orchestrator' })).toBeDisabled()
+  blocks = blocks.map(block => block.address === unclaimed ? { ...block, block_id: '3', reason: 'Replacement block' } : block)
+  await dialog.getByLabel('Reason').fill('Old confirmation')
+  await dialog.getByRole('button', { name: 'Unblock orchestrator' }).click()
+  await expect(page.getByRole('alert')).toContainText('This address has a newer block.')
+  await expect(page.getByText('Replacement block')).toBeVisible()
+  await page.getByRole('button', { name: `Unblock ${unclaimed}` }).click()
+  await dialog.getByLabel('Reason').fill('Allow claim')
+  await dialog.getByRole('button', { name: 'Unblock orchestrator' }).click()
+  await expect(page.getByRole('button', { name: `Unblock ${unclaimed}` })).toHaveCount(0)
+  expect(changes).toEqual([
+    { method: 'PUT', address: b, reason: 'Retire Beta now' },
+    { method: 'PUT', address: unclaimed, reason: 'Prevent claim' },
+    { method: 'DELETE', address: unclaimed, reason: 'Old confirmation', block_id: '2' },
+    { method: 'DELETE', address: unclaimed, reason: 'Allow claim', block_id: '3' },
+  ])
+  await page.setViewportSize({ width: 820, height: 1180 })
+  let workspace: Route | undefined, config: Route | undefined
+  let configRequests = 0
+  state.hold = true
+  await page.route('**/api/orchestrators', route => { workspace = route })
+  await page.route('**/api/operator/config', route => {
+    if (++configRequests === 1) return route.fallback()
+    config = route
+  })
+  await page.route(url => url.pathname === '/api/operator/apps', route => route.fulfill({ json: { apps: Array.from({ length: 8 }, (_, n) => ({ name: `app-${n}`, denied: false, generation: 0, secrets: [] })) } }))
+  await page.getByRole('link', { name: 'Back to Administration' }).click()
+  await expect(page).toHaveURL('/#administration-title')
+  const administration = page.getByRole('heading', { name: 'Administration', exact: true })
+  await expect(administration).toBeFocused()
+  await expect.poll(() => Boolean(workspace)).toBe(true)
+  await workspace!.fulfill({ json: { orchestrators: state.groups } })
+  await expect.poll(() => state.held.length).toBe(1)
+  await expect(administration).toBeInViewport()
+  state.hold = false
+  await state.held[0].fulfill({ json: { machines: [machine(a)] } })
+  await expect(page.getByText('alpha-machine', { exact: true })).toBeVisible()
+  await expect.poll(() => Boolean(config)).toBe(true)
+  await config!.fulfill({ json: { public_api_url: 'https://api.example', mode: 'offchain', secrets_url: 'https://secrets.test' } })
+  await expect(page.getByRole('table', { name: 'App access' }).getByText('app-7', { exact: true })).toBeVisible()
+  await expect(administration).toBeInViewport()
+  await expect(page.getByRole('combobox', { name: 'Orchestrator' }).locator(`option[value="${b}"]`)).toHaveCount(0)
+  await expect(page.getByRole('heading', { name: 'Orchestrator blocklist' })).toHaveCount(0)
+})
+
+test('direct blocklist access and open drafts respect administrator revocation', async ({ page }) => {
+  await setup(page, { empty: true })
+  await expect(page.getByRole('link', { name: 'Blocklist', exact: true })).toHaveCount(0)
+  let allowed = false
+  const forbidden = { status: 403, json: { error: 'Administrator access is required.' } }
+  await page.route('**/api/admin/orchestrators', route => route.fulfill(allowed ? { json: { orchestrators: [] } } : forbidden))
+  await page.route(`**/api${blocklist}`, route => route.fulfill(allowed ? { json: { blocks: [{ block_id: '1', address: b, reason: 'Private reason', blocked_by: user, blocked_at: '2026-11-06T00:00:00Z' }] } } : forbidden))
+  await page.goto(blocklist)
+  await expect(page.getByRole('alert')).toContainText('Administrator access is required.')
+  await expect(page.getByLabel('Orchestrator address')).toHaveCount(0)
+  allowed = true
+  await page.getByRole('button', { name: 'Retry' }).click()
+  await expect(page.getByText('Private reason')).toBeVisible()
+  await page.getByRole('button', { name: `Unblock ${b}` }).click()
+  await page.getByRole('dialog').getByLabel('Reason').fill('Open draft')
+  allowed = false
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  await expect(page.getByRole('alert')).toContainText('Administrator access is required.')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(page.getByText('Private reason')).toHaveCount(0)
+  await expect(page.getByLabel('Orchestrator address')).toHaveCount(0)
+})
+
+test('blocklist mutations recheck access after token renewal or a lost response', async ({ page }) => {
+  await setup(page, { admin: true })
+  const path = `/api${blocklist}`
+  const blockedAt = '2026-11-06T00:00:00Z'
+  const renewed = { ...session(), access_token: session().access_token.replace('.fixture', '.renewed') }
+  const blocks = [{ block_id: '1', address: b, reason: 'Private reason', blocked_by: user, blocked_at: blockedAt }]
+  const mutations: Route[] = []
+  let holdRead = false
+  let pendingRead: Route | undefined
+  await page.route('**/api/admin/orchestrators', route => route.fulfill({ json: { orchestrators: [] } }))
+  await page.route(`**${path}`, route => {
+    if (holdRead) { pendingRead = route; return }
+    return route.fulfill({ json: { blocks } })
+  })
+  await page.route(`**${path}/${a}`, route => { mutations.push(route) })
+  await page.goto(blocklist)
+  const dialog = page.getByRole('dialog')
+  const address = page.getByLabel('Orchestrator address')
+  const review = page.getByRole('button', { name: 'Review block' })
+  await address.fill(a)
+  await review.click()
+  await dialog.getByLabel('Reason').fill('Validation attempt')
+  await dialog.getByRole('button', { name: 'Block orchestrator' }).click()
+  await expect.poll(() => mutations.length).toBe(1)
+  const refreshed = page.waitForRequest(request => new URL(request.url()).pathname === path && request.headers().authorization === `Bearer ${renewed.access_token}`)
+  await page.evaluate(async saved => {
+    localStorage.setItem('sb-auth-auth-token', JSON.stringify(saved))
+    const channel = new BroadcastChannel('sb-auth-auth-token')
+    channel.postMessage({ event: 'TOKEN_REFRESHED', session: saved })
+    channel.close()
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+  }, renewed)
+  await mutations[0].fulfill({ status: 400, json: { error: 'Rejected reason' } })
+  await refreshed
+  await expect(dialog.getByRole('alert')).toContainText('Rejected reason')
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  await expect(page.getByText('Rejected reason')).toHaveCount(0)
+
+  await review.click()
+  await dialog.getByLabel('Reason').fill('Committed block')
+  await dialog.getByRole('button', { name: 'Block orchestrator' }).click()
+  await expect.poll(() => mutations.length).toBe(2)
+  expect(mutations[1].request().headers().authorization).toBe(`Bearer ${renewed.access_token}`)
+  blocks.push({ block_id: '2', address: a, reason: 'Committed block', blocked_by: user, blocked_at: blockedAt })
+  holdRead = true
+  await mutations[1].abort('failed')
+  await expect.poll(() => Boolean(pendingRead)).toBe(true)
+  await expect(dialog).toHaveCount(0)
+  await expect(page.getByText('Private reason')).toHaveCount(0)
+  await expect(address).toHaveCount(0)
+  await pendingRead!.fulfill({ status: 503, json: { error: 'Verification unavailable.' } })
+  await expect(page.getByRole('alert')).toContainText('Verification unavailable.')
+  holdRead = false
+  await page.getByRole('button', { name: 'Retry', exact: true }).click()
+  await expect(page.getByText('Committed block')).toBeVisible()
+  await expect(page.getByRole('alert')).toContainText('Could not confirm the blocklist change.')
+  await page.getByRole('button', { name: 'Dismiss', exact: true }).click()
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  expect(mutations).toHaveLength(2)
 })
 
 test('members can cancel, retire gracefully, and follow machine removal', async ({ page }) => {

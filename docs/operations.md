@@ -48,6 +48,14 @@ Retirement immediately closes enrollment and operational access and permanently 
 
 Once a retirement is recorded, its migration protects the history and address reservation against rollback.
 
+### Block an orchestrator address
+
+Global administrators can use **Administration → Blocklist** to select an active workspace or enter an orchestrator address. A reason is required to block or unblock an address.
+
+Blocking immediately retires any existing workspace and removes its machines, including machines with pending drains. This can interrupt active sessions. Cleanup continues in the background. A blocked address cannot be claimed or used to enroll machines. After unblocking, a retired workspace remains permanently retired and an unclaimed address is eligible for the normal claim process.
+
+Deploy the API to every replica before publishing the blocklist page or adding entries. In environments that publish UI changes automatically, deploy the API separately first. Keep blocklist enforcement on every replica serving claims while entries are active.
+
 ### Membership and migrations
 
 Stateless invitations expire in `24h` and work once. Member removals and departures log to `lpcc.admin_audit_events`. Removing a member preserves orchestrators and machines, and the last member cannot leave.

@@ -232,9 +232,7 @@ func (s *Server) applyOrchestratorRetirement(ctx context.Context, user, address,
 	if admin && reason == "" {
 		return result, false, problem(400, "retirement_reason_required", "Administrators must provide a reason.")
 	}
-	// A non-key lock excludes operational FOR SHARE readers while allowing FK checks.
-	var previousMode string
-	err = tx.QueryRowContext(ctx, `SELECT COALESCE(retirement_mode,'') FROM lpcc.orchestrators WHERE address=$1 FOR NO KEY UPDATE`, address).Scan(&previousMode)
+	previousMode, err := lockOrchestratorRetirementMode(ctx, tx, address)
 	if errors.Is(err, sql.ErrNoRows) {
 		return result, false, problem(404, "orchestrator_not_found", "Orchestrator not found.")
 	}
@@ -258,6 +256,13 @@ func (s *Server) applyOrchestratorRetirement(ctx context.Context, user, address,
 		err = tx.Commit()
 	}
 	return result, changed, err
+}
+
+func lockOrchestratorRetirementMode(ctx context.Context, tx *sql.Tx, address string) (string, error) {
+	// A non-key lock excludes operational FOR SHARE readers while allowing FK checks.
+	var mode string
+	err := tx.QueryRowContext(ctx, `SELECT COALESCE(retirement_mode,'') FROM lpcc.orchestrators WHERE address=$1 FOR NO KEY UPDATE`, address).Scan(&mode)
+	return mode, err
 }
 
 func (s *Server) removeOrchestratorMachines(ctx context.Context, tx *sql.Tx, user, address, mode, reason string, force bool) (bool, error) {

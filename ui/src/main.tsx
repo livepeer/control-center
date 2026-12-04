@@ -9,6 +9,7 @@ import { OperatorSecrets, enrollSecretsService, enrollmentEnvelope } from './ope
 import { bootstrapCommand } from './bootstrap'
 import { Administration, fleetMachineView } from './administration'
 import { OrchestratorWorkspace } from './orchestrators'
+import { OrchestratorBlocklistPage, orchestratorBlocklistPath } from './orchestrator-blocklist'
 import { OrchestratorRetirementPage, adminOrchestratorsPath, retiredOrchestratorsPath } from './orchestrator-retirement'
 import { clearInvitation, pendingInvitation } from './orchestrator-members'
 import { MachineStatus, MachineReadinessBadge, type MachineReadinessSummary } from './machine-status'
@@ -23,7 +24,7 @@ const pendingMachinePageKey = 'lpcc-pending-machine-page'
 
 function consolePage(destination: string) {
   const path = destination.split('?')[0]
-  return fleetMachineView(path) || path === retiredOrchestratorsPath || path === adminOrchestratorsPath
+  return fleetMachineView(path) || path === retiredOrchestratorsPath || path === adminOrchestratorsPath || path === orchestratorBlocklistPath
 }
 
 function rememberConsolePage(destination = '') {
@@ -214,6 +215,7 @@ function Dashboard({ client, session, invitation, dismissInvitation }: { client:
   const machineView = fleetMachineView(window.location.pathname)
   const adminOrchestrators = window.location.pathname === adminOrchestratorsPath
   const retirementPage = adminOrchestrators || window.location.pathname === retiredOrchestratorsPath
+  const blocklistPage = window.location.pathname === orchestratorBlocklistPath
   async function logout() {
     const { error } = await client.auth.signOut()
     if (error) setLogoutProblem(error.message)
@@ -222,12 +224,12 @@ function Dashboard({ client, session, invitation, dismissInvitation }: { client:
   const content = (overview?: React.ReactNode) => <main className="dashboard">
     {logoutProblem && <Notice>{logoutProblem}</Notice>}
     {overview}
-    {retirementPage
-      ? <OrchestratorRetirementPage session={session} admin={adminOrchestrators} />
-      : <Administration key={session.user.id} session={session} machineView={machineView} />}
+    {blocklistPage ? <OrchestratorBlocklistPage key={session.user.id} session={session} />
+      : retirementPage ? <OrchestratorRetirementPage session={session} admin={adminOrchestrators} />
+        : <Administration key={session.user.id} session={session} machineView={machineView} />}
     <footer className="dashboard-footer"><span>LIVEPEER / CONTROL CENTER</span><span>YOUR MACHINES. OPEN POSSIBILITIES.</span></footer>
   </main>
-  return <div className="console">{machineView || retirementPage ? <>{header()}{content()}</> :
+  return <div className="console">{machineView || retirementPage || blocklistPage ? <>{header()}{content()}</> :
     <OrchestratorWorkspace session={session} invitation={invitation} clearInvitation={dismissInvitation} header={header}>
       {(address, authorityFailure) => content(address && <MachineConsole key={`${session.user.id}:${address}`} session={session} address={address} authorityFailure={authorityFailure} />)}
     </OrchestratorWorkspace>
