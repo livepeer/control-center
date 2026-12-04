@@ -180,7 +180,7 @@
           },
           "refId": "A",
           "editorMode": "code",
-          "expr": "count by (image_id) (max by (node_id, image_id) (kube_pod_container_info{namespace=\"livepeer\",container=\"orchestrator\",image_id!=\"\"} and on (node_id, namespace, pod, container) (kube_pod_container_status_running{namespace=\"livepeer\",container=\"orchestrator\"} == 1)))",
+          "expr": "count by (image_id) (max by (node_id, image_id) (kube_pod_container_info{namespace=\"livepeer\",container=\"orchestrator\",image_id!=\"\",orchestrator=~\"$orchestrator\"} and on (node_id, namespace, pod, container) (kube_pod_container_status_running{namespace=\"livepeer\",container=\"orchestrator\",orchestrator=~\"$orchestrator\"} == 1)))",
           "instant": false,
           "range": true
         }
