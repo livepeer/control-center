@@ -161,12 +161,16 @@ func (s *Manager) RetryDrain(ctx context.Context, tx *sql.Tx, node string, gener
 		if err := tx.QueryRowContext(ctx, `SELECT bundle FROM lpcc.machine_configs WHERE node_id=$1`, node).Scan(&bundle); err != nil {
 			return result, err
 		}
-		published, _, err := ReadApplied(bundle)
+		published, err := readAppliedWorkload(bundle)
 		if err != nil {
 			return result, err
 		}
 		if published.ConfigDigest == state.ApplyingConfigDigest {
 			return result, ErrDrainChanged
+		}
+		if state.ForcedDrainTarget == "" {
+			state.ApplyingConfigDigest, state.ApplyingUpgradeVersion = "", ""
+			published.hold(&state)
 		}
 	}
 	if force {

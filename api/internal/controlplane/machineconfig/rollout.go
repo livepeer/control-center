@@ -73,6 +73,13 @@ func (s *Manager) Gate(ctx context.Context, m Machine, state *State, desired Des
 			if e != nil && !errors.Is(e, sql.ErrNoRows) {
 				return false, e
 			}
+			if old.ConfigDigest != digest {
+				// An observation failure can restore the previous workload hold
+				// after the rollout is recorded but before publication.
+				state.HeldOrchestrator, state.HeldUpgradePlan = "", ""
+				state.RolloutReason = "rollout_pending"
+				return false, nil
+			}
 			if (desired.Onchain.Onchain() && !desired.OnchainReady) || !report.Ready || report.Generation != state.Generation || report.ConfigDigest != digest || report.K3sVersion != state.ApplyingUpgradeVersion || time.Since(at) > s.config.StatusTTL {
 				state.RolloutReason = "rollout_pending"
 				return false, nil

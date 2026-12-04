@@ -19,7 +19,9 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/livepeer/control-center/api/internal/controlplane/machineconfig"
 	"github.com/livepeer/control-center/api/internal/controlplane/tunnel"
+	"github.com/livepeer/control-center/runtime/consumer"
 	"github.com/livepeer/control-center/runtime/contract"
+	"github.com/livepeer/control-center/runtime/onchain"
 )
 
 func TestUnchangedRenderingAllowsProviderProgress(t *testing.T) {
@@ -241,6 +243,18 @@ func TestManualForceOnlyReleasesItsPendingWorkload(t *testing.T) {
 	}
 }
 
+func reconcileWithFailedOnchainObservation(t *testing.T, s *Server) {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := s.db.BeginTx(ctx, nil)
+	requireNoError(t, err)
+	defer tx.Rollback()
+	_, err = tx.ExecContext(ctx, `LOCK TABLE lpcc.onchain_state IN ACCESS EXCLUSIVE MODE`)
+	requireNoError(t, err)
+	requireNoError(t, s.configs.Reconcile(ctx))
+	requireNoError(t, tx.Rollback())
+}
+
 func TestAutomaticForceAndRollback(t *testing.T) {
 	s := newTestServer(t)
 	c := enroll(t, s, ownerA, strings.Repeat("7", 64))
@@ -271,13 +285,7 @@ func TestAutomaticForceAndRollback(t *testing.T) {
 
 	// A failed observation can hold the already-published replacement.
 	requireNoError(t, s.reconcile(t.Context()))
-	tx, err := s.db.Begin()
-	requireNoError(t, err)
-	defer tx.Rollback()
-	_, err = tx.Exec("LOCK TABLE lpcc.onchain_state IN ACCESS EXCLUSIVE MODE")
-	requireNoError(t, err)
-	requireNoError(t, s.configs.Reconcile(t.Context()))
-	requireNoError(t, tx.Rollback())
+	reconcileWithFailedOnchainObservation(t, s)
 	state, _, err := s.loadTunnel(t.Context(), m.NodeID)
 	requireNoError(t, err)
 	if state.HeldOrchestrator == "" || state.ApplyingConfigDigest != replacement.ConfigDigest || state.RolloutReason != "lifecycle_observation_failed" {
@@ -368,18 +376,7 @@ func TestForceAcrossRetryOrObservationFailure(t *testing.T) {
 				backdateWorkloadDrain(t, s, node)
 				requireStatus(t, request(t, s, "POST", path+"retry", "session-a", map[string]int64{"generation": state.Generation}), 202)
 			case "timeout before publication", "timeout after publication":
-				tx, err := s.db.Begin()
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer tx.Rollback()
-				if _, err = tx.Exec(`LOCK TABLE lpcc.onchain_state IN ACCESS EXCLUSIVE MODE`); err != nil {
-					t.Fatal(err)
-				}
-				requireNoError(t, s.configs.Reconcile(t.Context()))
-				if err = tx.Rollback(); err != nil {
-					t.Fatal(err)
-				}
+				reconcileWithFailedOnchainObservation(t, s)
 				state, _, err = s.loadTunnel(t.Context(), node)
 				if err != nil || state.RolloutReason != "lifecycle_observation_failed" || state.HeldOrchestrator == "" {
 					t.Fatal("expected management reconcile to retain the previous workload", err)
@@ -404,6 +401,121 @@ func TestForceAcrossRetryOrObservationFailure(t *testing.T) {
 	}
 }
 
+func TestRolloutRetriesPublicationAfterObservationFailure(t *testing.T) {
+	t.Run("automatic recovery", func(t *testing.T) {
+		checkRolloutPublicationAfterObservationFailure(t, false)
+	})
+	t.Run("administrator restarts drain", func(t *testing.T) {
+		checkRolloutPublicationAfterObservationFailure(t, true)
+	})
+}
+
+func checkRolloutPublicationAfterObservationFailure(t *testing.T, retryDrain bool) {
+	ctx := t.Context()
+	s, _, c := onchainMachine(t)
+	node := c["node_id"]
+	reportOnchainReady(t, s, c)
+	requireNoError(t, s.reconcile(ctx))
+	previous, previousManifest := publishedMachineConfiguration(t, s, node)
+	if !previous.OnchainActive {
+		t.Fatal("predecessor did not open admission")
+	}
+
+	s.params.RuntimeNodeImage = "registry.invalid/node@sha256:" + strings.Repeat("d", 64)
+	s.configs = s.newConfigurationManager()
+	pending := pendingWorkloadDrain(t, s, node)
+	reportRuntime(t, s, c, "runner", true)
+
+	// Stop the first publication after reconciliation records the completed drain.
+	build := s.build
+	s.build = func(desired machineconfig.Desired) ([]byte, string, error) {
+		if desired.State.ApplyingConfigDigest == pending.PendingConfigDigest {
+			return nil, "", errors.New("publication interrupted")
+		}
+		return build(desired)
+	}
+	requireNoError(t, s.configs.Reconcile(ctx))
+	s.build = build
+	store := machineconfig.Store{DB: s.db}
+	applying, err := store.Load(ctx, node)
+	requireNoError(t, err)
+	before, manifest := publishedMachineConfiguration(t, s, node)
+	if applying.ApplyingConfigDigest != pending.PendingConfigDigest || applying.HeldOrchestrator != "" ||
+		before.ConfigDigest != previous.ConfigDigest || manifest != previousManifest {
+		t.Fatal("expected the target to be recorded as applying before publication")
+	}
+
+	reconcileWithFailedOnchainObservation(t, s)
+
+	held, err := store.Load(ctx, node)
+	requireNoError(t, err)
+	before, manifest = publishedMachineConfiguration(t, s, node)
+	if held.ApplyingConfigDigest != pending.PendingConfigDigest || held.HeldOrchestrator != previousManifest ||
+		held.HeldUpgradePlan == "" || held.RolloutReason != "lifecycle_observation_failed" ||
+		before.ConfigDigest != previous.ConfigDigest || manifest != previousManifest || !before.DrainRequested || before.OnchainActive {
+		t.Fatal("expected the observation failure to restore the predecessor hold with admission closed")
+	}
+
+	generation, drainStartedAt := pending.Generation, pending.DrainStartedAt
+	if retryDrain {
+		adminA(t, s)
+		backdateWorkloadDrain(t, s, node)
+		path := "/api/admin/machines/" + node + "/drain/retry"
+		requireStatus(t, request(t, s, "POST", path, "session-a", map[string]int64{"generation": generation}), 202)
+		requireNoError(t, s.configs.Reconcile(ctx))
+		retry, manifest := publishedMachineConfiguration(t, s, node)
+		if retry.ConfigDigest != previous.ConfigDigest || manifest != previousManifest || retry.Generation != generation+1 ||
+			!retry.DrainStartedAt.After(drainStartedAt) || !retry.DrainRequested || retry.OnchainActive {
+			t.Fatal("expected the predecessor to remain published until the new drain completes")
+		}
+		generation, drainStartedAt = retry.Generation, retry.DrainStartedAt
+		reportRuntime(t, s, c, "runner", true)
+	}
+
+	requireNoError(t, s.configs.Reconcile(ctx))
+	replacement, manifest := publishedMachineConfiguration(t, s, node)
+	if replacement.ConfigDigest != pending.PendingConfigDigest || !strings.Contains(manifest, s.params.RuntimeNodeImage) ||
+		replacement.Generation != generation || !replacement.DrainStartedAt.Equal(drainStartedAt) ||
+		!replacement.DrainRequested || replacement.OnchainActive {
+		t.Fatal("expected the replacement to publish in the same drain with admission closed")
+	}
+
+	grant := onchainGrant(t, s, c, consumer.Launch{
+		PodName: "orchestrator-replacement", PodUID: "replacement-pod",
+		LaunchID: strings.Repeat("c", 32), ProcessID: strings.Repeat("d", 64),
+	})
+	report := currentReport(t, s, node, machineconfig.Report{
+		NodeID: node, CredentialVersion: replacement.CredentialVersion, Component: "runtime",
+		Generation: replacement.Generation, ConfigDigest: replacement.ConfigDigest,
+		K3sVersion: replacement.UpgradeVersion, Ready: true, Reason: "ready",
+		Onchain: &onchain.Observation{
+			Generation: replacement.Onchain.Generation, Mode: "onchain", PodUID: grant.PodUID,
+			GrantID: grant.GrantID, Applied: true, Ready: true, Handoff: "unverified",
+		},
+	})
+	report.ObservedAt = report.ObservedAt.Add(-time.Hour)
+	execSQL(t, s.db, `UPDATE lpcc.machine_reports SET report=jsonb_set(report,'{observed_at}',to_jsonb($2::timestamptz))
+ WHERE node_id=$1 AND component='runtime'`, node, report.ObservedAt.Add(-time.Second))
+	statusPath := "/v1/nodes/" + node + "/status"
+	requireStatus(t, request(t, s, "POST", statusPath, c["token"], report), 200)
+	saved, _, err := store.Report(ctx, machineconfig.Machine{NodeID: node, CredentialVersion: replacement.CredentialVersion}, "runtime")
+	requireNoError(t, err)
+	if saved.ClockUncertain {
+		t.Fatal("expected the expired target report to have a trusted clock")
+	}
+	requireNoError(t, s.configs.Reconcile(ctx))
+	if stale := onchainMetadata(t, s, node); !stale.DrainRequested || stale.OnchainActive {
+		t.Fatal("stale target report reopened admission")
+	}
+
+	report = currentReport(t, s, node, report)
+	requireStatus(t, request(t, s, "POST", statusPath, c["token"], report), 200)
+	requireNoError(t, s.configs.Reconcile(ctx))
+	if ready := onchainMetadata(t, s, node); ready.ConfigDigest != replacement.ConfigDigest || ready.DrainRequested || !ready.OnchainActive {
+		t.Fatal("fresh target report did not reopen admission")
+	}
+}
+
 func TestObservationFailureKeepsReadyWorkloadServing(t *testing.T) {
 	s, _ := tunnelTestServer(t)
 	c := enroll(t, s, ownerA, strings.Repeat("6", 64))
@@ -411,13 +523,7 @@ func TestObservationFailureKeepsReadyWorkloadServing(t *testing.T) {
 	node := c["node_id"]
 	before, _ := publishedMachineConfiguration(t, s, node)
 
-	tx, err := s.db.Begin()
-	requireNoError(t, err)
-	defer tx.Rollback()
-	_, err = tx.Exec(`LOCK TABLE lpcc.onchain_state IN ACCESS EXCLUSIVE MODE`)
-	requireNoError(t, err)
-	requireNoError(t, s.configs.Reconcile(t.Context()))
-	requireNoError(t, tx.Rollback())
+	reconcileWithFailedOnchainObservation(t, s)
 	held, _, err := s.loadTunnel(t.Context(), node)
 	requireNoError(t, err)
 	if held.DrainRequested || held.HeldOrchestrator == "" || held.RolloutReason != "lifecycle_observation_failed" {
