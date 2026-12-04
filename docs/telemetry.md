@@ -107,7 +107,7 @@ Grafana provisions read-only dashboards from `deploy/grafana/dashboards` into **
 | **Machine logs** | Logs filtered by machine, source, and regex |
 | **Apps and sessions** | Node app calls, failures, latency, load, sessions, runner requests, payments and runners by app and runner; the Node's runner and session events; a **Session ID** lookup |
 | **Telemetry pipeline** | Ingest rates/rejections, relay errors, token expiry, buffers, storage size |
-| **Secrets host** | The operator secrets service on its own host: health, requests, errors and latency by route, calls to Supabase, Control Center and Vault, dependency checks, Vault token TTL, enrollment grants, clean-up, tunnel connections, backups, host CPU/memory/disk ([below](#secrets-host-telemetry)) |
+| **Secrets host** | The operator secrets service on its own host: health, requests, errors and latency by route, calls to Supabase, Control Center and Vault, dependency checks, Vault token TTL, enrollment grants, clean-up, tunnel connections, backups, host CPU/memory/disk; its logs: volume, errors and warnings, SSH logins, and a filterable log view ([below](#secrets-host-telemetry)) |
 
 **Apps and sessions** is filterable by app and runner too, and **Machine detail** links to it. Its panels use the Node's own metrics and logs; Node metrics never carry session IDs, so a session is traced through logs:
 
@@ -124,9 +124,10 @@ The operator secrets service can run on a host of its own, outside the fleet. Th
 | `POST /internal/telemetry/secrets-host/logs` | As the machine logs endpoint | VictoriaLogs `/insert/jsonline` |
 
 - **Reach:** the public listener admits these two routes, like the secrets service's metadata callbacks, so the host reaches them over HTTPS on the API hostname. Restrict `/internal/*` on that hostname to the host's addresses at the edge.
-- **Identity:** the API stamps `node_id="secrets-host"` and `orchestrator="secrets-host"` on every series and log line, replacing any labels or fields the host sends. Neither value is a node ID or an orchestrator address, so operator views, which scope every read by those two labels, never show the host's data, and the host cannot write data they would show.
+- **Identity:** the API stamps `node_id="secrets-host"` and `orchestrator="secrets-host"` on every series and log line, replacing any labels or fields the host sends. Neither value is a node ID or an orchestrator address, so operator views, which scope every read by those two labels, never show the host's data, and the host cannot write data they would show. Grafana's **Machine logs** and **Apps and sessions** leave out `node_id="secrets-host"` when every machine is selected.
 - **Limits:** bodies up to 1 MiB, and 64 KiB/s for each of metrics and logs with a 2 MiB burst, separate from every machine's budget. Its counters are separate too.
 - **Labels the dashboard expects:** `job="secrets-service"` for the service's own metrics, `job="cloudflared"` for the tunnel connector's, and `job="host"` for host metrics (never `node-exporter`, which the fleet dashboards select). The host also writes `secrets_host_backup_last_success_timestamp_seconds` and `secrets_host_filesystem_avail_bytes` / `secrets_host_filesystem_size_bytes{mountpoint}`.
+- **Log fields the dashboard expects:** log lines carry `source="service"` with `container` (`secrets` or `cloudflared`) for the containers' output, or `source="host"` for the rest of the host's journal, and the journal's `SYSTEMD_UNIT`, `UNIT`, `SYSLOG_IDENTIFIER`, `PRIORITY` and `TRANSPORT`. The host's agent sends only these, and keeps lines that hold credentials or SSH command lines to itself (deploy-control-center `secrets-host/README.md`).
 
 ## Operator views
 

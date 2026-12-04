@@ -816,7 +816,7 @@
             "uid": "victorialogs"
           },
           "refId": "A",
-          "expr": "{node_id=~\"$node_id\", namespace=\"livepeer\", container=\"orchestrator\"} orchestrator:~\"$orchestrator\" | unpack_logfmt fields (level, event, operation, outcome, reason, error_kind, app, app_id, runner_id, session_id) | filter (event:~\"^(runner_|session_|proxy_|payment_)\" or (event:=payment outcome:!=success)) app:~\"^($app)$\" runner_id:~\"^($runner_id)$\" | stats by (event, outcome) count() as events",
+          "expr": "{node_id=~\"$node_id\", node_id!=\"secrets-host\", namespace=\"livepeer\", container=\"orchestrator\"} orchestrator:~\"$orchestrator\" | unpack_logfmt fields (level, event, operation, outcome, reason, error_kind, app, app_id, runner_id, session_id) | filter (event:~\"^(runner_|session_|proxy_|payment_)\" or (event:=payment outcome:!=success)) app:~\"^($app)$\" runner_id:~\"^($runner_id)$\" | stats by (event, outcome) count() as events",
           "queryType": "statsRange",
           "legendFormat": "{{event}} {{outcome}}"
         }
@@ -851,7 +851,7 @@
             "uid": "victorialogs"
           },
           "refId": "A",
-          "expr": "{node_id=~\"$node_id\", namespace=\"livepeer\", container=\"orchestrator\"} orchestrator:~\"$orchestrator\" | unpack_logfmt fields (level, event, operation, outcome, reason, error_kind, app, app_id, runner_id, session_id) | filter (event:~\"^(runner_|session_|proxy_|payment_)\" or (event:=payment outcome:!=success)) app:~\"^($app)$\" runner_id:~\"^($runner_id)$\"",
+          "expr": "{node_id=~\"$node_id\", node_id!=\"secrets-host\", namespace=\"livepeer\", container=\"orchestrator\"} orchestrator:~\"$orchestrator\" | unpack_logfmt fields (level, event, operation, outcome, reason, error_kind, app, app_id, runner_id, session_id) | filter (event:~\"^(runner_|session_|proxy_|payment_)\" or (event:=payment outcome:!=success)) app:~\"^($app)$\" runner_id:~\"^($runner_id)$\"",
           "queryType": "instant",
           "maxLines": 1000
         }
@@ -898,7 +898,7 @@
             "uid": "victorialogs"
           },
           "refId": "A",
-          "expr": "{node_id=~\"$node_id\"} orchestrator:~\"$orchestrator\" \"$session\" | unpack_logfmt fields (level)",
+          "expr": "{node_id=~\"$node_id\", node_id!=\"secrets-host\"} orchestrator:~\"$orchestrator\" \"$session\" | unpack_logfmt fields (level)",
           "queryType": "instant",
           "maxLines": 1000
         }
