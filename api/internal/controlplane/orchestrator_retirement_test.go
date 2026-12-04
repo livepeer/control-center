@@ -259,11 +259,17 @@ func TestOrchestratorRetirementIncludesConcurrentEnrollment(t *testing.T) {
 
 func TestOrchestratorRetirementMigration(t *testing.T) {
 	s := newTestServer(t)
-	a := enroll(t, s, ownerA, strings.Repeat("a", 64))
+	active := enroll(t, s, ownerA, strings.Repeat("a", 64))
+	rotated := enroll(t, s, ownerA, strings.Repeat("b", 64))
 	requireNoError(t, rollbackMigrationsThrough(t.Context(), s.db, 14))
+	execSQL(t, s.db, `UPDATE lpcc.machines SET credential_version=2 WHERE node_id=$1`, rotated["node_id"])
+	execSQL(t, s.db, `UPDATE lpcc.enrollments SET credential_version=2 WHERE node_id=$1`, rotated["node_id"])
+	execSQL(t, s.db, `INSERT INTO lpcc.machine_reports(node_id,component,generation,credential_version,report,received_at) VALUES
+ ($1,'runtime',1,1,'{}',now()-interval '3 minutes'),($1,'connector',1,1,'{}',now()),
+ ($2,'runtime',1,1,'{}',now()),($2,'connector',1,2,'{}',now()-interval '3 minutes')`, active["node_id"], rotated["node_id"])
 	requireNoError(t, Migrate(t.Context(), s.db))
-	requireStatus(t, request(t, s, "GET", "/v1/nodes/"+a["node_id"]+"/config", a["token"], nil), 200)
-	assertRetirement(t, request(t, s, "POST", "/api/orchestrators/"+orchA+"/retirement", "session-a", map[string]string{"mode": "immediate"}), "retired", 1, 0)
+	assertRetirement(t, request(t, s, "POST", "/api/orchestrators/"+orchA+"/retirement", "session-a", map[string]string{"mode": "graceful"}), "retiring", 2, 1)
+	requireStatus(t, request(t, s, "GET", "/v1/nodes/"+active["node_id"]+"/config", active["token"], nil), 200)
 	if err := rollbackMigrationsThrough(t.Context(), s.db, 14); err == nil || !strings.Contains(err.Error(), "orchestrator retirement records must be retained") {
 		t.Fatalf("expected rollback protection, got %v", err)
 	}

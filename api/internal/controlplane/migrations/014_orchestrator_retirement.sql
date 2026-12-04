@@ -1,6 +1,14 @@
 -- UP
 ALTER TABLE lpcc.machines ADD COLUMN last_status_at timestamptz;
 
+UPDATE lpcc.machines m SET last_status_at=latest.received_at
+FROM (
+ SELECT live.node_id,max(report.received_at) AS received_at
+ FROM lpcc.machines live JOIN lpcc.machine_reports report
+  ON report.node_id=live.node_id AND report.credential_version=live.credential_version
+ GROUP BY live.node_id
+) latest WHERE m.node_id=latest.node_id;
+
 ALTER TABLE lpcc.orchestrators
  ADD COLUMN retirement_requested_at timestamptz,
  ADD COLUMN retirement_requested_by uuid,
