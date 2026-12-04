@@ -423,8 +423,8 @@ func TestObservationFailureKeepsReadyWorkloadServing(t *testing.T) {
 	if held.DrainRequested || held.HeldOrchestrator == "" || held.RolloutReason != "lifecycle_observation_failed" {
 		t.Fatal("expected the failed observation to hold the workload without draining")
 	}
-
-	for range 2 {
+	for pass := range 2 {
+		execSQL(t, s.db, `UPDATE lpcc.machine_states SET rollout=jsonb_set(rollout,'{pending_config_digest}',to_jsonb($2::text)) WHERE node_id=$1`, node, strings.Repeat("d", 64))
 		requireNoError(t, s.reconcile(t.Context()))
 		after, _ := publishedMachineConfiguration(t, s, node)
 		if after.DrainRequested || after.Generation != before.Generation || after.ConfigDigest != before.ConfigDigest {
@@ -432,8 +432,8 @@ func TestObservationFailureKeepsReadyWorkloadServing(t *testing.T) {
 		}
 		state, _, err := s.loadTunnel(t.Context(), node)
 		requireNoError(t, err)
-		if !state.Ready || state.HeldOrchestrator != "" || state.HeldUpgradePlan != "" || state.RolloutReason != "" {
-			t.Fatalf("expected the tunnel to be ready with the hold cleared: ready=%t reason=%q", state.Ready, state.RolloutReason)
+		if !state.Ready || state.HeldOrchestrator != "" || state.HeldUpgradePlan != "" || state.RolloutReason != "" || state.PendingConfigDigest != "" {
+			t.Fatalf("pass %d: expected a ready tunnel with the hold and pending rollout cleared: ready=%t reason=%q pending=%q", pass+1, state.Ready, state.RolloutReason, state.PendingConfigDigest)
 		}
 	}
 }
