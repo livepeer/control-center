@@ -166,6 +166,34 @@
       "id": 4
     },
     {
+      "type": "timeseries",
+      "title": "Machine Releases (Node)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "editorMode": "code",
+          "expr": "count by (image_id) (max by (node_id, image_id) (kube_pod_container_info{namespace=\"livepeer\",container=\"orchestrator\",image_id!=\"\"} and on (node_id, namespace, pod, container) (kube_pod_container_status_running{namespace=\"livepeer\",container=\"orchestrator\"} == 1)))",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 12,
+        "h": 8
+      },
+      "id": 10
+    },
+    {
       "type": "table",
       "title": "Machines",
       "datasource": {
@@ -235,7 +263,7 @@
       ],
       "gridPos": {
         "x": 0,
-        "y": 4,
+        "y": 12,
         "w": 24,
         "h": 8
       },
@@ -273,7 +301,7 @@
       ],
       "gridPos": {
         "x": 0,
-        "y": 12,
+        "y": 20,
         "w": 12,
         "h": 8
       },
@@ -310,7 +338,7 @@
       ],
       "gridPos": {
         "x": 12,
-        "y": 12,
+        "y": 20,
         "w": 12,
         "h": 8
       },
@@ -347,7 +375,7 @@
       ],
       "gridPos": {
         "x": 0,
-        "y": 20,
+        "y": 28,
         "w": 12,
         "h": 8
       },
@@ -393,7 +421,7 @@
       ],
       "gridPos": {
         "x": 12,
-        "y": 20,
+        "y": 28,
         "w": 12,
         "h": 8
       },
