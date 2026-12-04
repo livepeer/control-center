@@ -20,6 +20,8 @@ import (
 	"time"
 )
 
+const tunnelCheckTimeout = time.Minute
+
 func (s *Manager) Run(ctx context.Context, interval time.Duration, after func()) {
 	if s.provider == nil {
 		return
@@ -101,7 +103,7 @@ func (s *Manager) reconcile(ctx context.Context, full, rotationsOnly bool, nextP
 		return err
 	}
 	check := func(m Machine) error {
-		pass, cancel := context.WithTimeout(ctx, 60*time.Second)
+		pass, cancel := context.WithTimeout(ctx, tunnelCheckTimeout)
 		defer cancel()
 		safe := false
 		if !m.Terminal {

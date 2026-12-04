@@ -61,7 +61,7 @@ func (c *cloudflareHTTP) ListCertificatePacks(ctx context.Context) ([]Certificat
 		if !ok {
 			parent = context.WithoutCancel(ctx)
 		}
-		lookup, cancel := context.WithTimeout(parent, 45*time.Second)
+		lookup, cancel := context.WithTimeout(parent, tunnelCheckTimeout)
 		defer cancel()
 		return c.listCertificatePacks(lookup)
 	})
