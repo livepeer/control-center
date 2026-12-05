@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -30,6 +31,7 @@ type Manager struct {
 	mu                  sync.Mutex // Source selection/order and metrics indices change together.
 	selected            []Source
 	configured          []Source
+	publication         publication
 	reconciledAt        time.Time
 	reconcileFailed     bool
 	refreshes, failures uint64
@@ -170,23 +172,76 @@ func (f *Manager) publicInventory(snapshots []shared.Snapshot[runner]) []shared.
 					published.Runners = append(published.Runners, publishedRunner{candidate, source.NodeID, snapshot.QueriedAt})
 				}
 			}
+			if len(published.Runners) > 0 {
+				published.Orchestrator = entry.Orchestrator
+			}
 			entries = append(entries, published)
 		}
 	}
 	return shared.Merge(entries)
 }
 
-func (f *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	f.mu.Lock()
-	entries := f.publicInventory(f.collector.Snapshots())
-	f.mu.Unlock()
-	result := []shared.Entry[publishedRunner]{}
-	for _, entry := range entries {
-		if len(entry.Runners) > 0 {
-			result = append(result, entry)
+type publication struct {
+	sources               []Source
+	snapshots             []shared.Snapshot[runner]
+	entries               []shared.Entry[publishedRunner]
+	byOrchestratorAddress map[string][]int
+}
+
+// Caller holds f.mu.
+func (f *Manager) currentPublication() publication {
+	snapshots := slices.DeleteFunc(f.collector.Snapshots(), func(s shared.Snapshot[runner]) bool { return len(s.Entries) == 0 })
+	p := f.publication
+	// Collector polls replace immutable entry slices, and reconciliation replaces f.selected.
+	if p.entries != nil && slices.Equal(p.sources, f.selected) &&
+		slices.EqualFunc(p.snapshots, snapshots, func(a, b shared.Snapshot[runner]) bool {
+			return a.URL == b.URL && &a.Entries[0] == &b.Entries[0]
+		}) {
+		return p
+	}
+	entries := slices.DeleteFunc(f.publicInventory(snapshots), func(e shared.Entry[publishedRunner]) bool { return len(e.Runners) == 0 })
+	p = publication{sources: f.selected, snapshots: snapshots, entries: entries, byOrchestratorAddress: map[string][]int{}}
+	for i, entry := range entries {
+		if entry.Orchestrator != "" {
+			address := strings.ToLower(entry.Orchestrator)
+			p.byOrchestratorAddress[address] = append(p.byOrchestratorAddress[address], i)
 		}
 	}
-	body, err := json.Marshal(result)
+	f.publication = p
+	return p
+}
+
+func (p publication) filter(orchestrators []string) []shared.Entry[publishedRunner] {
+	if len(orchestrators) == 0 {
+		return p.entries
+	}
+	var indexes []int
+	seen := map[string]bool{}
+	for _, address := range orchestrators {
+		address = strings.ToLower(address)
+		if !seen[address] {
+			seen[address] = true
+			indexes = append(indexes, p.byOrchestratorAddress[address]...)
+		}
+	}
+	slices.Sort(indexes)
+	result := make([]shared.Entry[publishedRunner], 0, len(indexes))
+	for _, i := range indexes {
+		result = append(result, p.entries[i])
+	}
+	return result
+}
+
+func (f *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		http.Error(w, "invalid discovery query", http.StatusBadRequest)
+		return
+	}
+	f.mu.Lock()
+	published := f.currentPublication()
+	f.mu.Unlock()
+	body, err := json.Marshal(published.filter(query["orchestrator"]))
 	if err != nil {
 		http.Error(w, "cannot encode discovery inventory", http.StatusInternalServerError)
 		return
