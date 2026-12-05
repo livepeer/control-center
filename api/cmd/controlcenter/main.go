@@ -45,6 +45,7 @@ func serve(ctx context.Context, p controlplane.Params) error {
 		return err
 	}
 	defer db.Close()
+	controlplane.ConfigurePool(db, p.PGMaxConns)
 	if err := controlplane.Migrate(ctx, db); err != nil {
 		return fmt.Errorf("initialize database: %w", err)
 	}

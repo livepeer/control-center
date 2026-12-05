@@ -334,11 +334,11 @@ func TestManagementRepairPreservesIngressVersion(t *testing.T) {
 			return nil, errors.New("lifecycle observation unavailable")
 		}})
 	record := Record{State: m.State}
-	exposure, _, err := manager.planManagement(t.Context(), m.Machine, &record)
+	exposure, _, err := manager.planManagement(t.Context(), m.Machine, &record, manager.Observer())
 	if err != nil || exposure == nil || exposure.IngressVersion != m.Exposure.IngressVersion {
 		t.Fatal("repair lost applied ingress identity", exposure, err)
 	}
-	repair := manager.Desired(m.Machine, record.State, exposure)
+	repair := manager.Desired(t.Context(), m.Machine, record.State, exposure)
 	updated, _, err := Build(repair)
 	if err != nil {
 		t.Fatal("repair blocked by lifecycle observation failure", err)
@@ -351,7 +351,7 @@ func TestManagementRepairPreservesIngressVersion(t *testing.T) {
 	}
 	// An old, unversioned bundle must still require the explicit migration.
 	exposure.IngressVersion = 0
-	if _, _, err = Build(manager.Desired(m.Machine, record.State, exposure)); err == nil {
+	if _, _, err = Build(manager.Desired(t.Context(), m.Machine, record.State, exposure)); err == nil {
 		t.Fatal("repair bypassed the external migration prerequisite")
 	}
 }

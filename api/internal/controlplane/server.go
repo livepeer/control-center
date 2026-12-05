@@ -389,8 +389,9 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		s.databaseError(w, err)
 		return
 	}
-	desired := s.configs.Desired(configurationMachine(m), machineconfig.InitialState(false), nil)
-	desired.Onchain, desired.OnchainError = config, nil
+	// Render without reads: this handler holds a transaction, and a new
+	// enrollment has no runtime report yet.
+	desired := s.configs.Render(configurationMachine(m), machineconfig.InitialState(false), nil, machineconfig.Observation{Onchain: config, ReportError: sql.ErrNoRows})
 	data, digest, err := s.build(desired)
 	if err != nil {
 		fail(w, 503, "configuration generation failed")

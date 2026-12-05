@@ -2,6 +2,7 @@ package controlplane
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"maps"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/j0sh/boa/pkg/boa"
+	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/livepeer/control-center/api/internal/controlplane/machineconfig"
 )
 
@@ -197,7 +199,7 @@ func TestDrainTimeouts(t *testing.T) {
 				DrainTimeout:     p.DrainTimeout,
 				NodeDrainTimeout: &p.RuntimeAppDrainTimeout,
 			}, machineconfig.Dependencies{})
-			desired := manager.Desired(machineconfig.Machine{}, machineconfig.State{
+			desired := manager.Desired(t.Context(), machineconfig.Machine{}, machineconfig.State{
 				DrainRequested: true,
 				DrainStartedAt: started,
 			}, nil)
@@ -284,5 +286,25 @@ func TestConfigValidation(t *testing.T) {
 		if validate(p, flag) == nil {
 			t.Fatalf("accepted explicit empty setting %s", flag)
 		}
+	}
+}
+
+func TestPGMaxConnsBoundsTheAPIPool(t *testing.T) {
+	for _, n := range []int{0, 51} {
+		p := testParams()
+		p.TunnelParams = testTunnelParams()
+		p.PGMaxConns = n
+		if err := p.PreValidate(); err == nil || !strings.Contains(err.Error(), "PGMaxConns") {
+			t.Fatalf("PGMaxConns=%d: got %v", n, err)
+		}
+	}
+	db, err := sql.Open("pgx", "postgres://example@localhost/test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ConfigurePool(db, 7)
+	if got := db.Stats().MaxOpenConnections; got != 7 {
+		t.Fatal("pool size", got)
 	}
 }

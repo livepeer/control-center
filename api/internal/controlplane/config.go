@@ -59,6 +59,7 @@ type Params struct {
 	MachineTokenSecret            string         `env:"MACHINE_TOKEN_SECRET" secret:"true" min:"32" descr:"Persistent machine credential secret (at least 32 bytes)"`
 	MachineTokenSecretFile        string         `env:"MACHINE_TOKEN_SECRET_FILE" secretfor:"MachineTokenSecret" basepath:"source" descr:"File containing the machine credential secret"`
 	ConfigReconcileInterval       time.Duration  `env:"CONFIG_RECONCILE_INTERVAL" default:"1m" descr:"Desired configuration reconciliation interval"`
+	PGMaxConns                    int            `env:"PG_MAX_CONNS" default:"20" descr:"API database connections, from 1 to 50; keep within the database's max_connections"`
 	RuntimeImage                  string         `env:"RUNTIME_IMAGE" descr:"Digest-pinned Go Runtime distribution for system services"`
 	RuntimeConnectorImage         string         `env:"RUNTIME_CONNECTOR_IMAGE" optional:"true" descr:"Digest-pinned Runtime connector image"`
 	RuntimeNodeImage              string         `env:"RUNTIME_NODE_IMAGE" optional:"true" descr:"Digest-pinned compatible Node image; empty keeps the bundled image"`
@@ -74,6 +75,16 @@ type Params struct {
 }
 
 var passwordPlaceholder = regexp.MustCompile(`(?i)\[(?:your[-_])?password\]|\[PG_PASSWORD\]`)
+
+// ConfigurePool sizes the API's connection pool. Every query deadline includes
+// the wait for a connection, and the database is a ~100 ms round trip away, so
+// idle connections stay open up to the limit instead of being closed and
+// reopened over TLS under load.
+func ConfigurePool(db *sql.DB, maxConns int) {
+	db.SetMaxOpenConns(maxConns)
+	db.SetMaxIdleConns(maxConns)
+	db.SetConnMaxIdleTime(5 * time.Minute)
+}
 
 func OpenDB(ctx context.Context, raw, password string) (*sql.DB, error) {
 	if passwordPlaceholder.MatchString(raw) {
@@ -106,6 +117,7 @@ func OpenDB(ctx context.Context, raw, password string) (*sql.DB, error) {
 	// Exec mode also works with Supabase transaction pooling and multi-statement DDL.
 	cfg.DefaultQueryExecMode = pgx.QueryExecModeExec
 	db := stdlib.OpenDB(*cfg)
+	// The API resizes this pool with ConfigurePool; the secrets service keeps it.
 	db.SetMaxOpenConns(10)
 	db.SetMaxIdleConns(3)
 	db.SetConnMaxLifetime(30 * time.Minute)
@@ -170,6 +182,9 @@ func (p *Params) PreValidate() error {
 	}
 	if p.ConfigReconcileInterval < time.Second {
 		return errors.New("ConfigReconcileInterval must be at least 1s")
+	}
+	if p.PGMaxConns < 1 || p.PGMaxConns > 50 {
+		return errors.New("PGMaxConns must be between 1 and 50")
 	}
 	for _, raw := range []string{p.PublicAPIURL, p.SupabaseURL} {
 		u, err := url.Parse(raw)
