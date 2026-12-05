@@ -125,6 +125,24 @@ func TestOnchainBundleDeterminismCredentialRotationAndHeldIdentity(t *testing.T)
 	}
 }
 
+func TestAdaptiveTicketSettings(t *testing.T) {
+	const template = "  orchestrator.toml: |\n    Network = \"offchain\"\n"
+	config := onchain.Config{Mode: "onchain", RedeemerURL: "https://redeemer.example", MaxTicketEV: "30000000000000", MaxBatchEV: "3000000000000000", MeteredTicketSeconds: 3, PayerDepositMultiplier: 2}
+	rendered := specializeOnchain(template, Desired{Onchain: config})
+	for _, want := range []string{`MaxTicketEV = "30000000000000"`, `MaxBatchEV = "3000000000000000"`, "MeteredTicketSeconds = 3", "PayerDepositMultiplier = 2"} {
+		if !strings.Contains(rendered, want) {
+			t.Fatalf("missing %q in:\n%s", want, rendered)
+		}
+	}
+	if strings.Contains(rendered, "TicketWinProb") {
+		t.Fatal("rendered unset legacy win probability")
+	}
+	config.TicketWinProb = "1"
+	if rendered = specializeOnchain(template, Desired{Onchain: config}); !strings.Contains(rendered, `TicketWinProb = "1"`) {
+		t.Fatal("missing legacy win probability")
+	}
+}
+
 func TestOnchainLookupFailureDoesNotBeginWithdrawal(t *testing.T) {
 	manager := New(Config{}, Dependencies{})
 	state := State{Lifecycle: "active", Generation: 4, ApprovedConfigDigest: strings.Repeat("a", 64)}
