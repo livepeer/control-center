@@ -2,9 +2,9 @@ import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react
 import ReactDOM from 'react-dom/client'
 import { createClient } from '@supabase/supabase-js'
 import type { Session, SupabaseClient } from '@supabase/supabase-js'
-import { ArrowDown, ArrowRight, Check, CheckCheck, ChevronRight, Copy, Cpu, LogOut, Plus, RefreshCw, Server, Terminal, X } from 'lucide-react'
+import { ArrowDown, ArrowLeft, ArrowRight, Check, CheckCheck, ChevronRight, Copy, Cpu, LogOut, Plus, RefreshCw, Server, Terminal, X } from 'lucide-react'
 import './style.css'
-import { allowedOrigin, api, apiURL } from './api'
+import { allowedOrigin, api, APIError, apiURL } from './api'
 import { OperatorSecrets, enrollSecretsService, enrollmentEnvelope } from './operator-secrets'
 import { bootstrapCommand } from './bootstrap'
 import { Administration, fleetMachineView } from './administration'
@@ -22,9 +22,14 @@ type Enrollment = { token: string; expires_at: string }
 
 const pendingMachinePageKey = 'lpcc-pending-machine-page'
 
+function orchestratorMachineView(pathname: string) {
+  const match = /^\/orchestrators\/(0x[a-fA-F0-9]{40})\/machines\/([a-z2-7]+)\/status\/?$/.exec(pathname)
+  return match ? { address: match[1].toLowerCase(), nodeID: match[2] } : null
+}
+
 function consolePage(destination: string) {
   const path = destination.split('?')[0]
-  return fleetMachineView(path) || path === retiredOrchestratorsPath || path === adminOrchestratorsPath || path === orchestratorBlocklistPath
+  return fleetMachineView(path) || orchestratorMachineView(path) || path === retiredOrchestratorsPath || path === adminOrchestratorsPath || path === orchestratorBlocklistPath
 }
 
 function rememberConsolePage(destination = '') {
@@ -124,19 +129,67 @@ function Login({ client }: { client: SupabaseClient }) {
   </div>
 }
 
+function useOrchestratorMachines(session: Session, address: string, authorityFailure?: (error: unknown) => void) {
+  const [machines, setMachines] = useState<Machine[] | null>(null)
+  const [problem, setProblem] = useState('')
+  useEffect(() => {
+    const controller = new AbortController()
+    let pending = false
+    const refresh = async () => {
+      if (pending || document.hidden) return
+      pending = true
+      const readinessRequestedAt = performance.now()
+      try {
+        const data = await api<{ machines: Machine[] }>(session, `/api/machines?orchestrator_address=${encodeURIComponent(address)}`, { signal: controller.signal })
+        if (!controller.signal.aborted) { setMachines(data.machines.map(machine => ({ ...machine, readinessRequestedAt }))); setProblem('') }
+      } catch (error) {
+        if (controller.signal.aborted) return
+        if (error instanceof APIError && [401, 403].includes(error.status)) setMachines(null)
+        setProblem(error instanceof Error ? error.message : 'Could not load machines.')
+        authorityFailure?.(error)
+      } finally { pending = false }
+    }
+    void refresh()
+    const interval = window.setInterval(refresh, 5000)
+    document.addEventListener('visibilitychange', refresh)
+    return () => { controller.abort(); window.clearInterval(interval); document.removeEventListener('visibilitychange', refresh) }
+  }, [session.access_token, address, authorityFailure])
+  return { machines, problem }
+}
+
+function OrchestratorMachineStatusPage({ session, address, nodeID }: { session: Session; address: string; nodeID: string }) {
+  const { machines, problem } = useOrchestratorMachines(session, address)
+  const machine = machines?.find(machine => machine.node_id === nodeID)
+  return <>
+    <a href={`/?orchestrator_address=${address}#machines`} className="button fleet-action"><ArrowLeft size={15} aria-hidden="true" />Back to your machines</a>
+    {problem && <Notice>{problem}</Notice>}
+    {machine ? <>
+      <MachineStatus standalone session={session} machine={machine} />
+      <Suspense fallback={<p className="muted" role="status">Loading metrics and logs…</p>}>
+        <MachineTelemetry session={session} machine={machine} />
+      </Suspense>
+    </> : !problem && (machines === null ? <p className="notice" role="status">Loading machine…</p> : <Notice>This enrollment is no longer listed for this orchestrator.</Notice>)}
+  </>
+}
+
 function MachineConsole({ session, address, authorityFailure }: { session: Session; address: string; authorityFailure: (error: unknown) => void }) {
   const [config, setConfig] = useState<OperatorConfig | null>(null)
   const [enrollment, setEnrollment] = useState<(Enrollment & OperatorConfig) | null>(null)
-  const [machines, setMachines] = useState<Machine[] | null>(null)
+  const { machines, problem: machineProblem } = useOrchestratorMachines(session, address, authorityFailure)
   const [tokenProblem, setTokenProblem] = useState('')
-  const [machineProblem, setMachineProblem] = useState('')
-  const [selectedMachine, setSelectedMachine] = useState<string | null>(null)
   const [fleetOpen, setFleetOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [copied, setCopied] = useState(false)
   const [now, setNow] = useState(Date.now())
   const generation = useRef<AbortController | null>(null)
+  const machinesHeading = useRef<HTMLHeadingElement>(null)
   useEffect(() => () => generation.current?.abort(), [])
+  useEffect(() => {
+    if (window.location.hash === '#machines') {
+      machinesHeading.current?.focus({ preventScroll: true })
+      machinesHeading.current?.scrollIntoView({ behavior: 'instant' })
+    }
+  }, [])
   const generate = useCallback(async () => {
     generation.current?.abort()
     const controller = new AbortController(); generation.current = controller
@@ -157,24 +210,6 @@ function MachineConsole({ session, address, authorityFailure }: { session: Sessi
     finally { if (!signal.aborted) setBusy(false) }
   }, [session.access_token, address, authorityFailure])
   useEffect(() => { void generate() }, [generate])
-  useEffect(() => {
-    const controller = new AbortController()
-    let pending = false
-    const refresh = async () => {
-      if (pending || document.hidden) return
-      pending = true
-      const readinessRequestedAt = performance.now()
-      try {
-        const data = await api<{ machines: Machine[] }>(session, `/api/machines?orchestrator_address=${encodeURIComponent(address)}`, { signal: controller.signal })
-        if (!controller.signal.aborted) { setMachines(data.machines.map(machine => ({ ...machine, readinessRequestedAt }))); setMachineProblem('') }
-      } catch (error) { if (!controller.signal.aborted) { setMachineProblem(error instanceof Error ? error.message : 'Could not load machines.'); authorityFailure(error) } }
-      finally { pending = false }
-    }
-    void refresh()
-    const interval = window.setInterval(refresh, 5000)
-    document.addEventListener('visibilitychange', refresh)
-    return () => { controller.abort(); window.clearInterval(interval); document.removeEventListener('visibilitychange', refresh) }
-  }, [session.access_token, address, authorityFailure])
   useEffect(() => { const interval = window.setInterval(() => setNow(Date.now()), 1000); return () => window.clearInterval(interval) }, [])
   const seconds = enrollment ? Math.max(0, Math.floor((Date.parse(enrollment.expires_at) - now) / 1000)) : 0
   const command = enrollment ? bootstrapCommand(window.location.origin, enrollment.public_api_url, enrollment.token, enrollment.secrets_url) : ''
@@ -196,16 +231,14 @@ function MachineConsole({ session, address, authorityFailure }: { session: Sessi
         </section>
         <aside className="before-card"><span className="eyebrow">BEFORE YOU RUN</span><h3>A quick preflight.</h3><ol className="preflight-list"><li><span>1</span><div><strong>Start with a Linux machine</strong><p>Debian or Ubuntu · amd64<br />2 CPUs · 4 GB RAM · 10 GB free</p></div></li><li><span>2</span><div><strong>Prepare the host tools</strong><p>Install curl, jq, nftables and the other <a href="https://github.com/livepeer/control-center/blob/main/runtime/README.md#prerequisites">prerequisite packages</a>. The API and image registries must be reachable from the host and its pods.</p></div></li><li><span>3</span><div><strong>Run as root</strong><p>Run the command on the target host. See the <a href="https://github.com/livepeer/control-center/blob/main/runtime/README.md">sudo instructions</a> if needed.</p></div></li></ol><div className="preflight-note"><Terminal size={15} /><span>Your machine handles the setup.<br />Keep the terminal open until it finishes.</span></div></aside>
       </div>
-      <section id="machines" className="machines-section" aria-labelledby="machines-title"><div className="section-heading"><div><h2 id="machines-title">Your machines<span className="count">{machines?.length ?? '—'}</span></h2><p className="muted">Every connected machine, in one place.</p></div><span className="auto-refresh"><span className="status-dot active" />Updates automatically</span></div>
+      <section id="machines" className="machines-section" aria-labelledby="machines-title"><div className="section-heading"><div><h2 id="machines-title" ref={machinesHeading} tabIndex={-1}>Your machines<span className="count">{machines?.length ?? '—'}</span></h2><p className="muted">Every connected machine, in one place.</p></div><span className="auto-refresh"><span className="status-dot active" />Updates automatically</span></div>
         {machineProblem && <Notice>{machineProblem}</Notice>}
-        <div className="machine-panel">{machines === null ? <div className="empty-state"><RefreshCw size={22} className="spin" /><h3>Loading your machines…</h3></div> : machines.length === 0 ? <div className="empty-state"><div className="empty-icon"><Server size={25} /><span><Plus size={12} /></span></div><h3>Your first machine starts here.</h3><p>Run the command above. Your machine will appear<br />here as soon as enrollment succeeds.</p><a href="#connect-title" className="text-link">Ready when you are<ArrowRight size={15} /></a></div> : <div className="table-scroll"><table><thead><tr><th>MACHINE</th><th>WORK READINESS</th><th>ENROLLED / RETIRED</th><th>LAST CONFIG REQUEST</th><th>RUNTIME</th></tr></thead><tbody>{machines.map(machine => <tr key={machine.node_id}><td><div className="machine-name"><span className="machine-glyph"><Server size={17} /></span><div><strong>{machine.hostname}</strong><code>{machine.node_id}</code></div></div></td><td><MachineReadinessBadge machine={machine} /></td><td>{new Date(machine.created_at).toLocaleString()}</td><td>{machine.last_config_fetch_at ? new Date(machine.last_config_fetch_at).toLocaleString() : 'Awaiting first request'}</td><td><button className="button" aria-label={`View status for ${machine.hostname}`} onClick={() => setSelectedMachine(machine.node_id)}>View status</button></td></tr>)}</tbody></table></div>}</div>
+        <div className="machine-panel">{machines === null ? <div className="empty-state"><RefreshCw size={22} className="spin" /><h3>Loading your machines…</h3></div> : machines.length === 0 ? <div className="empty-state"><div className="empty-icon"><Server size={25} /><span><Plus size={12} /></span></div><h3>Your first machine starts here.</h3><p>Run the command above. Your machine will appear<br />here as soon as enrollment succeeds.</p><a href="#connect-title" className="text-link">Ready when you are<ArrowRight size={15} /></a></div> : <div className="table-scroll"><table><thead><tr><th>MACHINE</th><th>WORK READINESS</th><th>ENROLLED / RETIRED</th><th>LAST CONFIG REQUEST</th><th>RUNTIME</th></tr></thead><tbody>{machines.map(machine => <tr key={machine.node_id}><td><div className="machine-name"><span className="machine-glyph"><Server size={17} /></span><div><strong>{machine.hostname}</strong><code>{machine.node_id}</code></div></div></td><td><MachineReadinessBadge machine={machine} /></td><td>{new Date(machine.created_at).toLocaleString()}</td><td>{machine.last_config_fetch_at ? new Date(machine.last_config_fetch_at).toLocaleString() : 'Awaiting first request'}</td><td><a className="button fleet-action" href={`/orchestrators/${address}/machines/${machine.node_id}/status`} aria-label={`View status for ${machine.hostname}`}>View status</a></td></tr>)}</tbody></table></div>}</div>
         <p className="table-note">Open View status to check work readiness, deployment, apps, tunnel provisioning and discovery, with the machine's metrics and logs. Runtime reporting alone does not mean a node can receive work.</p>
         {!!machines?.length && <details className="machine-panel fleet-panel" onToggle={event => setFleetOpen(event.currentTarget.open)}><summary>Fleet metrics</summary>
           {fleetOpen && <Suspense fallback={<p className="muted" role="status">Loading fleet metrics…</p>}><FleetTelemetry session={session} address={address} machines={machines} authorityFailure={authorityFailure} /></Suspense>}
         </details>}
       </section>
-      {machines?.filter(m => m.node_id === selectedMachine).map(m => <MachineStatus key={`${session.user.id}:${m.node_id}`} session={session} machine={m} authorityFailure={authorityFailure} />)}
-      {machines?.filter(m => m.node_id === selectedMachine).map(m => <Suspense key={`telemetry:${session.user.id}:${m.node_id}`} fallback={<p className="muted" role="status">Loading metrics and logs…</p>}><MachineTelemetry session={session} machine={m} authorityFailure={authorityFailure} /></Suspense>)}
       {config && <OperatorSecrets session={session} origin={config.secrets_url} address={address} authorityFailure={authorityFailure} />}
   </>
 }
@@ -213,6 +246,7 @@ function MachineConsole({ session, address, authorityFailure }: { session: Sessi
 function Dashboard({ client, session, invitation, dismissInvitation }: { client: SupabaseClient; session: Session; invitation: string | null; dismissInvitation: () => void }) {
   const [logoutProblem, setLogoutProblem] = useState('')
   const machineView = fleetMachineView(window.location.pathname)
+  const orchestratorMachine = orchestratorMachineView(window.location.pathname)
   const adminOrchestrators = window.location.pathname === adminOrchestratorsPath
   const retirementPage = adminOrchestrators || window.location.pathname === retiredOrchestratorsPath
   const blocklistPage = window.location.pathname === orchestratorBlocklistPath
@@ -224,13 +258,14 @@ function Dashboard({ client, session, invitation, dismissInvitation }: { client:
   const content = (overview?: React.ReactNode) => <main className="dashboard">
     {logoutProblem && <Notice>{logoutProblem}</Notice>}
     {overview}
-    {blocklistPage ? <OrchestratorBlocklistPage key={session.user.id} session={session} />
+    {orchestratorMachine ? <OrchestratorMachineStatusPage key={session.user.id} session={session} {...orchestratorMachine} />
+      : blocklistPage ? <OrchestratorBlocklistPage key={session.user.id} session={session} />
       : retirementPage ? <OrchestratorRetirementPage session={session} admin={adminOrchestrators} />
         : <Administration key={session.user.id} session={session} machineView={machineView} />}
     <footer className="dashboard-footer"><span>LIVEPEER / CONTROL CENTER</span><span>YOUR MACHINES. OPEN POSSIBILITIES.</span></footer>
   </main>
-  return <div className="console">{machineView || retirementPage || blocklistPage ? <>{header()}{content()}</> :
-    <OrchestratorWorkspace session={session} invitation={invitation} clearInvitation={dismissInvitation} header={header}>
+  return <div className="console">{machineView || orchestratorMachine || retirementPage || blocklistPage ? <>{header()}{content()}</> :
+    <OrchestratorWorkspace session={session} invitation={invitation} clearInvitation={dismissInvitation} initialAddress={new URLSearchParams(window.location.search).get('orchestrator_address')} header={header}>
       {(address, authorityFailure) => content(address && <MachineConsole key={`${session.user.id}:${address}`} session={session} address={address} authorityFailure={authorityFailure} />)}
     </OrchestratorWorkspace>
   }</div>

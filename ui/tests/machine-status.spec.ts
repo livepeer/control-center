@@ -6,7 +6,10 @@ import type { ReadinessEvidence } from '../src/readiness'
 import { uiOrigin } from './ui-origin'
 
 const user = '11111111-1111-4111-8111-111111111111'
+const address = '0x1111111111111111111111111111111111111111'
+const otherAddress = '0x2222222222222222222222222222222222222222'
 const node = 'vkvkvkvkvkvkuaaaaaaaaaaaaa'
+const orchestratorStatusPath = `/orchestrators/${address}/machines/${node}/status`
 const revision = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 const digest = `sha256:${'a'.repeat(64)}`
 const session = { access_token: `${Buffer.from('{}').toString('base64url')}.${Buffer.from(JSON.stringify({ sub: user, exp: Math.floor(Date.now() / 1000) + 3600 })).toString('base64url')}.fixture`, refresh_token: 'fixture', token_type: 'bearer', expires_at: Math.floor(Date.now() / 1000) + 3600, expires_in: 3600, user: { id: user, email: 'owner@example.invalid', aud: 'authenticated', role: 'authenticated', app_metadata: {}, user_metadata: {}, created_at: '2026-11-09T00:00:00Z' } }
@@ -38,8 +41,8 @@ async function mockMachines(page: Page, { admin = false, reportState = 'observed
   }, { saved: session, signedIn })
   await page.route('http://auth.test/**', route => route.fulfill({ json: session.user, headers: { 'Access-Control-Allow-Origin': '*' } }))
   await page.route('**/api/**', async route => {
-    const path = new URL(route.request().url()).pathname
-    if (path === '/api/orchestrators') return route.fulfill({ json: { orchestrators: [{ address: '0x1111111111111111111111111111111111111111', display_name: 'Test orchestrator' }] } })
+    const { pathname: path, searchParams } = new URL(route.request().url())
+    if (path === '/api/orchestrators') return route.fulfill({ json: { orchestrators: [{ address, display_name: 'Test orchestrator' }, { address: otherAddress, display_name: 'Other orchestrator' }] } })
     if (route.request().method() !== 'GET') state.writes.push(path)
     if (path === '/api/config') return route.fulfill({ json: { supabase_url: 'http://auth.test', supabase_publishable_key: 'fixture' } })
     if (path === '/api/operator/config') return route.fulfill({ json: { public_api_url: 'https://api.example', secrets_url: secretsURL } })
@@ -51,7 +54,7 @@ async function mockMachines(page: Page, { admin = false, reportState = 'observed
     }
     if (path === '/api/admin/overview') return route.fulfill({ json: { user_id: user, is_admin: state.admin, administrators: [], machines: [summary] } })
     if (path === '/api/admin/apps') return route.fulfill({ json: { apps: [], onchain_mode: 'offchain', next_after_name: null } })
-    if (path === '/api/machines') return route.fulfill({ json: { machines: admin ? [] : [summary, { ...machine, node_id: 'xo53xo53xo53waaaaaaaaaaaaa', hostname: 'second-worker', }] } })
+    if (path === '/api/machines') return route.fulfill({ json: { machines: admin || searchParams.get('orchestrator_address') !== address ? [] : [summary, { ...machine, node_id: 'xo53xo53xo53waaaaaaaaaaaaa', hostname: 'second-worker' }] } })
     if (path.startsWith('/api/admin/machines/') && path.endsWith('/apps')) {
       state.assignmentReads++
       return route.fulfill({ json: { assignments: [], apps_generation: 2, published_generation: 1, next_after_revision_id: null, last_config_fetch_at: null } })
@@ -78,7 +81,7 @@ async function setup(page: Page, admin = false, reportState = 'observed', termin
 }
 
 function runtimeStatusAction(page: Page, admin: boolean) {
-  return admin ? page.getByRole('link', { name: 'Runtime status for worker-status' }) : page.getByRole('button', { name: 'View status for worker-status' })
+  return page.getByRole('link', { name: `${admin ? 'Runtime status' : 'View status'} for worker-status` })
 }
 
 async function openRuntimeStatus(page: Page, admin: boolean) {
@@ -133,9 +136,39 @@ test('fleet actions open separate machine pages and link back to the fleet', asy
   await expect(runtime).toBeInViewport()
 })
 
-for (const [view, heading] of [['apps', 'Apps on worker-status'], ['status', 'Runtime status on worker-status']]) {
-  test(`Google sign-in returns to a bookmarked machine ${view} page`, async ({ page }) => {
-    await mockMachines(page, { admin: true, signedIn: false })
+test('orchestrator machine status has its own page and returns to the right machine list', async ({ page }) => {
+  await setup(page, false, 'observed', false, false)
+  const runtime = page.getByRole('heading', { name: 'Runtime status on worker-status', level: 1 })
+  const machineList = page.getByRole('heading', { name: /^Your machines/, level: 2 })
+  await runtimeStatusAction(page, false).click()
+  await expect(page).toHaveURL(orchestratorStatusPath)
+  await expect(runtime).toBeInViewport()
+  await expect(page.getByRole('region', { name: 'Metrics and logs for worker-status' })).toBeVisible()
+  await expect(machineList).toHaveCount(0)
+
+  await page.goBack()
+  await expect(machineList).toBeVisible()
+  await page.goForward()
+  await expect(runtime).toBeInViewport()
+
+  await page.evaluate(({ user, otherAddress }) => localStorage.setItem(`lpcc-orchestrator:${user}`, otherAddress), { user, otherAddress })
+  await page.reload()
+  await expect(runtime).toBeInViewport()
+  await page.getByRole('link', { name: 'Back to your machines' }).click()
+  await expect(page).toHaveURL(`/?orchestrator_address=${address}#machines`)
+  await expect(page.getByRole('combobox', { name: 'Orchestrator' })).toHaveValue(address)
+  await expect(machineList).toBeFocused()
+  await expect(machineList).toBeInViewport()
+  await expect(runtimeStatusAction(page, false)).toBeVisible()
+})
+
+for (const { view, bookmark, heading, admin } of [
+  { view: 'admin apps', bookmark: `/admin/machines/${node}/apps`, heading: 'Apps on worker-status', admin: true },
+  { view: 'admin status', bookmark: `/admin/machines/${node}/status`, heading: 'Runtime status on worker-status', admin: true },
+  { view: 'orchestrator status', bookmark: orchestratorStatusPath, heading: 'Runtime status on worker-status', admin: false },
+]) {
+  test(`Google sign-in returns to a bookmarked ${view} page`, async ({ page }) => {
+    await mockMachines(page, { admin, signedIn: false })
     await page.route('http://auth.test/**', route => {
       const request = route.request()
       const url = new URL(request.url())
@@ -150,7 +183,6 @@ for (const [view, heading] of [['apps', 'Apps on worker-status'], ['status', 'Ru
       return route.fallback()
     })
 
-    const bookmark = `/admin/machines/${node}/${view}`
     await page.goto(bookmark)
     await page.getByRole('button', { name: 'Continue with Google' }).click()
     await expect(page).toHaveURL(bookmark)
@@ -375,7 +407,8 @@ test('late status from the previous machine cannot replace the selected machine'
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
   await expect.poll(() => state.held.length).toBe(1)
   state.hold = false
-  await page.getByRole('button', { name: 'View status for second-worker' }).click()
+  await page.getByRole('link', { name: 'Back to your machines' }).click()
+  await page.getByRole('link', { name: 'View status for second-worker' }).click()
   await expect(page.getByRole('heading', { name: 'Runtime status on second-worker' })).toBeVisible()
   await state.held[0].fulfill({ json: { ...state.view, hostname: 'obsolete-machine-evidence' } })
   await expect(page.getByText('obsolete-machine-evidence', { exact: false })).toHaveCount(0)
@@ -458,11 +491,14 @@ test('fresh failing probe evidence expires on its configured schedule and recove
 })
 
 for (const admin of [false, true]) test(`${admin ? 'administrator' : 'owner'} can inspect the original retired enrollment without app mutations`, async ({ page }) => {
-  const state = await setup(page, admin, 'stale', true, !admin)
+  const state = await setup(page, admin, 'stale', true, false)
   if (admin) await page.getByRole('link', { name: 'Inspect cleanup for worker-status' }).click()
+  else {
+    await expect(page.getByRole('row').filter({ hasText: 'worker-status' }).getByText('Cleanup pending', { exact: true })).toBeVisible()
+    await openRuntimeStatus(page, false)
+  }
   await expect.poll(() => state.statusNodes[0]).toBe(node)
   await expect(page.getByText('Desired removal', { exact: false })).toBeVisible()
-  if (!admin) await expect(page.getByText('Cleanup pending', { exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Assign selected revision', exact: true })).toHaveCount(0)
 })
 

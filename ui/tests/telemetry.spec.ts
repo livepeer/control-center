@@ -89,7 +89,7 @@ async function setup(page: Page) {
   })
   await mockSecrets(page)
   await page.goto('/')
-  await expect(page.getByRole('button', { name: 'View status for worker-telemetry' })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'View status for worker-telemetry' })).toBeVisible()
   return state
 }
 
@@ -98,7 +98,7 @@ const last = (state: State, path: string) => state.requests.filter(u => u.pathna
 test('machine telemetry loads on demand and shows machine text only as text', async ({ page }) => {
   const state = await setup(page)
   expect(state.scripts.some(path => path.includes('telemetry'))).toBe(false)
-  await page.getByRole('button', { name: 'View status for worker-telemetry' }).click()
+  await page.getByRole('link', { name: 'View status for worker-telemetry' }).click()
   const section = page.getByRole('region', { name: 'Metrics and logs for worker-telemetry' })
   await expect(section.getByRole('heading', { name: 'Metrics and logs on worker-telemetry' })).toBeVisible()
   expect(state.scripts.some(path => path.includes('telemetry'))).toBe(true)
@@ -140,7 +140,7 @@ test('machine telemetry loads on demand and shows machine text only as text', as
 
 test('time ranges, sources and search drive the telemetry requests', async ({ page }) => {
   const state = await setup(page)
-  await page.getByRole('button', { name: 'View status for worker-telemetry' }).click()
+  await page.getByRole('link', { name: 'View status for worker-telemetry' }).click()
   const section = page.getByRole('region', { name: 'Metrics and logs for worker-telemetry' })
   await section.locator('.telemetry-filters').first().getByLabel('Time range').selectOption('24h')
   await expect.poll(() => last(state, '/metrics')?.searchParams.get('range')).toBe('24h')
@@ -166,7 +166,7 @@ test('telemetry errors stay within their views', async ({ page }) => {
   const state = await setup(page)
   state.metricsFailure = { status: 429, json: { error: 'Too many telemetry requests. Try again shortly.', code: 'telemetry_rate_limited' } }
   state.logsFailure = { status: 503, json: { error: 'Logs are temporarily unavailable.', code: 'telemetry_unavailable' } }
-  await page.getByRole('button', { name: 'View status for worker-telemetry' }).click()
+  await page.getByRole('link', { name: 'View status for worker-telemetry' }).click()
   const section = page.getByRole('region', { name: 'Metrics and logs for worker-telemetry' })
   await expect(section.getByRole('status').filter({ hasText: 'Too many telemetry requests. Try again shortly.' })).toBeVisible()
   await expect(section.getByRole('status').filter({ hasText: 'Logs are temporarily unavailable.' })).toBeVisible()
@@ -190,7 +190,7 @@ test('machine-chosen source names and malformed charts stay inside their views',
     { time: new Date(Date.now() - 1000).toISOString(), message: 'from a constructor source', source: 'constructor', namespace: 'apps', pod: 'web', container: 'app' },
   ]
   state.logsBody = log
-  await page.getByRole('button', { name: 'View status for worker-telemetry' }).click()
+  await page.getByRole('link', { name: 'View status for worker-telemetry' }).click()
   const section = page.getByRole('region', { name: 'Metrics and logs for worker-telemetry' })
   const chart = (title: string) => section.locator('figure').filter({ has: page.getByRole('heading', { name: title, exact: true }) })
   await expect(chart('Load average')).toContainText('Unavailable right now.')
@@ -205,10 +205,11 @@ test('machine-chosen source names and malformed charts stay inside their views',
 test('a failed telemetry download stays within its view', async ({ page }) => {
   await setup(page)
   await page.route('**/assets/telemetry-*', route => route.abort())
-  await page.getByRole('button', { name: 'View status for worker-telemetry' }).click()
+  await page.getByRole('link', { name: 'View status for worker-telemetry' }).click()
   await expect(page.getByRole('status').filter({ hasText: 'Metrics and logs could not be shown. Reload the page to try again.' })).toBeVisible()
-  // The rest of the console is still there.
-  await expect(page.getByRole('button', { name: 'View status for second-worker' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Runtime status on worker-telemetry' })).toBeVisible()
+  await page.getByRole('link', { name: 'Back to your machines' }).click()
+  await expect(page.getByRole('link', { name: 'View status for second-worker' })).toBeVisible()
   await expect(page.getByText('Fleet metrics', { exact: true })).toBeVisible()
 })
 
