@@ -6,9 +6,9 @@ import { InvitationAcceptance, OrchestratorMembers } from './orchestrator-member
 import { RetirementDialog, retiredOrchestratorsPath, retirementRecordURL } from './orchestrator-retirement'
 
 type Orchestrator = { address: string; display_name: string }
-type Props = { session: Session; invitation: string | null; clearInvitation: () => void; initialAddress: string | null; header: (selector: ReactNode) => ReactNode; children: (address: string | null, authorityFailure: (error: unknown) => void) => ReactNode }
+type Props = { session: Session; invitation: string | null; clearInvitation: () => void; header: (selector: ReactNode) => ReactNode; children: (address: string | null, authorityFailure: (error: unknown) => void) => ReactNode }
 
-export function OrchestratorWorkspace({ session, invitation, clearInvitation, initialAddress, header, children }: Props) {
+export function OrchestratorWorkspace({ session, invitation, clearInvitation, header, children }: Props) {
   const [orchestrators, setOrchestrators] = useState<Orchestrator[] | null>(null)
   const [selected, setSelected] = useState<string | null>(null)
   const [problem, setProblem] = useState('')
@@ -22,7 +22,7 @@ export function OrchestratorWorkspace({ session, invitation, clearInvitation, in
   const [claimProblem, setClaimProblem] = useState('')
   const [retiring, setRetiring] = useState<Orchestrator | null>(null)
   const active = useRef<AbortController | null>(null)
-  const preferredSelection = useRef(initialAddress)
+  const preferredSelection = useRef(new URLSearchParams(window.location.search).get('orchestrator_address'))
   const latestSession = useRef(session)
   latestSession.current = session
   const storageKey = `lpcc-orchestrator:${session.user.id}`
@@ -58,7 +58,13 @@ export function OrchestratorWorkspace({ session, invitation, clearInvitation, in
     return () => { active.current?.abort(); window.removeEventListener('focus',load) }
   }, [refresh,session.access_token])
   useEffect(() => {
-    try { if (selected) localStorage.setItem(storageKey,selected) } catch { /* Optional preference. */ }
+    if (!selected) return
+    try { localStorage.setItem(storageKey,selected) } catch { /* Optional preference. */ }
+    const url = new URL(window.location.href)
+    const returnAddress = url.searchParams.get('orchestrator_address')
+    if (!returnAddress || returnAddress === selected) return
+    url.searchParams.delete('orchestrator_address')
+    window.history.replaceState(window.history.state, '', url)
   }, [selected,storageKey])
   const checkAddress = async () => {
     setWorking(true); setClaimProblem('')

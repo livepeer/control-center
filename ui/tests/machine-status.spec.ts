@@ -156,10 +156,18 @@ test('orchestrator machine status has its own page and returns to the right mach
   await expect(runtime).toBeInViewport()
   await page.getByRole('link', { name: 'Back to your machines' }).click()
   await expect(page).toHaveURL(`/?orchestrator_address=${address}#machines`)
-  await expect(page.getByRole('combobox', { name: 'Orchestrator' })).toHaveValue(address)
+  const picker = page.getByRole('combobox', { name: 'Orchestrator' })
+  await expect(picker).toHaveValue(address)
   await expect(machineList).toBeFocused()
   await expect(machineList).toBeInViewport()
   await expect(runtimeStatusAction(page, false)).toBeVisible()
+
+  await picker.focus()
+  await picker.selectOption(otherAddress)
+  await expect(page.getByText('Your first machine starts here.')).toBeVisible()
+  await expect(picker).toBeFocused()
+  await page.reload()
+  await expect(picker).toHaveValue(otherAddress)
 })
 
 for (const { view, bookmark, heading, admin } of [

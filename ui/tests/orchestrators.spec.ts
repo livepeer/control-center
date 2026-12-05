@@ -19,7 +19,7 @@ function session(id = user) {
 }
 function machine(address: string) { return { node_id:address,hostname:address===a?'alpha-machine':'beta-machine',created_at:'2026-11-06T00:00:00Z',last_config_fetch_at:null } }
 
-async function setup(page: Page, { empty = false, admin = false, hold = false, setupFailure = 0, mode = 'offchain', inactive = false } = {}) {
+async function setup(page: Page, { empty = false, admin = false, hold = false, setupFailure = 0, mode = 'offchain', inactive = false, path = '/' } = {}) {
   const state = { setupFailure, controlGrants:0, membershipTokens:[] as string[], holdPolicy:false, heldPolicy:null as Route|null, groups:empty?[]:groups, fail:false, denied:new Set<string>(),hold,held:[] as Route[],reserve:null as Route|null,completeReserve:null as (()=>Promise<void>)|null,holdReserve:false,wraps:[] as string[],policies:[] as string[], challengeRequests:0, claims:[] as Record<string,string>[] }
   await page.addInitScript(saved => {
     localStorage.setItem('sb-auth-auth-token',JSON.stringify(saved))
@@ -73,7 +73,7 @@ async function setup(page: Page, { empty = false, admin = false, hold = false, s
     if(url.pathname.endsWith('/wrap'))return reply({wrapped_key:'vault:v1:fixture'})
     return reply({revision:2})
   })
-  await page.goto('/')
+  await page.goto(path)
   return state
 }
 
@@ -425,9 +425,12 @@ test('admin retirement hides privileged data when access verification fails', as
 })
 
 test('onchain address check reveals signing instructions and claim selects enrollment',async({page})=>{
-  const state=await setup(page,{empty:true,mode:'onchain'})
+  const claimed = '0x3333333333333333333333333333333333333333'
+  const state=await setup(page,{mode:'onchain',path:`/?orchestrator_address=${b}#machines`})
+  const picker = page.getByRole('combobox', { name: 'Orchestrator' })
+  await expect(picker).toHaveValue(b)
   await page.getByRole('button',{name:'Add orchestrator'}).click()
-  await page.getByLabel('Orchestrator address').fill(a)
+  await page.getByLabel('Orchestrator address').fill(claimed)
   await expect(page.getByLabel('Signing command')).toHaveCount(0)
   await page.getByRole('button',{name:'Check active address'}).click()
   await expect(page.getByLabel('Signing command')).toContainText('livepeer chain sign message --message-file ./orchestrator-claim.jwt')
@@ -438,10 +441,12 @@ test('onchain address check reveals signing instructions and claim selects enrol
   expect(await readFile(await file.path(),'utf8')).toBe('header.payload.signature')
   await page.getByLabel('Signature').fill('0xsigned')
   await page.getByRole('button',{name:'Claim orchestrator'}).click()
-  await expect(page.getByRole('combobox',{name:'Orchestrator'})).toHaveValue(a)
-  await expect(page.getByLabel('Bootstrap command')).toContainText(enrollmentToken(`control-${a}`,`setup-${a}`))
+  await expect(picker).toHaveValue(claimed)
+  await expect(page.getByLabel('Bootstrap command')).toContainText(enrollmentToken(`control-${claimed}`,`setup-${claimed}`))
   expect(state.challengeRequests).toBe(1)
-  expect(state.claims).toEqual([{address:a,challenge:'header.payload.signature',signature:'0xsigned'}])
+  expect(state.claims).toEqual([{address:claimed,challenge:'header.payload.signature',signature:'0xsigned'}])
+  await page.reload()
+  await expect(picker).toHaveValue(claimed)
 })
 
 test('offchain workspace defaults to the zero address',async({page})=>{

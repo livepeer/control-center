@@ -182,14 +182,10 @@ function MachineConsole({ session, address, authorityFailure }: { session: Sessi
   const [copied, setCopied] = useState(false)
   const [now, setNow] = useState(Date.now())
   const generation = useRef<AbortController | null>(null)
-  const machinesHeading = useRef<HTMLHeadingElement>(null)
   useEffect(() => () => generation.current?.abort(), [])
-  useEffect(() => {
-    if (window.location.hash === '#machines') {
-      machinesHeading.current?.focus({ preventScroll: true })
-      machinesHeading.current?.scrollIntoView({ behavior: 'instant' })
-    }
-  }, [])
+  const focusMachines = useCallback((heading: HTMLHeadingElement | null) => {
+    if (window.location.hash === '#machines' && new URLSearchParams(window.location.search).get('orchestrator_address') === address) heading?.focus()
+  }, [address])
   const generate = useCallback(async () => {
     generation.current?.abort()
     const controller = new AbortController(); generation.current = controller
@@ -231,7 +227,7 @@ function MachineConsole({ session, address, authorityFailure }: { session: Sessi
         </section>
         <aside className="before-card"><span className="eyebrow">BEFORE YOU RUN</span><h3>A quick preflight.</h3><ol className="preflight-list"><li><span>1</span><div><strong>Start with a Linux machine</strong><p>Debian or Ubuntu · amd64<br />2 CPUs · 4 GB RAM · 10 GB free</p></div></li><li><span>2</span><div><strong>Prepare the host tools</strong><p>Install curl, jq, nftables and the other <a href="https://github.com/livepeer/control-center/blob/main/runtime/README.md#prerequisites">prerequisite packages</a>. The API and image registries must be reachable from the host and its pods.</p></div></li><li><span>3</span><div><strong>Run as root</strong><p>Run the command on the target host. See the <a href="https://github.com/livepeer/control-center/blob/main/runtime/README.md">sudo instructions</a> if needed.</p></div></li></ol><div className="preflight-note"><Terminal size={15} /><span>Your machine handles the setup.<br />Keep the terminal open until it finishes.</span></div></aside>
       </div>
-      <section id="machines" className="machines-section" aria-labelledby="machines-title"><div className="section-heading"><div><h2 id="machines-title" ref={machinesHeading} tabIndex={-1}>Your machines<span className="count">{machines?.length ?? '—'}</span></h2><p className="muted">Every connected machine, in one place.</p></div><span className="auto-refresh"><span className="status-dot active" />Updates automatically</span></div>
+      <section id="machines" className="machines-section" aria-labelledby="machines-title"><div className="section-heading"><div><h2 id="machines-title" ref={focusMachines} tabIndex={-1}>Your machines<span className="count">{machines?.length ?? '—'}</span></h2><p className="muted">Every connected machine, in one place.</p></div><span className="auto-refresh"><span className="status-dot active" />Updates automatically</span></div>
         {machineProblem && <Notice>{machineProblem}</Notice>}
         <div className="machine-panel">{machines === null ? <div className="empty-state"><RefreshCw size={22} className="spin" /><h3>Loading your machines…</h3></div> : machines.length === 0 ? <div className="empty-state"><div className="empty-icon"><Server size={25} /><span><Plus size={12} /></span></div><h3>Your first machine starts here.</h3><p>Run the command above. Your machine will appear<br />here as soon as enrollment succeeds.</p><a href="#connect-title" className="text-link">Ready when you are<ArrowRight size={15} /></a></div> : <div className="table-scroll"><table><thead><tr><th>MACHINE</th><th>WORK READINESS</th><th>ENROLLED / RETIRED</th><th>LAST CONFIG REQUEST</th><th>RUNTIME</th></tr></thead><tbody>{machines.map(machine => <tr key={machine.node_id}><td><div className="machine-name"><span className="machine-glyph"><Server size={17} /></span><div><strong>{machine.hostname}</strong><code>{machine.node_id}</code></div></div></td><td><MachineReadinessBadge machine={machine} /></td><td>{new Date(machine.created_at).toLocaleString()}</td><td>{machine.last_config_fetch_at ? new Date(machine.last_config_fetch_at).toLocaleString() : 'Awaiting first request'}</td><td><a className="button fleet-action" href={`/orchestrators/${address}/machines/${machine.node_id}/status`} aria-label={`View status for ${machine.hostname}`}>View status</a></td></tr>)}</tbody></table></div>}</div>
         <p className="table-note">Open View status to check work readiness, deployment, apps, tunnel provisioning and discovery, with the machine's metrics and logs. Runtime reporting alone does not mean a node can receive work.</p>
@@ -265,7 +261,7 @@ function Dashboard({ client, session, invitation, dismissInvitation }: { client:
     <footer className="dashboard-footer"><span>LIVEPEER / CONTROL CENTER</span><span>YOUR MACHINES. OPEN POSSIBILITIES.</span></footer>
   </main>
   return <div className="console">{machineView || orchestratorMachine || retirementPage || blocklistPage ? <>{header()}{content()}</> :
-    <OrchestratorWorkspace session={session} invitation={invitation} clearInvitation={dismissInvitation} initialAddress={new URLSearchParams(window.location.search).get('orchestrator_address')} header={header}>
+    <OrchestratorWorkspace session={session} invitation={invitation} clearInvitation={dismissInvitation} header={header}>
       {(address, authorityFailure) => content(address && <MachineConsole key={`${session.user.id}:${address}`} session={session} address={address} authorityFailure={authorityFailure} />)}
     </OrchestratorWorkspace>
   }</div>
