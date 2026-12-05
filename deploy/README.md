@@ -1,7 +1,7 @@
 # Self-hosted deployment
 
 Livepeer's hosted staging and production environments release the backend and
-UI together from the [deployment repository](https://github.com/livepeer/deploy-control-center).
+UI together through the hosted release pipeline.
 Use the configuration below to operate a separate installation.
 
 Docker Compose runs the Go API, persistent image registry and its read-only
@@ -188,9 +188,8 @@ Cloudflare account prerequisites:
 - A proxied DNS record for `controlcenter.livepeer.live` in the `livepeer.live`
   zone. With no other origin, use `AAAA 100::`; the Worker route serves every
   request.
-The hosted environments publish the Worker as part of the same
-[release workflow](https://github.com/livepeer/deploy-control-center#pipeline)
-as the backend. The build reads `VITE_CONTROLCENTER_API_URL`,
+The hosted release pipeline publishes the Worker alongside the backend. The
+build reads `VITE_CONTROLCENTER_API_URL`,
 `VITE_CONTROLCENTER_SECRETS_URL` and `VITE_SUPABASE_URL` from
 `ui/production.env`, `ui/staging.env` or the build environment. The browser's
 Content Security Policy only allows requests to those origins. The secrets

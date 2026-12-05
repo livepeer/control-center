@@ -8,7 +8,7 @@ name: Publish images
 #   - controlcenter-runtime, -connector and -node: Public. Managed machines
 #     pull them anonymously.
 #   - controlcenter-api, -secrets and -grafana: Private.
-#   - Every package: Manage Actions access → livepeer/deploy-control-center, Read.
+#   - Every package: grant the deployment repository Actions read access.
 # Do not add a retention policy. Installed machines and rollbacks depend on
 # earlier digests. A tag that already exists is kept, so reruns never replace
 # an image that a deployment may have pinned. A tag is built only when GHCR

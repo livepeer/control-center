@@ -1,12 +1,5 @@
 name: Notify staging
 
-# After a successful main build publishes its images, notify the deploy repo.
-# Staging selects the latest successful build when the run starts.
-#
-# Set DEPLOYER_APP_CLIENT_ID as a repository variable and
-# DEPLOYER_APP_PRIVATE_KEY as a secret in the main-only deploy-dispatch
-# environment. Install the App on deploy-control-center only (Actions: write).
-
 on:
   workflow_run:
     workflows: [Build images]
@@ -17,7 +10,7 @@ permissions: {}
 
 jobs:
   dispatch:
-    name: Notify staging
+    name: Request deployment
     if: >-
       github.event.workflow_run.conclusion == 'success'
       && github.event.workflow_run.event == 'push'
@@ -25,17 +18,23 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     environment: deploy-dispatch
+    env:
+      DEPLOYER_REPOSITORY: ${{ secrets.DEPLOYER_REPOSITORY }}
     steps:
+      - name: Validate staging destination
+        run: |
+          [[ $DEPLOYER_REPOSITORY =~ ^[A-Za-z0-9_-][A-Za-z0-9_.-]*$ ]] ||
+            { echo "::error::Set DEPLOYER_REPOSITORY to a single repository name."; exit 1; }
       - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         id: app
         with:
           client-id: ${{ vars.DEPLOYER_APP_CLIENT_ID }}
           private-key: ${{ secrets.DEPLOYER_APP_PRIVATE_KEY }}
           owner: livepeer
-          repositories: deploy-control-center
+          repositories: ${{ env.DEPLOYER_REPOSITORY }}
           permission-actions: write
-      - name: Notify the deployment repository
+      - name: Start Deploy staging
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
         run: |
-          gh api --method POST repos/livepeer/deploy-control-center/actions/workflows/staging.yml/dispatches -f ref=main
+          gh api --method POST "repos/livepeer/$DEPLOYER_REPOSITORY/actions/workflows/staging.yml/dispatches" -f ref=main

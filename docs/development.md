@@ -44,7 +44,13 @@ CI runs `gofmt`, race tests (PostgreSQL, Node, cloudflared, Traefik, VictoriaMet
 After a successful `main` build, [Notify staging](../.github/workflows/deploy-dispatch.yml)
 signals the deployment repository through its GitHub App. The deployment repo
 releases the backend and UI together to staging. A maintainer manually starts
-**Deploy prod** there for production. See the [hosted release runbook](https://github.com/livepeer/deploy-control-center#pipeline).
+**Deploy prod** there for production.
+
+Set the repository variable `DEPLOYER_APP_CLIENT_ID` and the
+`DEPLOYER_APP_PRIVATE_KEY` and `DEPLOYER_REPOSITORY` secrets in the main-only
+`deploy-dispatch` environment. Use the destination's repository name without its
+owner for `DEPLOYER_REPOSITORY`. Install the App on that destination with
+`Actions: write` so the notifier can start staging.
 
 ## Run Runtime and end-to-end tests
 
