@@ -21,8 +21,11 @@ func TestRunEveryRunsOnTicksAndWakesUntilCancelled(t *testing.T) {
 		done := make(chan struct{})
 		go func() {
 			runEvery(ctx, time.Minute, wake, func(context.Context) {
-				if runs.Add(1) == 3 {
-					<-release // Hold the third run while more work arrives.
+				switch runs.Add(1) {
+				case 1:
+					time.Sleep(3 * time.Minute) // A slow startup run.
+				case 4:
+					<-release // Hold a run while more work arrives.
 				}
 			})
 			close(done)
@@ -31,14 +34,20 @@ func TestRunEveryRunsOnTicksAndWakesUntilCancelled(t *testing.T) {
 		if runs.Load() != 1 {
 			t.Fatal("first run did not start immediately", runs.Load())
 		}
-		wake <- struct{}{}
+		// Ticks during the slow first run queue one run right after it.
+		time.Sleep(3 * time.Minute)
 		synctest.Wait()
 		if runs.Load() != 2 {
+			t.Fatal("a slow first run did not catch up", runs.Load())
+		}
+		wake <- struct{}{}
+		synctest.Wait()
+		if runs.Load() != 3 {
 			t.Fatal("wake did not run promptly", runs.Load())
 		}
 		time.Sleep(time.Minute)
 		synctest.Wait()
-		if runs.Load() != 3 {
+		if runs.Load() != 4 {
 			t.Fatal("tick did not run", runs.Load())
 		}
 		// A tick and a wake during a slow run collapse into one more run.
@@ -46,7 +55,7 @@ func TestRunEveryRunsOnTicksAndWakesUntilCancelled(t *testing.T) {
 		time.Sleep(time.Minute)
 		close(release)
 		synctest.Wait()
-		if runs.Load() != 4 {
+		if runs.Load() != 5 {
 			t.Fatal("queued work did not collapse into one run", runs.Load())
 		}
 		cancel()

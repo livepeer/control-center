@@ -43,11 +43,12 @@ func (s *Server) requestFleetRefresh() {
 }
 
 // runEvery runs fn now, then after every tick or wake until ctx ends. Ticks and
-// wakes that arrive while fn runs collapse into one more run.
+// wakes that arrive while fn runs, including the first run, collapse into one
+// more run.
 func runEvery(ctx context.Context, interval time.Duration, wake <-chan struct{}, fn func(context.Context)) {
-	fn(ctx)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	fn(ctx)
 	for {
 		select {
 		case <-ctx.Done():
