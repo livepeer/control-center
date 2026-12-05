@@ -9,25 +9,27 @@ import (
 )
 
 // passTimer remembers the duration and end of the latest per-machine
-// configuration pass for /metrics.
-type passTimer struct {
-	nanos atomic.Int64
-	ended atomic.Int64 // Unix nanoseconds; zero before the first pass.
+// configuration pass for /metrics, published together so a scrape never
+// mixes two passes.
+type passTimer struct{ last atomic.Pointer[passSample] }
+
+type passSample struct {
+	duration time.Duration
+	ended    time.Time
 }
 
 func (p *passTimer) record(started, ended time.Time) {
-	p.nanos.Store(int64(ended.Sub(started)))
-	p.ended.Store(ended.UnixNano())
+	p.last.Store(&passSample{duration: ended.Sub(started), ended: ended})
 }
 
 func (p *passTimer) metricsText() string {
-	ended := p.ended.Load()
-	if ended == 0 {
+	last := p.last.Load()
+	if last == nil {
 		return ""
 	}
 	return fmt.Sprintf("# TYPE control_config_reconcile_last_pass_seconds gauge\ncontrol_config_reconcile_last_pass_seconds %g\n"+
 		"# TYPE control_config_reconcile_last_pass_end_timestamp_seconds gauge\ncontrol_config_reconcile_last_pass_end_timestamp_seconds %g\n",
-		time.Duration(p.nanos.Load()).Seconds(), float64(ended)/1e9)
+		last.duration.Seconds(), float64(last.ended.UnixNano())/1e9)
 }
 
 // databasePoolMetricsText exposes the API's connection pool, whose waits count
