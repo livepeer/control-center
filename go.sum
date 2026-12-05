@@ -157,8 +157,8 @@ github.com/kylelemons/godebug v1.1.0 h1:RPNrshWIDI6G2gRW9EHilWtl7Z6Sb1BR0xunSBf0
 github.com/kylelemons/godebug v1.1.0/go.mod h1:9/0rRGxNHcop5bhtWyNeEfOS8JIWk580+fNqagV/RAw=
 github.com/leanovate/gopter v0.2.11 h1:vRjThO1EKPb/1NsDXuDrzldR28RLkBflWYcU9CvzWu4=
 github.com/leanovate/gopter v0.2.11/go.mod h1:aK3tzZP/C+p1m3SPRE4SYZFGP7jjkuSI4f7Xvpt0S9c=
-github.com/livepeer/golang-runner v0.0.0-20261110073804-8664fdb1f080 h1:d51np/CrXtGIvFxLzFR72/Cay2jUb2aSIBBbvOYhnI4=
-github.com/livepeer/golang-runner v0.0.0-20261110073804-8664fdb1f080/go.mod h1:7Eao2+wi/GhTZbCFspOShfFe69DLWv1CabfUCqQaTgc=
+github.com/livepeer/golang-runner v0.0.0-20261205002510-af210a24d099 h1:O1EkCT8XFzIdDJJPEEHeULHYd/XqXHblYhW518YggoQ=
+github.com/livepeer/golang-runner v0.0.0-20261205002510-af210a24d099/go.mod h1:7Eao2+wi/GhTZbCFspOShfFe69DLWv1CabfUCqQaTgc=
 github.com/livepeer/node v1.0.10 h1:6HTMgbuErTSLJ//YNq1CsC/o03dD0GzQdw8DqS4rNBs=
 github.com/livepeer/node v1.0.10/go.mod h1:wmK1BmldQEKlxs3HVm2IcTNkxrbr36fUwY4hfsr8YlE=
 github.com/mattn/go-colorable v0.1.14 h1:9A9LHSqF/7dyVVX6g0U9cwm9pG3kP9gSzcuIPHPsaIE=
