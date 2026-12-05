@@ -100,6 +100,11 @@ type Observer struct {
 
 func (s *Manager) Observer() *Observer { return &Observer{manager: s} }
 
+// Reset makes the next Desired read again. Call it after loading a newer
+// revision: a settings change fences the revision, so settings read before
+// that load must not be published under it.
+func (o *Observer) Reset() { o.loaded = false }
+
 func (o *Observer) Desired(ctx context.Context, m Machine, state State, exposure *Exposure) Desired {
 	if !o.loaded || o.machine != m {
 		o.machine, o.observation, o.loaded = m, o.manager.Observe(ctx, m), true
@@ -252,6 +257,7 @@ func (s *Manager) reconcile(ctx context.Context, m Machine) error {
 		}
 		record = lease.Record
 		m = lease.Machine
+		observer.Reset() // The claim loaded the current revision; read under it.
 		before = record.State
 		s.connectorSettings(m, &record)
 		exposure, remove, err = s.planManagement(ctx, m, &record, observer)

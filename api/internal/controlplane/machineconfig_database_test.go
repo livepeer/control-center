@@ -1192,3 +1192,44 @@ func TestConfigurationFetchFencedAfterLockWait(t *testing.T) {
 		})
 	}
 }
+
+// A claim loads the current revision, which a settings change fences. Settings
+// read before the claim must not be rendered under that revision.
+func TestClaimedReconciliationReadsSettingsAgain(t *testing.T) {
+	s := newTestServer(t)
+	var failNext atomic.Bool
+	var reads atomic.Int32
+	var stale atomic.Bool
+	s.configs = machineconfig.New(machineconfig.Config{RuntimeImage: s.params.RuntimeImage, APIURL: s.params.PublicAPIURL}, machineconfig.Dependencies{DB: s.db, Logger: s.logger,
+		Onchain: func(context.Context, machineconfig.Machine) (onchain.Config, error) {
+			reads.Add(1)
+			if failNext.CompareAndSwap(true, false) {
+				// What a reader sees just before a settings change commits.
+				return onchain.Offchain(), errors.New("settings changed during read")
+			}
+			return onchain.Offchain(), nil
+		},
+		Build: func(d machineconfig.Desired) ([]byte, string, error) {
+			if d.OnchainError != nil {
+				stale.Store(true)
+			}
+			return machineconfig.Build(d)
+		}})
+	c := enroll(t, s, ownerA, strings.Repeat("6", 64))
+	requireNoError(t, s.reconcile(t.Context()))
+	// The failed read holds the workload (lifecycle_observation_failed), which
+	// changes state and claims the lease. The replan must read again.
+	failNext.Store(true)
+	before := reads.Load()
+	requireNoError(t, s.reconcile(t.Context()))
+	if stale.Load() {
+		t.Fatal("rendered settings read before the claimed revision")
+	}
+	if reads.Load()-before < 2 {
+		t.Fatal("claimed reconciliation reused the earlier read", reads.Load()-before)
+	}
+	var appsError sql.NullString
+	if err := s.db.QueryRow(`SELECT apps_error FROM lpcc.machine_states WHERE node_id=$1`, c["node_id"]).Scan(&appsError); err != nil || appsError.String == "generation_failed" {
+		t.Fatal("reconciliation kept the stale read", appsError, err)
+	}
+}
