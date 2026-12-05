@@ -1,4 +1,8 @@
-# Production deployment
+# Self-hosted deployment
+
+Livepeer's hosted staging and production environments release the backend and
+UI together from the [deployment repository](https://github.com/livepeer/deploy-control-center).
+Use the configuration below to operate a separate installation.
 
 Docker Compose runs the Go API, persistent image registry and its read-only
 proxy, payment redeemer, operator secrets service, Vault, machine telemetry
@@ -175,7 +179,7 @@ build, with SPA fallback for unknown paths. `/bootstrap*` and `/api*` always run
 HTML. Response headers and caching for static files are in
 [`ui/public/_headers`](../ui/public/_headers): fingerprinted `/assets/*` are
 immutable and HTML revalidates on every load, so clients pick up a release on
-their next navigation. Deploying or rolling back the UI never touches this host.
+their next navigation.
 
 Cloudflare account prerequisites:
 
@@ -184,58 +188,14 @@ Cloudflare account prerequisites:
 - A proxied DNS record for `controlcenter.livepeer.live` in the `livepeer.live`
   zone. With no other origin, use `AAAA 100::`; the Worker route serves every
   request.
-- A GitHub `production` environment for the [deploy workflow](../.github/workflows/ui-deploy.yml),
-  limited to `main` with required reviewers. It holds the secret
-  `CLOUDFLARE_API_TOKEN`, scoped to account *Workers Scripts: Edit* and, on the
-  `livepeer.live` zone only, *Workers Routes: Edit* and *Zone: Read* (wrangler
-  looks up the route's `zone_name`). It also holds the variable
-  `CLOUDFLARE_ACCOUNT_ID`. This token can publish the JavaScript that seals
-  operator secrets; keep it there.
-
-When the **Build images** run for a `main` push succeeds and the commit's `ui/`
-differs from that of the closest earlier `main` commit that also built
-successfully, **Deploy UI** starts for that commit and waits for a `production`
-reviewer. Changes from earlier commits in the same push, or from commits whose
-builds failed, are therefore proposed by the next successful build. A run is
-skipped when a newer `main` commit with a different `ui/` has already built
-successfully, because that commit's run proposes it. To release a commit by hand, run **Deploy UI**
-from `main` with `deploy`. The run summary lists recent Worker versions. To roll back, run it with
-`rollback` and the version ID to restore; static assets roll back with the
-Worker version. The build bakes in `VITE_CONTROLCENTER_API_URL`,
+The hosted environments publish the Worker as part of the same
+[release workflow](https://github.com/livepeer/deploy-control-center#pipeline)
+as the backend. The build reads `VITE_CONTROLCENTER_API_URL`,
 `VITE_CONTROLCENTER_SECRETS_URL` and `VITE_SUPABASE_URL` from
-`ui/production.env` or the build environment, and its Content-Security-Policy
-allows the browser to fetch only those origins. Set the GitHub environment
-variable `CONTROLCENTER_API_URL` to override the API origin in the workflow.
-The secrets and Supabase origins must match the API's `SecretsURL` and
-`SupabaseURL`; the console refuses configuration naming any other origin.
-Publish only browser-safe values there.
-
-The same commands work from a workstation authenticated with
-`npx wrangler login --env-file /dev/null`:
-
-```sh
-npm --prefix ui ci
-npm --prefix ui run build
-(cd ui && npx wrangler deploy --env-file /dev/null --env production)
-(cd ui && npx wrangler deployments list --env-file /dev/null --env production)
-(cd ui && npx wrangler rollback <version-id> --env-file /dev/null --env production)
-```
-
-The `staging` environment is a separate deployment on
-`controlcenter-staging.livepeer.live`, with the Worker `controlcenter-ui-staging`
-and the `controlcenter-bootstrap-staging` bucket. **Deploy UI** deploys it
-without approval whenever it would propose a production deploy. It builds with
-`npm --prefix ui run build -- --mode staging`, which reads
-[`ui/staging.env`](../ui/staging.env), then runs `wrangler versions upload` and
-`wrangler versions deploy` with `--env staging`. That pair never changes routes,
-so the GitHub `staging` environment's `CLOUDFLARE_API_TOKEN` needs only Workers
-Editor on that one Worker. The staging backend is deployed by
-livepeer/deploy-control-center for every green `main` commit, before the commit
-is proposed for production.
-
-`npx wrangler deploy --env-file /dev/null` publishes a smoke-test copy on
-`workers.dev`. It reads the same bootstrap bucket but its origin is not in
-`AllowedOrigins`, so sign-in there is expected to fail.
+`ui/production.env`, `ui/staging.env` or the build environment. The browser's
+Content Security Policy only allows requests to those origins. The secrets
+and Supabase origins must match the API's `SecretsURL` and `SupabaseURL`.
+Publish only browser-safe values in these files.
 
 The build renders [`ui/_headers.template`](../ui/_headers.template) into
 `_headers` with an enforced Content-Security-Policy
