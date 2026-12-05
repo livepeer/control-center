@@ -53,7 +53,9 @@ export function MachineReadinessBadge({ machine }: { machine: MachineReadinessSu
   // of the readiness label, which can only read unverified without reports.
   const offline = state !== 'inactive' && !machine.terminal && machine.report_state === 'stale'
   const summary = offline ? since(machine.last_observed_at) : machineStatusSummary(machine)
-  return <div className="machine-readiness"><span className={`machine-status ${state}`}><span className="status-dot" />{offline ? 'Offline' : readinessLabels[state]}</span>{summary && <span className="machine-report-state">{summary}</span>}</div>
+  // Without reports any readiness, even a blocker, is unverified: show amber.
+  const tone = offline ? 'unverified' : state
+  return <div className="machine-readiness"><span className={`machine-status ${tone}`}><span className="status-dot" />{offline ? 'Offline' : readinessLabels[state]}</span>{summary && <span className="machine-report-state">{summary}</span>}</div>
 }
 
 const reasons: Record<string, string> = {
@@ -86,7 +88,9 @@ function WorkReadiness({ view, offlineSince }: { view: MachineObservation; offli
   const inactive = state === 'inactive'
   const offline = offlineSince !== undefined && !inactive
   const title = offline ? `Offline ${since(offlineSince)}`.trim() : state === 'unverified' ? 'Work readiness unverified' : readinessLabels[state]
-  const HeadingIcon = state === 'ready' ? CircleCheck : inactive || state === 'blocked' ? CircleAlert : CircleHelp
+  // The heading reads unverified while offline; the checks below keep their states.
+  const tone = offline ? 'unverified' : state
+  const HeadingIcon = tone === 'ready' ? CircleCheck : inactive || tone === 'blocked' ? CircleAlert : CircleHelp
 
   type Check = { label: string; state: Exclude<ReadinessState, 'inactive'> | 'disabled'; detail?: string }
   const checks: Check[] = []
@@ -110,7 +114,7 @@ function WorkReadiness({ view, offlineSince }: { view: MachineObservation; offli
   }
 
   const status = { ready: 'Ready', partial: 'Partially ready', pending: 'Pending', blocked: 'Blocked', unverified: 'Unverified', disabled: 'Disabled' }
-  return <section className={`work-readiness ${state}`} aria-label="Work readiness">
+  return <section className={`work-readiness ${tone}`} aria-label="Work readiness">
     <div className="readiness-heading"><HeadingIcon size={23} aria-hidden="true" /><div><h4>{title}</h4>{offline && <p>The runtime has no fresh report, so work readiness is unverified.</p>}{inactive && <p>{view.lifecycle === 'draining' ? 'This node is draining for removal.' : 'This enrollment is retired. Cleanup evidence is shown below.'}</p>}</div></div>
     {checks.length > 0 && <ul className="readiness-checks">{checks.map(check => {
       const Icon = check.state === 'ready' ? CircleCheck : check.state === 'blocked' ? CircleAlert : check.state === 'disabled' ? Minus : CircleHelp

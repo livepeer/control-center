@@ -364,6 +364,23 @@ for (const admin of [false, true]) test(`${admin ? 'administrator' : 'owner'} se
   await expect(summary.getByRole('heading')).toHaveText('Work readiness unverified')
 })
 
+test('an offline machine with a blocker still reads amber, not red', async ({ page }) => {
+  const state = await mockMachines(page, { reportState: 'stale' })
+  // No apps assigned classifies as blocked.
+  const blocked: ReadinessEvidence = { node: { state: 'unverified' }, apps: { requested: 0, complete: true, applied: true, admitted: 0 } }
+  state.readiness = blocked
+  state.view.readiness_evidence = blocked
+  Object.assign(state.view.components[0], { fresh: false, observed_at: lastObservedAt, received_at: '2026-12-01T20:41:02Z', expires_at: '2026-12-01T20:43:00Z' })
+  await page.goto('/')
+  const badge = page.getByRole('row').filter({ hasText: 'worker-status' }).locator('.machine-status')
+  await expect(badge).toHaveText('Offline')
+  await expect(badge).toHaveClass('machine-status unverified')
+  await openRuntimeStatus(page, false)
+  const summary = page.getByRole('region', { name: 'Work readiness', exact: true })
+  await expect(summary).toHaveClass('work-readiness unverified')
+  await expect(summary.getByRole('listitem').filter({ hasText: 'Apps' }).first()).toContainText('No apps assigned')
+})
+
 test('an older detail response keeps readiness unverified', async ({ page }) => {
   await setup(page)
   const panel = page.getByRole('region', { name: 'Work readiness', exact: true })
