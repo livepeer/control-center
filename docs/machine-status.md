@@ -12,6 +12,7 @@ Machine lists and **Work readiness** share identical criteria. Fleet polls make 
 | --- | --- |
 | **Green** — Ready to receive work | Node is ready, including onchain admission when configured. All active assignments have fresh health evidence and Node confirms that the requested replicas are ready. Managed tunnels need verified ingress and a ready connector. When enabled, discovery must show a current admitted replica. |
 | **Amber** — Pending, partially ready, or unverified | Evidence is missing or expired, rollout is in progress, or only some replicas are ready. Older Runtime reports can show health or registration while admission remains pending. |
+| **Amber** — Offline since … | The Runtime has sent no report within `TunnelStatusTTL` (default `2m`). The time is its last report. Readiness stays unverified until reports resume. |
 | **Red** — Not ready or not accepting work | Confirmed blocker, no active assignments, or enrollment draining or retired. |
 
 Compare stages and timestamps for the same enrollment and app.

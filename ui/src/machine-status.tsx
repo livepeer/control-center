@@ -23,7 +23,7 @@ const readinessLabels = {
   blocked: 'Not ready to receive work',
   inactive: 'Not accepting work',
 }
-export type MachineReadinessSummary = ReadinessSnapshot & { report_state?: string; last_config_fetch_at?: string | null }
+export type MachineReadinessSummary = ReadinessSnapshot & { report_state?: string; last_observed_at?: string | null; last_config_fetch_at?: string | null }
 
 function useReadiness(snapshot: ReadinessSnapshot) {
   const { readiness_evidence: evidence, readinessRequestedAt: started } = snapshot
@@ -39,14 +39,21 @@ function useReadiness(snapshot: ReadinessSnapshot) {
   return { state: classifyReadiness(snapshot, now), age }
 }
 
+// The time of the last runtime report, for a machine whose reports stopped.
+function since(value?: string | null) { return value && Date.parse(value) > 0 ? `since ${new Date(value).toLocaleString()}` : '' }
+
 function machineStatusSummary(machine: MachineReadinessSummary) {
-  const labels: Record<string, string> = { observed: 'Runtime reporting', stale: 'Status stale', clock_uncertain: 'Clock uncertain' }
+  const labels: Record<string, string> = { observed: 'Runtime reporting', stale: `Offline ${since(machine.last_observed_at)}`.trim(), clock_uncertain: 'Clock uncertain' }
   return machine.terminal ? 'Cleanup pending' : labels[machine.report_state || ''] || (machine.last_config_fetch_at ? 'Config requested' : 'Enrolled')
 }
 
 export function MachineReadinessBadge({ machine }: { machine: MachineReadinessSummary }) {
   const { state } = useReadiness(machine)
-  return <div className="machine-readiness"><span className={`machine-status ${state}`}><span className="status-dot" />{readinessLabels[state]}</span><span className="machine-report-state">{machineStatusSummary(machine)}</span></div>
+  // A stale runtime report means the machine stopped reporting; say so instead
+  // of the readiness label, which can only read unverified without reports.
+  const offline = state !== 'inactive' && !machine.terminal && machine.report_state === 'stale'
+  const summary = offline ? since(machine.last_observed_at) : machineStatusSummary(machine)
+  return <div className="machine-readiness"><span className={`machine-status ${state}`}><span className="status-dot" />{offline ? 'Offline' : readinessLabels[state]}</span>{summary && <span className="machine-report-state">{summary}</span>}</div>
 }
 
 const reasons: Record<string, string> = {
@@ -73,11 +80,12 @@ function currentAssignment(view: MachineObservation, runner: Component | undefin
   return apps.assignments?.find(o => o.revision_id === a.revision_id && o.generation === a.generation && o.activation_generation === a.activation_generation)
 }
 
-function WorkReadiness({ view }: { view: MachineObservation }) {
+function WorkReadiness({ view, offlineSince }: { view: MachineObservation; offlineSince?: string }) {
   const { state, age } = useReadiness(view)
   const evidence = view.readiness_evidence
   const inactive = state === 'inactive'
-  const title = state === 'unverified' ? 'Work readiness unverified' : readinessLabels[state]
+  const offline = offlineSince !== undefined && !inactive
+  const title = offline ? `Offline ${since(offlineSince)}`.trim() : state === 'unverified' ? 'Work readiness unverified' : readinessLabels[state]
   const HeadingIcon = state === 'ready' ? CircleCheck : inactive || state === 'blocked' ? CircleAlert : CircleHelp
 
   type Check = { label: string; state: Exclude<ReadinessState, 'inactive'> | 'disabled'; detail?: string }
@@ -103,7 +111,7 @@ function WorkReadiness({ view }: { view: MachineObservation }) {
 
   const status = { ready: 'Ready', partial: 'Partially ready', pending: 'Pending', blocked: 'Blocked', unverified: 'Unverified', disabled: 'Disabled' }
   return <section className={`work-readiness ${state}`} aria-label="Work readiness">
-    <div className="readiness-heading"><HeadingIcon size={23} aria-hidden="true" /><div><h4>{title}</h4>{inactive && <p>{view.lifecycle === 'draining' ? 'This node is draining for removal.' : 'This enrollment is retired. Cleanup evidence is shown below.'}</p>}</div></div>
+    <div className="readiness-heading"><HeadingIcon size={23} aria-hidden="true" /><div><h4>{title}</h4>{offline && <p>The runtime has no fresh report, so work readiness is unverified.</p>}{inactive && <p>{view.lifecycle === 'draining' ? 'This node is draining for removal.' : 'This enrollment is retired. Cleanup evidence is shown below.'}</p>}</div></div>
     {checks.length > 0 && <ul className="readiness-checks">{checks.map(check => {
       const Icon = check.state === 'ready' ? CircleCheck : check.state === 'blocked' ? CircleAlert : check.state === 'disabled' ? Minus : CircleHelp
       return <li className={`readiness-check ${check.state}`} key={check.label}><Icon size={18} aria-hidden="true" /><div><div className="readiness-check-heading"><strong>{check.label}</strong><span>{status[check.state]}</span></div>{check.detail && <p>{check.detail}</p>}</div></li>
@@ -153,6 +161,11 @@ export function MachineStatus({ session, machine, authorityFailure, standalone =
   const fresh = (c?: Component) => freshObservation(c, clock)
   const runner = view?.components.find(c => c.component === 'runner'), apps = runner?.apps
   const runtime = view?.components.find(c => c.component === 'runtime')
+  // Offline is the API's verdict that the runtime report is stale, not a
+  // status refresh that failed locally; it dates from the last report.
+  const offlineSince = runtime?.received_at && !runtime.fresh && !runtime.clock_uncertain
+    ? [runtime.observed_at, runtime.received_at].filter((t): t is string => !!t && Date.parse(t) > 0).sort((a, b) => Date.parse(a) - Date.parse(b))[0] ?? ''
+    : undefined
   const diagnosis = view?.components.find(c => c.component === 'app-reconciler')
   const status = (c: Component) => !c.received_at ? 'Unreported' : c.clock_uncertain ? 'Clock uncertain' : !fresh(c) ? 'Stale — no fresh report' : !c.current ? 'Earlier rollout' : c.component === 'connector' && !alive(c.connector_expires_at, clock) ? reason('connector_observation_stale') : c.ready ? c.component === 'runner' ? 'Reporting — see assignment evidence' : 'Ready' : reason(c.reason) || 'Pending'
   function discovered(i: Instance) {
@@ -170,7 +183,7 @@ export function MachineStatus({ session, machine, authorityFailure, standalone =
     {problem && <div className="notice error" role="alert">{problem}</div>}
     {!view && !problem && <p role="status">Loading observed state…</p>}
     {view && <>
-      <WorkReadiness view={view} />
+      <WorkReadiness view={view} offlineSince={offlineSince} />
       {view.onchain && <section aria-label="Onchain operation">
         <h4>Onchain operation</h4>
         <p>Desired: {view.onchain.desired.mode} · generation {view.onchain.desired.generation}. Delivered generation: {view.onchain.delivered_generation}.</p>
