@@ -66,12 +66,16 @@ type Server struct {
 	telemetry      *telemetryState
 	telemetryReads *telemetryReader
 	reconcileWake  chan struct{}
-	activeCheck    func(context.Context, string) (bool, error)
+	// fleetRefreshWake wakes telemetry and discovery membership refreshes,
+	// which run apart from the slower per-machine configuration pass.
+	fleetRefreshWake chan struct{}
+	configPass       passTimer
+	activeCheck      func(context.Context, string) (bool, error)
 }
 
 func New(db *sql.DB, p Params, logger *slog.Logger) *Server {
 	_ = p.loadJWTKeys() // Serve startup validates this; direct embeddings fail closed when keys are unavailable.
-	s := &Server{db: db, params: p, logger: logger, build: machineconfig.Build, telemetry: newTelemetryState(), reconcileWake: make(chan struct{}, 1), client: &http.Client{
+	s := &Server{db: db, params: p, logger: logger, build: machineconfig.Build, telemetry: newTelemetryState(), reconcileWake: make(chan struct{}, 1), fleetRefreshWake: make(chan struct{}, 1), client: &http.Client{
 		Timeout:       10 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}

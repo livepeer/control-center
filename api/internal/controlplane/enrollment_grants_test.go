@@ -34,8 +34,23 @@ func TestEnrollmentIssuanceCreatesNoEnrollmentState(t *testing.T) {
 		"# TYPE control_deployment_info gauge\n" +
 		fmt.Sprintf("control_deployment_info{revision=%q,runtime_image=%q,runtime_connector_image=%q,runtime_node_image=%q} 1\n",
 			buildRevision, s.params.RuntimeImage, s.params.RuntimeConnectorImage, s.params.RuntimeNodeImage)
-	if w.Body.String() != want {
-		t.Fatalf("metrics = %q, want %q", w.Body.String(), want)
+	body := w.Body.String()
+	if !strings.HasPrefix(body, want) {
+		t.Fatalf("metrics = %q, want prefix %q", body, want)
+	}
+	// Pool usage varies with the test database; check the series exist.
+	for _, name := range []string{"max_open_connections", "open_connections", "in_use_connections", "idle_connections", "wait_count_total", "wait_duration_seconds_total", "max_idle_closed_total", "max_idle_time_closed_total", "max_lifetime_closed_total"} {
+		if !strings.Contains(body, "\ncontrol_db_"+name+" ") {
+			t.Fatalf("metrics lack control_db_%s: %q", name, body)
+		}
+	}
+	if strings.Contains(body, "control_config_reconcile_last_pass") {
+		t.Fatal("reported a configuration pass before one ran")
+	}
+	s.configPass.record(time.Unix(100, 0), time.Unix(102, 500_000_000))
+	body = request(t, s, "GET", "/metrics", "", nil).Body.String()
+	if !strings.Contains(body, "\ncontrol_config_reconcile_last_pass_seconds 2.5\n") || !strings.Contains(body, "\ncontrol_config_reconcile_last_pass_end_timestamp_seconds 102.5\n") {
+		t.Fatalf("configuration pass metrics = %q", body)
 	}
 }
 

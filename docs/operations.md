@@ -110,6 +110,8 @@ Grant requests need a fresh signature from the enrolled runtime key after Pod ch
 
 Inspect config, local admission, and handoff health separately in **Runtime status** ([machine status](machine-status.md)). Redeemer confirms tickets.
 
+The API's `/metrics` also reports the database connection pool (`control_db_*`) and the latest per-machine configuration pass (`control_config_reconcile_last_pass_seconds`, `control_config_reconcile_last_pass_end_timestamp_seconds`). Rising `control_db_wait_duration_seconds_total` means queries wait for a connection, which shows up as `keeping previous configuration` warnings and slow rollouts.
+
 Machine removal can leave pending tickets unredeemed, and forced removal revokes submission grants and stops Node early. Keep consistent backups of `/data/onchain.sqlite` with sidecars, plus separate redeemer DB and wallet backups. Recipient, chain, and controller stay immutable across re-enrollment.
 
 Private endpoints need exact `IP:port` `rpc_grants` and `redeemer_grants` for the orchestrator only (apps receive zero RPC or redemption grants or credentials). Losing onchain readiness keeps the private Node Service reachable for management and cleanup.
