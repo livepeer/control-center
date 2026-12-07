@@ -857,9 +857,10 @@ func TestPerformanceReadsRealStorage(t *testing.T) {
 	}
 }
 
-// Most of the Node's counters belong to one runner. A week's charts, drawn in
-// 42-minute steps, must count a runner that lived two minutes and a failure
-// that was counted once exactly as the totals do.
+// Most of the Node's counters belong to one runner. Charts must count a runner
+// that lived two minutes and a failure that was counted once exactly as the
+// totals do: over a week, drawn in 42-minute steps, and over six hours, where
+// each point looks back over four 90-second steps.
 func TestPerformanceChartsAddUpToTheTotals(t *testing.T) {
 	vmBinary := os.Getenv("VICTORIAMETRICS_BINARY")
 	if vmBinary == "" {
@@ -870,7 +871,8 @@ func TestPerformanceChartsAddUpToTheTotals(t *testing.T) {
 	p.TelemetryParams = enabledTelemetry(metricsURL, metricsURL)
 	s := New(nil, p, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	const week = 7 * 24 * time.Hour
-	// The clock sits on a step, so the charts end where the totals do.
+	// The clock sits on a step of both ranges, so the charts end where the
+	// totals do.
 	step := int64(metricStep(week) / time.Second)
 	now := time.Unix(time.Now().Unix()/step*step, 0)
 	s.now = func() time.Time { return now }
@@ -916,19 +918,9 @@ func TestPerformanceChartsAddUpToTheTotals(t *testing.T) {
 	get(t, metricsURL+"/internal/force_flush")
 
 	nodes := []string{telemetryNode}
-	var view telemetryPerformanceView
-	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(250 * time.Millisecond) {
-		if view = s.readPerformance(t.Context(), orchA, nodes, "7d", week, ""); float64(view.Total.Calls) > 900 {
-			break
-		}
-	}
-	encoded, _ := json.Marshal(view)
-	if view.SummaryError != "" || math.Abs(float64(view.Total.Calls)-913) > 2 || view.Total.Failed != 1 {
-		t.Fatalf("totals: %s", encoded)
-	}
 	// counted adds a chart's points up to events: each point is a rate per
 	// `per` seconds that held for one step.
-	counted := func(panels []telemetryPanel, id string, per float64, labels ...string) float64 {
+	counted := func(panels []telemetryPanel, step int64, id string, per float64, labels ...string) float64 {
 		t.Helper()
 		for _, panel := range panels {
 			if panel.ID != id {
@@ -954,49 +946,67 @@ func TestPerformanceChartsAddUpToTheTotals(t *testing.T) {
 				return sum
 			}
 		}
-		t.Fatalf("panel %s has no series %v: %s", id, labels, encoded)
+		t.Fatalf("panel %s has no series %v", id, labels)
 		return 0
 	}
-	for _, c := range []struct {
-		id     string
-		per    float64
-		labels []string
-		want   float64
-	}{
-		{"calls", 1, []string{"app", "alpha"}, 913},
-		{"outcomes", 1, []string{"outcome", "success"}, 912},
-		{"outcomes", 1, []string{"outcome", "error"}, 1},
-		{"session_ends", 60, []string{"reason", "client_stop"}, 356},
-		{"session_ends", 60, []string{"reason", "billing_error"}, 1},
-		{"payment_failures", 60, []string{"operation", "charge", "outcome", "timeout"}, 1},
-	} {
-		if got := counted(view.Panels, c.id, c.per, c.labels...); math.Abs(got-c.want) > 0.01*c.want+0.01 {
-			t.Errorf("%s %v adds up to %g, want %g", c.id, c.labels, got, c.want)
+	// Every sample lies in the last three hours, so both ranges hold the same
+	// totals. The events that happened once lie 30, 50 and 70 minutes back:
+	// on, a third of the way past and two thirds past a 90-second step.
+	for _, read := range []struct {
+		name string
+		span time.Duration
+	}{{"7d", week}, {"6h", 6 * time.Hour}} {
+		var view telemetryPerformanceView
+		for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(250 * time.Millisecond) {
+			if view = s.readPerformance(t.Context(), orchA, nodes, read.name, read.span, ""); float64(view.Total.Calls) > 900 {
+				break
+			}
 		}
-	}
-	// The one failed call shows in the step it happened in: 1 of that step's calls.
-	failed := 0.0
-	for _, panel := range view.Panels {
-		if panel.ID == "failed_share" && len(panel.Series) == 1 {
-			for _, value := range panel.Series[0].Values {
-				if v := float64(value); !math.IsNaN(v) {
-					failed = max(failed, v)
+		encoded, _ := json.Marshal(view)
+		if view.SummaryError != "" || math.Abs(float64(view.Total.Calls)-913) > 2 || view.Total.Failed != 1 {
+			t.Fatalf("%s totals: %s", read.name, encoded)
+		}
+		for _, c := range []struct {
+			id     string
+			per    float64
+			labels []string
+			want   float64
+		}{
+			{"calls", 1, []string{"app", "alpha"}, 913},
+			{"outcomes", 1, []string{"outcome", "success"}, 912},
+			{"outcomes", 1, []string{"outcome", "error"}, 1},
+			{"session_ends", 60, []string{"reason", "client_stop"}, 356},
+			{"session_ends", 60, []string{"reason", "billing_error"}, 1},
+			{"payment_failures", 60, []string{"operation", "charge", "outcome", "timeout"}, 1},
+		} {
+			if got := counted(view.Panels, view.Step, c.id, c.per, c.labels...); math.Abs(got-c.want) > 0.01*c.want+0.01 {
+				t.Errorf("%s: %s %v adds up to %g, want %g", read.name, c.id, c.labels, got, c.want)
+			}
+		}
+		// The one failed call shows where it happened, as a small share of
+		// the calls counted with it.
+		failed := 0.0
+		for _, panel := range view.Panels {
+			if panel.ID == "failed_share" && len(panel.Series) == 1 {
+				for _, value := range panel.Series[0].Values {
+					if v := float64(value); !math.IsNaN(v) {
+						failed = max(failed, v)
+					}
 				}
 			}
 		}
-	}
-	if failed <= 0 || failed > 0.02 {
-		t.Errorf("failed share peaks at %g: %s", failed, encoded)
-	}
+		if failed <= 0 || failed > 0.05 {
+			t.Errorf("%s: failed share peaks at %g: %s", read.name, failed, encoded)
+		}
 
-	// A machine's own chart of app calls counts the same way.
-	machine := s.readMachineMetrics(t.Context(), Machine{NodeID: telemetryNode, OrchestratorAddress: orchA}, "7d", week)
-	encoded, _ = json.Marshal(machine)
-	if got := counted(machine.Panels, "app_calls", 1, "app", "alpha", "outcome", "success"); math.Abs(got-912) > 9 {
-		t.Errorf("a machine's successful calls add up to %g", got)
-	}
-	if got := counted(machine.Panels, "app_calls", 1, "app", "alpha", "outcome", "error"); math.Abs(got-1) > 0.02 {
-		t.Errorf("a machine's failed calls add up to %g", got)
+		// A machine's own chart of app calls counts the same way.
+		machine := s.readMachineMetrics(t.Context(), Machine{NodeID: telemetryNode, OrchestratorAddress: orchA}, read.name, read.span)
+		if got := counted(machine.Panels, machine.Step, "app_calls", 1, "app", "alpha", "outcome", "success"); math.Abs(got-912) > 9 {
+			t.Errorf("%s: a machine's successful calls add up to %g", read.name, got)
+		}
+		if got := counted(machine.Panels, machine.Step, "app_calls", 1, "app", "alpha", "outcome", "error"); math.Abs(got-1) > 0.02 {
+			t.Errorf("%s: a machine's failed calls add up to %g", read.name, got)
+		}
 	}
 }
 

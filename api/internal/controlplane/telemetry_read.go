@@ -40,7 +40,7 @@ const (
 	telemetryMaxSeries        = 20
 	telemetryMetricPoints     = 240
 	telemetryMinStep          = 30 * time.Second // the vmagent scrape interval
-	telemetryRateWindow       = 5 * time.Minute
+	telemetryRateWindow       = 5 * time.Minute  // shortest time a chart point looks back over
 	telemetryMaxResponseBytes = 10 << 20
 	telemetryLogLines         = 200
 	telemetryMaxLogLines      = 500
@@ -404,7 +404,10 @@ func metricsFilter(labels ...string) string {
 // error on its own and does not fail the others. When nodes is set, series
 // for any other node_id are dropped.
 func (s *Server) metricPanels(ctx context.Context, limit chan struct{}, panels []telemetryMetricPanel, filter string, grid telemetryGrid, nodes map[string]bool, diagnostics, node string) []telemetryPanel {
-	seconds := strconv.FormatInt(max(grid.step, int64(telemetryRateWindow/time.Second)), 10)
+	// The window is a whole number of steps, so that every event is counted
+	// in the same number of points and a chart of counts adds up exactly.
+	least := int64(telemetryRateWindow / time.Second)
+	seconds := strconv.FormatInt((least+grid.step-1)/grid.step*grid.step, 10)
 	window := strings.NewReplacer("{window}", seconds+"s", "{seconds}", seconds)
 	result := make([]telemetryPanel, len(panels))
 	var wg sync.WaitGroup
