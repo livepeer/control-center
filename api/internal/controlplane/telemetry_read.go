@@ -405,7 +405,7 @@ func metricsFilter(labels ...string) string {
 // for any other node_id are dropped.
 func (s *Server) metricPanels(ctx context.Context, limit chan struct{}, panels []telemetryMetricPanel, filter string, grid telemetryGrid, nodes map[string]bool, diagnostics, node string) []telemetryPanel {
 	// The window is a whole number of steps, so that every event is counted
-	// in the same number of points and a chart of counts adds up exactly.
+	// in the same number of points.
 	least := int64(telemetryRateWindow / time.Second)
 	seconds := strconv.FormatInt((least+grid.step-1)/grid.step*grid.step, 10)
 	window := strings.NewReplacer("{window}", seconds+"s", "{seconds}", seconds)

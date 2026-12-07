@@ -860,7 +860,8 @@ func TestPerformanceReadsRealStorage(t *testing.T) {
 // Most of the Node's counters belong to one runner. Charts must count a runner
 // that lived two minutes and a failure that was counted once exactly as the
 // totals do: over a week, drawn in 42-minute steps, and over six hours, where
-// each point looks back over four 90-second steps.
+// each point looks back over four 90-second steps. The events lie away from
+// the ends of the six-hour range, where a moving average is only partly drawn.
 func TestPerformanceChartsAddUpToTheTotals(t *testing.T) {
 	vmBinary := os.Getenv("VICTORIAMETRICS_BINARY")
 	if vmBinary == "" {

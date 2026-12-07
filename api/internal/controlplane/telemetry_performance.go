@@ -41,7 +41,13 @@ const failedCallOutcomes = `outcome=~"error|transport_error|stream_error"`
 // it divides by the time between a series' own samples in the window, so a
 // runner that lived two minutes weighs as if it had lasted the whole window,
 // and it sees nothing in a counter that appears at 1 and never moves again.
-// Counted this way, a chart adds up to the totals above it.
+// Counted this way, every event weighs the same wherever it falls. A point
+// covers one chart step on the 24-hour and 7-day ranges, so those charts add
+// up to the totals above them. On the shorter ranges a point is a moving
+// average over several steps, as it was with rate(): single scrapes would be
+// too noisy to read. That spreads an event over the minutes after it, so the
+// newest minutes are only partly drawn and the minutes just before the range
+// still show at its start.
 //
 // The per-app charts all draw the same apps: the eight with the most calls in
 // any window of the range. A chart that picked its own top apps could show an
