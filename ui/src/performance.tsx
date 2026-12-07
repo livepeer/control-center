@@ -19,7 +19,7 @@ type Stat = {
 }
 type PerformanceView = Grid & { orchestrator_address: string; app?: string; total: Stat; apps: (Stat & { app: string; selectable: boolean })[]; apps_truncated?: boolean; machines: (Stat & { node_id: string })[]; machines_truncated?: boolean; summary_error?: string; panels: Panel[] }
 type NodeEvent = { time: string; node_id: string; level?: string; event: string; message?: string; operation?: string; outcome?: string; reason?: string; error_kind?: string; app?: string; app_id?: string; runner_id?: string; session_id?: string }
-type EventsView = { range: string; start: number; end: number; events: NodeEvent[]; limit_reached: boolean; machines_truncated?: boolean; app_ids_unavailable?: boolean }
+type EventsView = { range: string; start: number; end: number; events: NodeEvent[]; limit_reached: boolean; machines_truncated?: boolean; app_ids_incomplete?: boolean }
 type SessionView = { session_id: string; start: number; end: number; lines: (LogLine & { node_id: string })[]; limit_reached: boolean; machines_truncated?: boolean }
 const partial = 'This covers your 100 newest machines.'
 type Machines = { node_id: string; hostname: string }[]
@@ -168,8 +168,10 @@ export function FleetPerformance({ session, address, machines, authorityFailure 
     const colors = appColors(data)
     const one = data.app ? colors.get(data.app)! : null
     const panel = (id: string) => data.panels.find(p => p.id === id)
-    // Apps were left out of the charts when their calls are summed as the rest.
-    const left = !!panel('calls')?.series?.some(isRest)
+    // Apps were left out of the charts when their calls are summed as the
+    // rest. Should the Calls chart itself have failed, the app table tells:
+    // more apps served calls in the range than a chart draws.
+    const left = !!panel('calls')?.series?.some(isRest) || data.apps.filter(a => (a.calls ?? 0) >= 0.5).length > slots.length
     return {
       calls: appSeries(panel('calls'), colors, false),
       failed: appSeries(panel('failed_share'), colors, left),
@@ -283,7 +285,7 @@ function NodeEvents({ session, address, range, app, names, onSession, authorityF
       </table></div>)}
     {data?.limit_reached && <p className="chart-note">Showing the newest {data.events.length} events. Narrow the time range or choose an app to see older ones.</p>}
     {data?.machines_truncated && <p className="chart-note">{partial}</p>}
-    {data?.app_ids_unavailable && <p className="chart-note">Some of this app’s events may be missing right now: those that name only its app ID could not be matched.</p>}
+    {data?.app_ids_incomplete && <p className="chart-note">Some of this app’s events may be missing: not all of those that name only its app ID could be matched.</p>}
   </section>
 }
 

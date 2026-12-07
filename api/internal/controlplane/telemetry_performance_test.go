@@ -75,6 +75,7 @@ type performanceUpstream struct {
 	requests []url.URL
 	fail     string
 	nodes    []string
+	appIDs   []string // app IDs answered for an app; a default list when nil
 	delay    time.Duration
 	inflight int
 	peak     int
@@ -83,7 +84,7 @@ type performanceUpstream struct {
 func (u *performanceUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	u.mu.Lock()
 	u.requests = append(u.requests, *r.URL)
-	fail, nodes, delay := u.fail, u.nodes, u.delay
+	fail, nodes, delay, appIDs := u.fail, u.nodes, u.delay, u.appIDs
 	u.inflight++
 	u.peak = max(u.peak, u.inflight)
 	u.mu.Unlock()
@@ -106,6 +107,10 @@ func (u *performanceUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		}
 		current, previous := 100.0, 80.0
 		switch {
+		case strings.Contains(query, "livepeer_runner_registered") && appIDs != nil:
+			for _, id := range appIDs {
+				add(fmt.Sprintf(`"app_id":%q`, id), 1)
+			}
 		case strings.Contains(query, "livepeer_runner_registered"):
 			add(`"app_id":"id-2"`, 1)
 			add(`"app_id":"id-1"`, 1)
@@ -396,8 +401,9 @@ func TestFleetEventsAndSessionReadBoundaries(t *testing.T) {
 		!strings.HasSuffix(requests[0].Query().Get("extra_filters[]"), `",app="we\"ird\\app"}`) || !strings.HasPrefix(requests[0].Query().Get("extra_filters[]"), `{orchestrator="`+orchA+`",node_id=~"`) {
 		t.Fatalf("app ID query %v", requests)
 	}
-	if strings.Contains(w.Body.String(), "app_ids_unavailable") {
-		t.Fatal("app IDs reported missing although they were read", w.Body.String())
+	// One of the app's IDs was unusable, and the view says so.
+	if !strings.Contains(w.Body.String(), `"app_ids_incomplete":true`) {
+		t.Fatal("an unusable app ID was left out without saying so", w.Body.String())
 	}
 	if got, want := requests[1].Query().Get("query"), nodeEventStream+" | "+nodeEventUnpack+" | filter "+nodeEventFilter+
 		` level:in("WARN", "ERROR") (app:="we\"ird\\app" or app_id:in("id-1", "id-2"))`+tail; got != want || !scoped(requests[1].Query()) {
@@ -408,7 +414,7 @@ func TestFleetEventsAndSessionReadBoundaries(t *testing.T) {
 	w = request(t, s, "GET", events(orchA, "&app=alpha"), "session-a", nil)
 	requireStatus(t, w, 200)
 	// The view says that events naming only an app ID are missing.
-	if !strings.Contains(w.Body.String(), `"app_ids_unavailable":true`) {
+	if !strings.Contains(w.Body.String(), `"app_ids_incomplete":true`) {
 		t.Fatal("missing app IDs not reported", w.Body.String())
 	}
 	requests = upstream.take()
@@ -416,6 +422,28 @@ func TestFleetEventsAndSessionReadBoundaries(t *testing.T) {
 		t.Fatal("event query without app IDs", got)
 	}
 	upstream.set(func(u *performanceUpstream) { u.fail = "" })
+	// With every ID usable the view is complete; past the limit it is not,
+	// and only the first hundred IDs are matched.
+	upstream.set(func(u *performanceUpstream) { u.appIDs = []string{"id-1", "id-2", ""} })
+	w = request(t, s, "GET", events(orchA, "&app=alpha"), "session-a", nil)
+	requireStatus(t, w, 200)
+	if strings.Contains(w.Body.String(), "app_ids_incomplete") {
+		t.Fatal("app IDs reported incomplete although all were used", w.Body.String())
+	}
+	many := make([]string, telemetryMaxAppIDs+1)
+	for i := range many {
+		many[i] = fmt.Sprintf("id-%03d", i)
+	}
+	upstream.set(func(u *performanceUpstream) { u.appIDs = many })
+	upstream.take()
+	w = request(t, s, "GET", events(orchA, "&app=alpha"), "session-a", nil)
+	requireStatus(t, w, 200)
+	requests = upstream.take()
+	if got := requests[len(requests)-1].Query().Get("query"); !strings.Contains(w.Body.String(), `"app_ids_incomplete":true`) ||
+		strings.Count(got, `"id-`) != telemetryMaxAppIDs || strings.Contains(got, `"id-100"`) {
+		t.Fatal("app IDs past the limit", w.Body.String(), got)
+	}
+	upstream.set(func(u *performanceUpstream) { u.appIDs = nil })
 	if !strings.Contains(logs.String(), "view=node_events user_id="+ownerA+" orchestrator="+orchA+" range=1h app_filter=true problems=true") || strings.Contains(logs.String(), "ird") {
 		t.Fatal("event read audit", logs.String())
 	}

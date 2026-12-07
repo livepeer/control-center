@@ -331,13 +331,24 @@ test('app performance says what is unavailable and what is empty', async ({ page
   // With a working summary and nothing served, the tables say so.
   state.performanceBody = { ...state.performanceBody, summary_error: undefined }
   state.eventsFailure = undefined
-  state.eventsBody = { ...events('6h', true), events: [], app_ids_unavailable: true }
+  state.eventsBody = { ...events('6h', true), events: [], app_ids_incomplete: true }
   await view.getByRole('button', { name: 'Refresh' }).first().click()
   await expect(view).toContainText('No app served a call in this range or the one before.')
   await expect(view).toContainText('No machine served a call in this range or the one before.')
   await view.getByRole('region', { name: 'Node events' }).getByRole('button', { name: 'Refresh' }).click()
   await expect(view.getByRole('region', { name: 'Node events' })).toContainText('No warnings or errors in this range.')
-  await expect(view.getByRole('region', { name: 'Node events' })).toContainText('Some of this app’s events may be missing right now')
+  await expect(view.getByRole('region', { name: 'Node events' })).toContainText('Some of this app’s events may be missing')
+
+  // The Calls chart failed, so nothing says how many apps it left out. Nine
+  // apps served calls, one more than a chart draws: the other charts still say so.
+  const full = performance('6h', '')
+  state.performanceBody = { ...full, apps: Array.from({ length: 9 }, (_, i) => ({ app: `busy-${i}`, selectable: true, ...stat(100, 100, 1, 1, 0.1, 0.1, 1, 1) })),
+    panels: full.panels.map(panel => panel.id === 'calls' ? { id: 'calls', series: [], error: 'unavailable' } : panel) }
+  await view.getByRole('button', { name: 'Refresh' }).first().click()
+  const figure = (title: string) => view.locator('figure').filter({ has: page.getByRole('heading', { name: title, exact: true }) })
+  await expect(figure('Calls')).toContainText('Unavailable right now.')
+  await expect(figure('Failed calls')).toContainText('More series exist than are shown.')
+  await expect(figure('Time to first response')).toContainText('More series exist than are shown.')
 })
 
 test('app performance fits a phone screen', async ({ page }) => {

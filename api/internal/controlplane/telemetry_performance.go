@@ -186,9 +186,9 @@ type telemetryEventsView struct {
 	Events              []telemetryNodeEvent `json:"events"`
 	LimitReached        bool                 `json:"limit_reached"`
 	MachinesTruncated   bool                 `json:"machines_truncated,omitempty"`
-	// AppIDsUnavailable says that the app's IDs could not be read, so events
-	// that name only an app ID are missing from an app's events.
-	AppIDsUnavailable bool `json:"app_ids_unavailable,omitempty"`
+	// AppIDsIncomplete says that not all of the app's IDs could be used, so
+	// events that name only an app ID may be missing from an app's events.
+	AppIDsIncomplete bool `json:"app_ids_incomplete,omitempty"`
 }
 
 type telemetrySessionLine struct {
@@ -440,28 +440,36 @@ func (s *Server) fleetEvents(w http.ResponseWriter, r *http.Request) {
 	respond(w, http.StatusOK, view)
 }
 
-// appIDs lists the IDs under which an app's runners registered in the range.
-// Some events name only the app ID, so they are matched through it.
-func (s *Server) appIDs(ctx context.Context, orchestrator string, nodes []string, app string, span time.Duration, now time.Time) ([]string, error) {
+// appIDs lists the IDs under which an app's runners registered in the range,
+// quoted. Some events name only the app ID, so they are matched through it.
+// The list is complete unless an ID was unusable or there were too many.
+func (s *Server) appIDs(ctx context.Context, orchestrator string, nodes []string, app string, span time.Duration, now time.Time) (ids []string, complete bool, err error) {
 	body, err := s.telemetryQuery(ctx, s.params.TelemetryMetricsURL, "/api/v1/query", url.Values{
 		"query": {`count by (app_id) (last_over_time(livepeer_runner_registered[` + strconv.FormatInt(int64(span/time.Second), 10) + `s]))`},
 		"time":  {strconv.FormatInt(now.Unix(), 10)}, "extra_filters[]": {fleetMetricsFilter(orchestrator, nodes, app)},
 	})
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	samples, err := instantVector(body)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	var ids []string
+	complete = true
 	for _, sample := range samples {
-		if id := sample.metric["app_id"]; id != "" && utf8.ValidString(id) && !strings.ContainsFunc(id, func(r rune) bool { return !strconv.IsPrint(r) }) {
+		switch id := sample.metric["app_id"]; {
+		case id == "":
+		case !utf8.ValidString(id) || strings.ContainsFunc(id, func(r rune) bool { return !strconv.IsPrint(r) }):
+			complete = false
+		default:
 			ids = append(ids, strconv.Quote(id))
 		}
 	}
 	slices.Sort(ids)
-	return ids[:min(len(ids), telemetryMaxAppIDs)], nil
+	if len(ids) > telemetryMaxAppIDs {
+		ids, complete = ids[:telemetryMaxAppIDs], false
+	}
+	return ids, complete, nil
 }
 
 // readNodeEvents reads the newest Node events of one orchestrator's machines.
@@ -477,11 +485,11 @@ func (s *Server) readNodeEvents(ctx context.Context, orchestrator string, nodes 
 	}
 	if app != "" {
 		match := "app:=" + strconv.Quote(app)
-		ids, err := s.appIDs(ctx, orchestrator, nodes, app, span, now)
+		ids, complete, err := s.appIDs(ctx, orchestrator, nodes, app, span, now)
+		// Events that carry the app's name are always found. The view says
+		// when others may be missing.
+		view.AppIDsIncomplete = !complete
 		if err != nil {
-			// Events that carry the app's name are still found, and the view
-			// says that the others are missing.
-			view.AppIDsUnavailable = true
 			s.telemetryWarn("events_read", telemetryReadFailure(err), "", "telemetry storage read failed", "panel", "app_ids")
 		} else if len(ids) > 0 {
 			match = "(" + match + " or app_id:in(" + strings.Join(ids, ", ") + "))"
