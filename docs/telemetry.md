@@ -131,13 +131,16 @@ The operator secrets service can run on a host of its own, outside the fleet. Th
 
 ## Operator views
 
-The console shows a machine's metrics and logs below its status (**View status**, and **Runtime status** in **Administration → Machine fleet**). **Fleet metrics**, below the machine list, compares every machine of the selected orchestrator. The charts load only when one of these views opens.
+The console shows a machine's metrics and logs below its status (**View status**, and **Runtime status** in **Administration → Machine fleet**). **Fleet metrics**, below the machine list, compares every machine of the selected orchestrator. **View app performance** opens [app performance](#app-performance) for the orchestrator. The charts load only when one of these views opens.
 
 | Endpoint | Readers | Returns |
 | --- | --- | --- |
 | `GET /api/machines/<NODE_ID>/telemetry/metrics?range=` | Members of the enrolling orchestrator, and administrators | Host CPU, memory, root disk, network, load and stalled time; the 20 busiest pods by CPU and memory; container restarts; app calls; ingress requests. `range` is `1h`, `6h` (default), `24h` or `7d`. |
 | `GET /api/machines/<NODE_ID>/telemetry/logs?range=&source=&q=&limit=` | Same | The newest matching lines (`limit`, 200 by default, at most 500) and line counts by source. `range` is `15m`, `1h` (default), `6h` or `24h`. |
 | `GET /api/machines/telemetry?orchestrator_address=&range=` | Members of that orchestrator | Per machine, for up to 100 machines: CPU, memory and root disk over `range`; and, as of now, seconds since it last reported, network receive and send rates (5-minute average), and container restarts and OOM kills in the last hour |
+| `GET /api/machines/telemetry/performance?orchestrator_address=&range=&app=` | Same | [App performance](#app-performance): calls, failed calls and latency over `range` and over the same span before it, in total, by app and by machine, with charts. `range` as for the fleet. |
+| `GET /api/machines/telemetry/events?orchestrator_address=&range=&app=&problems=` | Same | The newest 200 [Node events](#app-performance) of the orchestrator's machines. `range` is `15m`, `1h` (default), `6h` or `24h`; `problems=true` keeps only warnings and errors. |
+| `GET /api/machines/telemetry/session?orchestrator_address=&session_id=&at=` | Same | Up to 500 log lines that name a session, oldest first, in the 6 hours around `at` (Unix seconds, in the last 31 days) or, without it, the 6 hours up to now |
 
 Anyone else gets the same `404` as for an unknown machine, or `403` for another orchestrator's fleet. With `TelemetryEnabled = false` the endpoints return `404` `telemetry_disabled`.
 
@@ -145,7 +148,20 @@ Anyone else gets the same `404` as for an unknown machine, or `403` for another 
 - **Log filters:** `source` is `system`, `app`, `host` or `event`. `q` is matched literally, ignoring case: at most 256 characters on one line, with ranges up to `6h`.
 - **Machine text:** machines control the labels and lines they push. Responses keep only each chart's own labels, remove terminal escape sequences, control characters and bidirectional formatting, and cap each chart at 20 series and each message at 4096 characters. The console renders this text only as plain text.
 - **Limits:** each user may make up to 10 reads in a burst, then one every 2 seconds (`429` with `Retry-After`). Each API replica runs 4 reads at a time (`503` `telemetry_busy`), and each read makes at most 4 storage queries at a time, with a 10-second storage timeout and a 10 MiB response cap.
-- **Audit:** API logs record each read as `telemetry read`, with the view, user, machine or orchestrator, range, log source, and whether there was a search. The search text is never logged.
+- **Audit:** API logs record each read as `telemetry read`, with the view, user, machine or orchestrator, range, log source, and whether there was a search or an app filter. The search text, app names and session IDs are never logged.
+
+### App performance
+
+The page at `/orchestrators/<ADDRESS>/performance` shows how an orchestrator's apps served calls, as counted by the Node on each of its machines, and what was failing behind them.
+
+- **Measures:** calls; failed calls; and the 95th percentile (p95) of the time to the first response and of the call's duration. Each is read for the whole range and for the same span just before it, so a week is compared with the week before. Metrics retention must cover twice the longest range.
+- **Failed calls:** calls that ended as `error`, `transport_error` or `stream_error`, as a share of all calls. Calls that were refused, awaited payment or were cancelled by the client count as calls, not as failures. Grafana's **Apps and sessions** uses the same rule.
+- **Marked changes:** the console marks a change better or worse when the failed share moves by a percentage point or more (with at least 5 failed calls in either period), or a p95 time moves by a quarter or more and by at least 50 ms. Smaller changes are shown unmarked.
+- **By app and by machine:** up to 50 apps, busiest first, and every listed machine that served a call in either period. Choosing an app narrows the totals, machines, charts and events to it; the app list always shows every app.
+- **Charts:** calls, failed share and latency by app; calls by outcome; stream traffic; and, per minute, failed requests to runners, session ends by reason, stream errors and failed payments. Eight apps are drawn; rates of the others are summed into one series, while their shares and times are left out.
+- **Node events:** the Node's `runner_*`, `session_*`, `proxy_*` and `payment_*` log events and payments that did not succeed, newest first, with the machine, app, runner and session. An app's events are matched by its name and by the app IDs its runners registered under in the range, because a failed request to a runner names only the app ID.
+- **Session log:** every log line of the orchestrator's machines that holds the session ID as a whole word: the Node's lines, app output while `TelemetryAppLogsEnabled` is on, host logs and Kubernetes events. A session ID is 6 to 128 letters, digits, hyphens or underscores. The Node logs a session's end and its failures, not each stage of a job.
+- **Scoping:** storage limits every query to the orchestrator and to the node IDs of the machines the console lists for it, so data from machines it no longer lists is left out. An app name is matched exactly as a quoted label value: printable text of up to 128 characters.
 
 ## Diagnose telemetry
 
@@ -165,7 +181,7 @@ Storage errors log once per minute per kind and reason, with a count of suppress
 | `401` all machines | Signing key ID and public keys after [key rotation](discovery-auth.md#rotate-signing-keys) |
 | `503` `upstream_unavailable` | `victoriametrics` and `victorialogs` running on `telemetry` network |
 | `upstream_rejected` | API logs for storage error response |
-| Operator charts or logs unavailable | API logs `telemetry storage read failed` with kind `metrics_read`, `logs_read` or `fleet_read` and a reason (`timeout`, `status_<code>`, `too_large`, `decode`, `connection`); then `victoriametrics` and `victorialogs` health |
+| Operator charts or logs unavailable | API logs `telemetry storage read failed` with kind `metrics_read`, `logs_read`, `fleet_read`, `performance_read`, `events_read` or `session_read` and a reason (`timeout`, `status_<code>`, `too_large`, `decode`, `connection`); then `victoriametrics` and `victorialogs` health |
 | No telemetry | `host-telemetry` in installed software on status page, or rerun bootstrap with `--upgrade-runtime` (plain reruns keep older images), then inspect Pod and pipeline dashboard |
 
 ```sh

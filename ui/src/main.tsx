@@ -13,7 +13,7 @@ import { OrchestratorBlocklistPage, orchestratorBlocklistPath } from './orchestr
 import { OrchestratorRetirementPage, adminOrchestratorsPath, retiredOrchestratorsPath } from './orchestrator-retirement'
 import { clearInvitation, pendingInvitation } from './orchestrator-members'
 import { MachineStatus, MachineReadinessBadge, type MachineReadinessSummary } from './machine-status'
-import { FleetTelemetry, MachineTelemetry } from './telemetry-lazy'
+import { FleetPerformance, FleetTelemetry, MachineTelemetry } from './telemetry-lazy'
 
 type AuthConfig = { supabase_url: string; supabase_publishable_key: string }
 type OperatorConfig = { public_api_url: string; secrets_url: string }
@@ -27,9 +27,14 @@ function orchestratorMachineView(pathname: string) {
   return match ? { address: match[1].toLowerCase(), nodeID: match[2] } : null
 }
 
+function orchestratorPerformanceView(pathname: string) {
+  const match = /^\/orchestrators\/(0x[a-fA-F0-9]{40})\/performance\/?$/.exec(pathname)
+  return match ? { address: match[1].toLowerCase() } : null
+}
+
 function consolePage(destination: string) {
   const path = destination.split('?')[0]
-  return fleetMachineView(path) || orchestratorMachineView(path) || path === retiredOrchestratorsPath || path === adminOrchestratorsPath || path === orchestratorBlocklistPath
+  return fleetMachineView(path) || orchestratorMachineView(path) || orchestratorPerformanceView(path) || path === retiredOrchestratorsPath || path === adminOrchestratorsPath || path === orchestratorBlocklistPath
 }
 
 function rememberConsolePage(destination = '') {
@@ -172,6 +177,17 @@ function OrchestratorMachineStatusPage({ session, address, nodeID }: { session: 
   </>
 }
 
+function OrchestratorPerformancePage({ session, address }: { session: Session; address: string }) {
+  const { machines, problem } = useOrchestratorMachines(session, address)
+  return <>
+    <a href={`/?orchestrator_address=${address}#machines`} className="button fleet-action"><ArrowLeft size={15} aria-hidden="true" />Back to your machines</a>
+    {problem && <Notice>{problem}</Notice>}
+    {machines ? <Suspense fallback={<p className="muted" role="status">Loading performance…</p>}>
+      <FleetPerformance session={session} address={address} machines={machines} />
+    </Suspense> : !problem && <p className="notice" role="status">Loading performance…</p>}
+  </>
+}
+
 function MachineConsole({ session, address, authorityFailure }: { session: Session; address: string; authorityFailure: (error: unknown) => void }) {
   const [config, setConfig] = useState<OperatorConfig | null>(null)
   const [enrollment, setEnrollment] = useState<(Enrollment & OperatorConfig) | null>(null)
@@ -234,6 +250,7 @@ function MachineConsole({ session, address, authorityFailure }: { session: Sessi
         {!!machines?.length && <details className="machine-panel fleet-panel" onToggle={event => setFleetOpen(event.currentTarget.open)}><summary>Fleet metrics</summary>
           {fleetOpen && <Suspense fallback={<p className="muted" role="status">Loading fleet metrics…</p>}><FleetTelemetry session={session} address={address} machines={machines} authorityFailure={authorityFailure} /></Suspense>}
         </details>}
+        {!!machines?.length && <p className="performance-entry"><a className="button fleet-action" href={`/orchestrators/${address}/performance`}>View app performance<ArrowRight size={15} aria-hidden="true" /></a><span className="table-note">Calls, failures and latency by app and machine, with the sessions behind them.</span></p>}
       </section>
       {config && <OperatorSecrets session={session} origin={config.secrets_url} address={address} authorityFailure={authorityFailure} />}
   </>
@@ -243,6 +260,7 @@ function Dashboard({ client, session, invitation, dismissInvitation }: { client:
   const [logoutProblem, setLogoutProblem] = useState('')
   const machineView = fleetMachineView(window.location.pathname)
   const orchestratorMachine = orchestratorMachineView(window.location.pathname)
+  const performancePage = orchestratorPerformanceView(window.location.pathname)
   const adminOrchestrators = window.location.pathname === adminOrchestratorsPath
   const retirementPage = adminOrchestrators || window.location.pathname === retiredOrchestratorsPath
   const blocklistPage = window.location.pathname === orchestratorBlocklistPath
@@ -255,12 +273,13 @@ function Dashboard({ client, session, invitation, dismissInvitation }: { client:
     {logoutProblem && <Notice>{logoutProblem}</Notice>}
     {overview}
     {orchestratorMachine ? <OrchestratorMachineStatusPage key={session.user.id} session={session} {...orchestratorMachine} />
+      : performancePage ? <OrchestratorPerformancePage key={session.user.id} session={session} {...performancePage} />
       : blocklistPage ? <OrchestratorBlocklistPage key={session.user.id} session={session} />
       : retirementPage ? <OrchestratorRetirementPage session={session} admin={adminOrchestrators} />
         : <Administration key={session.user.id} session={session} machineView={machineView} />}
     <footer className="dashboard-footer"><span>LIVEPEER / CONTROL CENTER</span><span>YOUR MACHINES. OPEN POSSIBILITIES.</span></footer>
   </main>
-  return <div className="console">{machineView || orchestratorMachine || retirementPage || blocklistPage ? <>{header()}{content()}</> :
+  return <div className="console">{machineView || orchestratorMachine || performancePage || retirementPage || blocklistPage ? <>{header()}{content()}</> :
     <OrchestratorWorkspace session={session} invitation={invitation} clearInvitation={dismissInvitation} header={header}>
       {(address, authorityFailure) => content(address && <MachineConsole key={`${session.user.id}:${address}`} session={session} address={address} authorityFailure={authorityFailure} />)}
     </OrchestratorWorkspace>

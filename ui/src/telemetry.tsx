@@ -10,31 +10,31 @@ import './telemetry.css'
 // text, and this module shows it only as React text or on a canvas, never as
 // HTML. This module is loaded on demand, with uPlot, when a view opens.
 
-type Series = { labels: Record<string, string>; values: (number | null)[] }
-type Panel = { id: string; series: Series[] | null; truncated?: boolean; error?: string }
-type Grid = { range: string; start: number; end: number; step: number }
+export type Series = { labels: Record<string, string>; values: (number | null)[] }
+export type Panel = { id: string; series: Series[] | null; truncated?: boolean; error?: string }
+export type Grid = { range: string; start: number; end: number; step: number }
 type MetricsView = Grid & { node_id: string; panels: Panel[] }
-type LogLine = { time: string; message: string; source?: string; namespace?: string; pod?: string; container?: string; truncated?: boolean }
+export type LogLine = { time: string; message: string; source?: string; namespace?: string; pod?: string; container?: string; truncated?: boolean }
 type LogsView = Grid & { node_id: string; volume: Series[]; volume_error?: string; lines: LogLine[]; limit_reached: boolean }
 type FleetMachine = { node_id: string; last_seen_seconds: number | null; restarts_1h: number | null; oom_kills_1h: number | null; network_in_bytes_per_second: number | null; network_out_bytes_per_second: number | null }
 type FleetView = Grid & { orchestrator_address: string; panels: Panel[]; machines: FleetMachine[]; machines_truncated?: boolean; snapshot_error?: string }
-type Authority = (error: APIError) => void
+export type Authority = (error: APIError) => void
 
-const metricRanges = [['1h', 'Last hour'], ['6h', 'Last 6 hours'], ['24h', 'Last 24 hours'], ['7d', 'Last 7 days']] as const
+export const metricRanges = [['1h', 'Last hour'], ['6h', 'Last 6 hours'], ['24h', 'Last 24 hours'], ['7d', 'Last 7 days']] as const
 const logRanges = [['15m', 'Last 15 minutes'], ['1h', 'Last hour'], ['6h', 'Last 6 hours'], ['24h', 'Last 24 hours']] as const
 // Maps, not objects: machines choose these values, and a value such as
 // "__proto__" must not reach Object.prototype.
-const sourceNames = new Map([['app', 'Apps'], ['system', 'System'], ['host', 'Host'], ['event', 'Kubernetes events']])
+export const sourceNames = new Map([['app', 'Apps'], ['system', 'System'], ['host', 'Host'], ['event', 'Kubernetes events']])
 const resourceNames = new Map([['cpu', 'CPU'], ['memory', 'Memory'], ['io', 'I/O']])
 const silentAfterSeconds = 300
 
 // Categorical slots in their validated order (light surface). A ninth series
 // is never a new hue: charts fold the smallest series into one gray series.
-const slots = ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17', '#6a4ce2', '#ec4647']
-const otherColor = '#9aa294'
+export const slots = ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17', '#6a4ce2', '#ec4647']
+export const otherColor = '#9aa294'
 const ink = '#7d8972', grid = '#edf1e8', axisFont = '10px "DM Sans", system-ui, sans-serif'
 
-type Unit = 'percent' | 'bytes' | 'bytesPerSecond' | 'perSecond' | 'cores' | 'number'
+export type Unit = 'percent' | 'bytes' | 'bytesPerSecond' | 'perSecond' | 'perMinute' | 'seconds' | 'cores' | 'number'
 const compact = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 2 })
 
 function binary(value: number) {
@@ -44,25 +44,35 @@ function binary(value: number) {
   return `${value.toFixed(i === 0 || Math.abs(value) >= 100 ? 0 : 1)} ${units[i]}`
 }
 
+function duration(seconds: number) {
+  const size = Math.abs(seconds)
+  if (size < 1) return `${Math.round(seconds * 1000)} ms`
+  if (size < 90) return `${seconds.toFixed(size < 10 ? 2 : 1)} s`
+  if (size < 5400) return `${(seconds / 60).toFixed(1)} min`
+  return `${(seconds / 3600).toFixed(1)} h`
+}
+
 // Axis ticks drop the word "cores"; the chart description names the unit.
-function formatValue(value: number | null | undefined, unit: Unit, axis = false) {
+export function formatValue(value: number | null | undefined, unit: Unit, axis = false) {
   if (value == null || !Number.isFinite(value)) return '—'
   switch (unit) {
     case 'percent': return `${(value * 100).toFixed(value !== 0 && Math.abs(value) < 0.1 ? 1 : 0)}%`
     case 'bytes': return binary(value)
     case 'bytesPerSecond': return `${binary(value)}/s`
     case 'perSecond': return `${compact.format(value)}/s`
+    case 'perMinute': return `${compact.format(value)}/min`
+    case 'seconds': return duration(value)
     case 'cores': return axis ? compact.format(value) : `${compact.format(value)} cores`
     default: return compact.format(value)
   }
 }
 
-function latest(values: (number | null)[]) {
+export function latest(values: (number | null)[]) {
   for (let i = values.length - 1; i >= 0; i--) if (values[i] != null) return values[i]
   return null
 }
 
-function peak(values: (number | null)[]) {
+export function peak(values: (number | null)[]) {
   return values.reduce<number | null>((top, v) => v == null ? top : top == null ? v : Math.max(top, v), null)
 }
 
@@ -80,8 +90,9 @@ function ago(seconds: number | null) {
 }
 
 // useTelemetry loads a view, refreshes it every minute while the page is
-// visible, and keeps the last view while a new one loads.
-function useTelemetry<T>(session: Session, path: string, authority?: Authority) {
+// visible, and keeps the last view while a new one loads. Without a path it
+// loads nothing; a view that is not live loads once and on request.
+export function useTelemetry<T>(session: Session, path: string | null, authority?: Authority, live = true) {
   const [data, setData] = useState<T | null>(null)
   const [problem, setProblem] = useState('')
   const [loading, setLoading] = useState(true)
@@ -89,10 +100,11 @@ function useTelemetry<T>(session: Session, path: string, authority?: Authority) 
   const authorityRef = useRef(authority)
   authorityRef.current = authority
   useEffect(() => {
+    if (path === null) { setData(null); setProblem(''); setLoading(false); return }
     const controller = new AbortController()
     let pending = false
     const load = async () => {
-      if (pending || document.hidden) return
+      if (pending || (live && document.hidden)) return
       pending = true
       setLoading(true)
       try {
@@ -108,15 +120,16 @@ function useTelemetry<T>(session: Session, path: string, authority?: Authority) 
       }
     }
     void load()
+    if (!live) return () => controller.abort()
     const timer = window.setInterval(load, 60000)
     document.addEventListener('visibilitychange', load)
     return () => { controller.abort(); window.clearInterval(timer); document.removeEventListener('visibilitychange', load) }
-  }, [session.access_token, path, nonce])
+  }, [session.access_token, path, nonce, live])
   return { data, problem, loading, reload: () => setNonce(n => n + 1) }
 }
 
-type ChartSeries = { label: string; color: string; values: (number | null)[] }
-type ChartSpec = { title: string; description: string; unit: Unit; panels: string[]; max?: number; label: (panel: string, labels: Record<string, string>) => string }
+export type ChartSeries = { label: string; color: string; values: (number | null)[] }
+export type ChartSpec = { title: string; description: string; unit: Unit; panels: string[]; max?: number; label: (panel: string, labels: Record<string, string>) => string }
 
 const machineCharts: ChartSpec[] = [
   { title: 'Host usage', description: 'Share of CPU, memory and root disk in use', unit: 'percent', panels: ['cpu', 'memory', 'disk'], max: 1,
@@ -143,7 +156,7 @@ const volumeChart: ChartSpec = { title: 'Log lines', description: 'Lines per int
 // colorSeries assigns slots in order. Past eight series it keeps the seven
 // with the highest peaks, in label order, and sums the rest as one gray
 // series; only additive measures are charted with more than eight series.
-function colorSeries(series: { label: string; values: (number | null)[] }[]): ChartSeries[] {
+export function colorSeries(series: { label: string; values: (number | null)[] }[]): ChartSeries[] {
   if (series.length <= slots.length) return series.map((s, i) => ({ ...s, color: slots[i] }))
   const ranked = [...series].sort((a, b) => (peak(b.values) ?? -Infinity) - (peak(a.values) ?? -Infinity))
   const kept = ranked.slice(0, slots.length - 1).sort((a, b) => a.label.localeCompare(b.label))
@@ -152,7 +165,7 @@ function colorSeries(series: { label: string; values: (number | null)[] }[]): Ch
   return [...kept.map((s, i) => ({ ...s, color: slots[i] })), { label: `${rest.length} others`, color: otherColor, values: other }]
 }
 
-function chartSeries(spec: ChartSpec, panels: Panel[]) {
+export function chartSeries(spec: ChartSpec, panels: Panel[]) {
   const selected = spec.panels.map(id => panels.find(p => p.id === id))
   const series = selected.flatMap((panel, i) => (panel?.series ?? []).map(s => ({ label: spec.label(spec.panels[i], s.labels) || 'Unlabelled', values: s.values })))
   return { series: colorSeries(series), unavailable: selected.some(p => !p || !!p.error), truncated: selected.some(p => p?.truncated) }
@@ -162,7 +175,7 @@ function LineKey({ color }: { color: string }) {
   return <svg className="line-key" width="14" height="4" viewBox="0 0 14 4" aria-hidden="true"><line x1="1" y1="2" x2="13" y2="2" stroke={color} strokeWidth="2" strokeLinecap="round" /></svg>
 }
 
-function TimeChart({ spec, grid: axis, series, unavailable, truncated, refreshing }: { spec: ChartSpec; grid: Grid; series: ChartSeries[]; unavailable?: boolean; truncated?: boolean; refreshing?: boolean }) {
+export function TimeChart({ spec, grid: axis, series, unavailable, truncated, refreshing }: { spec: ChartSpec; grid: Grid; series: ChartSeries[]; unavailable?: boolean; truncated?: boolean; refreshing?: boolean }) {
   const [host, setHost] = useState<HTMLDivElement | null>(null)
   const frame = useRef<HTMLDivElement>(null)
   const [width, setWidth] = useState(0)
@@ -231,11 +244,11 @@ function Restarts({ panel, axis }: { panel?: Panel; axis: Grid }) {
   </figure>
 }
 
-function RangePicker({ value, onChange, options, disabled }: { value: string; onChange: (value: string) => void; options: readonly (readonly [string, string])[]; disabled?: (value: string) => boolean }) {
+export function RangePicker({ value, onChange, options, disabled }: { value: string; onChange: (value: string) => void; options: readonly (readonly [string, string])[]; disabled?: (value: string) => boolean }) {
   return <label className="telemetry-field">Time range<select value={value} onChange={e => onChange(e.target.value)}>{options.map(([v, label]) => <option key={v} value={v} disabled={disabled?.(v)}>{label}</option>)}</select></label>
 }
 
-function RefreshButton({ loading, onClick }: { loading: boolean; onClick: () => void }) {
+export function RefreshButton({ loading, onClick }: { loading: boolean; onClick: () => void }) {
   return <button type="button" className="telemetry-refresh" onClick={onClick} disabled={loading}><RefreshCw size={13} className={loading ? 'spin' : ''} />Refresh</button>
 }
 
