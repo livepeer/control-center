@@ -170,8 +170,9 @@ export function FleetPerformance({ session, address, machines, authorityFailure 
     const panel = (id: string) => data.panels.find(p => p.id === id)
     // Apps were left out of the charts when their calls are summed as the
     // rest. Should the Calls chart itself have failed, the app table tells:
-    // more apps served calls in the range than a chart draws.
-    const left = !!panel('calls')?.series?.some(isRest) || data.apps.filter(a => (a.calls ?? 0) >= 0.5).length > slots.length
+    // more apps served calls in the range than a chart draws. A view of one
+    // app leaves nothing out, however many apps the table lists.
+    const left = !data.app && (!!panel('calls')?.series?.some(isRest) || data.apps.filter(a => (a.calls ?? 0) >= 0.5).length > slots.length)
     return {
       calls: appSeries(panel('calls'), colors, false),
       failed: appSeries(panel('failed_share'), colors, left),

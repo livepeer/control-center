@@ -349,6 +349,13 @@ test('app performance says what is unavailable and what is empty', async ({ page
   await expect(figure('Calls')).toContainText('Unavailable right now.')
   await expect(figure('Failed calls')).toContainText('More series exist than are shown.')
   await expect(figure('Time to first response')).toContainText('More series exist than are shown.')
+
+  // One app chosen among those nine: its charts leave nothing out.
+  state.performanceBody = { ...state.performanceBody, app: 'busy-0',
+    panels: full.panels.map(panel => panel.id === 'failed_share' ? { id: 'failed_share', series: [{ labels: { app: 'busy-0' }, values: wave(grid('6h').points, 0.02) }] } : panel) }
+  await view.getByRole('combobox', { name: 'App' }).selectOption('busy-0')
+  await expect(figure('Failed calls').getByRole('list', { name: 'Failed calls series' }).getByRole('listitem')).toHaveText(['busy-0'])
+  await expect(figure('Failed calls')).not.toContainText('More series exist than are shown.')
 })
 
 test('app performance fits a phone screen', async ({ page }) => {
