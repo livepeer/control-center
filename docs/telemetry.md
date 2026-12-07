@@ -105,11 +105,11 @@ Grafana provisions read-only dashboards from `deploy/grafana/dashboards` into **
 | **Fleet overview** | Reporting machines, silent `>= 5m` (seen in `7d`), restarts, OOM kills, per-machine CPU/memory/disk/network |
 | **Machine detail** | Host stats, per-Pod usage, restarts, Node app calls, ingress requests, log volume, recent logs |
 | **Machine logs** | Logs filtered by machine, source, and regex |
-| **Apps and sessions** | Node app calls, failures, latency, load, sessions, runner requests, payments and runners by app and runner; the Node's runner and session events; a **Session ID** lookup |
+| **Apps and sessions** | Calls, failed calls and latency by orchestrator; Node app calls, failures, latency, load, sessions, runner requests, payments and runners by app and runner; the Node's runner and session events; a **Session ID** lookup |
 | **Telemetry pipeline** | Ingest rates/rejections, relay errors, token expiry, buffers, storage size |
 | **Secrets host** | The operator secrets service on its own host: health, requests, errors and latency by route, calls to Supabase, Control Center and Vault, dependency checks, Vault token TTL, enrollment grants, clean-up, tunnel connections, backups, host CPU/memory/disk; its logs: volume, errors and warnings, SSH logins, and a filterable log view ([below](#secrets-host-telemetry)) |
 
-**Apps and sessions** is filterable by app and runner too, and **Machine detail** links to it. Its panels use the Node's own metrics and logs; Node metrics never carry session IDs, so a session is traced through logs:
+**Apps and sessions** is filterable by app and runner too, and **Machine detail** links to it. Its **By orchestrator** row compares the selected orchestrators side by side; operators see the same measures for their own orchestrator in the console's [app performance](#app-performance). Its panels use the Node's own metrics and logs; Node metrics never carry session IDs, so a session is traced through logs:
 
 - **Node events** parses the Node's log lines (`unpack_logfmt`) and keeps `runner_*`, `session_*`, `proxy_*` and `payment_*` events, plus `payment` events that did not succeed.
 - **Session lookup** shows every log line on the selected machines that contains the entered session ID: Node lines, app output while `TelemetryAppLogsEnabled` is on, host logs and Kubernetes events. The Node logs a session's end and its failures, not each stage of a job.

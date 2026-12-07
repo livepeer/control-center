@@ -1,7 +1,7 @@
 {
   "uid": "lp-apps",
   "title": "Apps and sessions",
-  "description": "Node app calls, sessions, payments and runners, with the Node's events and a session lookup.",
+  "description": "Calls, failures and latency by orchestrator; Node app calls, sessions, payments and runners, with the Node's events and a session lookup.",
   "tags": [
     "telemetry"
   ],
@@ -119,12 +119,173 @@
   "panels": [
     {
       "type": "row",
-      "title": "Calls",
+      "title": "By orchestrator",
       "collapsed": false,
       "panels": [],
       "gridPos": {
         "x": 0,
         "y": 0,
+        "w": 24,
+        "h": 1
+      },
+      "id": 24
+    },
+    {
+      "type": "timeseries",
+      "title": "Calls by orchestrator",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "custom": {
+            "stacking": {
+              "mode": "none"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "sum by (orchestrator) (rate(livepeer_app_calls_total{orchestrator=~\"$orchestrator\", node_id=~\"$node_id\", app=~\"$app\", runner_id=~\"$runner_id\"}[5m]))",
+          "legendFormat": "{{orchestrator}}"
+        }
+      ],
+      "gridPos": {
+        "x": 0,
+        "y": 1,
+        "w": 6,
+        "h": 8
+      },
+      "id": 25
+    },
+    {
+      "type": "timeseries",
+      "title": "Failed calls by orchestrator",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "custom": {
+            "stacking": {
+              "mode": "none"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "(sum by (orchestrator) (rate(livepeer_app_calls_total{orchestrator=~\"$orchestrator\", node_id=~\"$node_id\", app=~\"$app\", runner_id=~\"$runner_id\", outcome=~\"error|transport_error|stream_error\"}[5m])) or 0 * sum by (orchestrator) (rate(livepeer_app_calls_total{orchestrator=~\"$orchestrator\", node_id=~\"$node_id\", app=~\"$app\", runner_id=~\"$runner_id\"}[5m]))) / clamp_min(sum by (orchestrator) (rate(livepeer_app_calls_total{orchestrator=~\"$orchestrator\", node_id=~\"$node_id\", app=~\"$app\", runner_id=~\"$runner_id\"}[5m])), 0.001)",
+          "legendFormat": "{{orchestrator}}"
+        }
+      ],
+      "gridPos": {
+        "x": 6,
+        "y": 1,
+        "w": 6,
+        "h": 8
+      },
+      "id": 26
+    },
+    {
+      "type": "timeseries",
+      "title": "Time to first response by orchestrator (p95)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "stacking": {
+              "mode": "none"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (orchestrator, le) (rate(livepeer_app_response_header_duration_seconds_bucket{orchestrator=~\"$orchestrator\", node_id=~\"$node_id\", app=~\"$app\", runner_id=~\"$runner_id\"}[5m])))",
+          "legendFormat": "{{orchestrator}}"
+        }
+      ],
+      "gridPos": {
+        "x": 12,
+        "y": 1,
+        "w": 6,
+        "h": 8
+      },
+      "id": 27
+    },
+    {
+      "type": "timeseries",
+      "title": "Call duration by orchestrator (p95)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "stacking": {
+              "mode": "none"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (orchestrator, le) (rate(livepeer_app_call_duration_seconds_bucket{orchestrator=~\"$orchestrator\", node_id=~\"$node_id\", app=~\"$app\", runner_id=~\"$runner_id\"}[5m])))",
+          "legendFormat": "{{orchestrator}}"
+        }
+      ],
+      "gridPos": {
+        "x": 18,
+        "y": 1,
+        "w": 6,
+        "h": 8
+      },
+      "id": 28
+    },
+    {
+      "type": "row",
+      "title": "Calls",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "x": 0,
+        "y": 9,
         "w": 24,
         "h": 1
       },
@@ -161,7 +322,7 @@
       ],
       "gridPos": {
         "x": 0,
-        "y": 1,
+        "y": 10,
         "w": 8,
         "h": 8
       },
@@ -199,7 +360,7 @@
       ],
       "gridPos": {
         "x": 8,
-        "y": 1,
+        "y": 10,
         "w": 8,
         "h": 8
       },
@@ -246,7 +407,7 @@
       ],
       "gridPos": {
         "x": 16,
-        "y": 1,
+        "y": 10,
         "w": 8,
         "h": 8
       },
@@ -293,7 +454,7 @@
       ],
       "gridPos": {
         "x": 0,
-        "y": 9,
+        "y": 18,
         "w": 8,
         "h": 8
       },
@@ -348,7 +509,7 @@
       ],
       "gridPos": {
         "x": 8,
-        "y": 9,
+        "y": 18,
         "w": 8,
         "h": 8
       },
@@ -385,7 +546,7 @@
       ],
       "gridPos": {
         "x": 16,
-        "y": 9,
+        "y": 18,
         "w": 8,
         "h": 8
       },
@@ -398,7 +559,7 @@
       "panels": [],
       "gridPos": {
         "x": 0,
-        "y": 17,
+        "y": 26,
         "w": 24,
         "h": 1
       },
@@ -437,7 +598,7 @@
       ],
       "gridPos": {
         "x": 0,
-        "y": 18,
+        "y": 27,
         "w": 8,
         "h": 8
       },
@@ -475,7 +636,7 @@
       ],
       "gridPos": {
         "x": 8,
-        "y": 18,
+        "y": 27,
         "w": 8,
         "h": 8
       },
@@ -522,7 +683,7 @@
       ],
       "gridPos": {
         "x": 16,
-        "y": 18,
+        "y": 27,
         "w": 8,
         "h": 8
       },
@@ -559,7 +720,7 @@
       ],
       "gridPos": {
         "x": 0,
-        "y": 26,
+        "y": 35,
         "w": 8,
         "h": 8
       },
@@ -597,7 +758,7 @@
       ],
       "gridPos": {
         "x": 8,
-        "y": 26,
+        "y": 35,
         "w": 8,
         "h": 8
       },
@@ -635,7 +796,7 @@
       ],
       "gridPos": {
         "x": 16,
-        "y": 26,
+        "y": 35,
         "w": 8,
         "h": 8
       },
@@ -648,7 +809,7 @@
       "panels": [],
       "gridPos": {
         "x": 0,
-        "y": 34,
+        "y": 43,
         "w": 24,
         "h": 1
       },
@@ -686,7 +847,7 @@
       ],
       "gridPos": {
         "x": 0,
-        "y": 35,
+        "y": 44,
         "w": 8,
         "h": 8
       },
@@ -732,7 +893,7 @@
       ],
       "gridPos": {
         "x": 8,
-        "y": 35,
+        "y": 44,
         "w": 8,
         "h": 8
       },
@@ -770,7 +931,7 @@
       ],
       "gridPos": {
         "x": 16,
-        "y": 35,
+        "y": 44,
         "w": 8,
         "h": 8
       },
@@ -783,7 +944,7 @@
       "panels": [],
       "gridPos": {
         "x": 0,
-        "y": 43,
+        "y": 52,
         "w": 24,
         "h": 1
       },
@@ -824,7 +985,7 @@
       "interval": "5m",
       "gridPos": {
         "x": 0,
-        "y": 44,
+        "y": 53,
         "w": 24,
         "h": 6
       },
@@ -858,7 +1019,7 @@
       ],
       "gridPos": {
         "x": 0,
-        "y": 50,
+        "y": 59,
         "w": 24,
         "h": 12
       },
@@ -871,7 +1032,7 @@
       "panels": [],
       "gridPos": {
         "x": 0,
-        "y": 62,
+        "y": 71,
         "w": 24,
         "h": 1
       },
@@ -905,7 +1066,7 @@
       ],
       "gridPos": {
         "x": 0,
-        "y": 63,
+        "y": 72,
         "w": 24,
         "h": 14
       },
