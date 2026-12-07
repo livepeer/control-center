@@ -183,6 +183,7 @@ type telemetryEventsView struct {
 	Start               int64                `json:"start"`
 	End                 int64                `json:"end"`
 	App                 string               `json:"app,omitempty"`
+	Problems            bool                 `json:"problems"`
 	Events              []telemetryNodeEvent `json:"events"`
 	LimitReached        bool                 `json:"limit_reached"`
 	MachinesTruncated   bool                 `json:"machines_truncated,omitempty"`
@@ -402,8 +403,14 @@ const (
 	nodeEventFields = `_time, node_id, level, msg, event, operation, outcome, reason, error_kind, app, app_id, runner_id, session_id`
 )
 
-// sessionIDPattern is the Node's rule for session IDs, at least six characters.
-var sessionIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{6,128}$`)
+// sessionIDPattern is the Node's rule for session IDs, which clients may
+// choose: any ID the Node accepts can be looked up.
+var sessionIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+
+// telemetryAppIDTimeout bounds the app ID lookup that precedes an app's
+// events. It is a share of the read's time, so that a slow lookup falls back
+// to matching by name while the events themselves can still be read.
+var telemetryAppIDTimeout = telemetryReadTimeout / 4
 
 func (s *Server) fleetEvents(w http.ResponseWriter, r *http.Request) {
 	name, span, err := telemetryRange(r, telemetryLogRanges, "1h")
@@ -475,7 +482,7 @@ func (s *Server) appIDs(ctx context.Context, orchestrator string, nodes []string
 // readNodeEvents reads the newest Node events of one orchestrator's machines.
 func (s *Server) readNodeEvents(ctx context.Context, orchestrator string, nodes []string, name string, span time.Duration, app string, problems bool) (telemetryEventsView, error) {
 	now := s.currentTime()
-	view := telemetryEventsView{OrchestratorAddress: orchestrator, Range: name, Start: now.Add(-span).Unix(), End: now.Unix(), App: app, Events: []telemetryNodeEvent{}}
+	view := telemetryEventsView{OrchestratorAddress: orchestrator, Range: name, Start: now.Add(-span).Unix(), End: now.Unix(), App: app, Problems: problems, Events: []telemetryNodeEvent{}}
 	if len(nodes) == 0 {
 		return view, nil
 	}
@@ -485,7 +492,9 @@ func (s *Server) readNodeEvents(ctx context.Context, orchestrator string, nodes 
 	}
 	if app != "" {
 		match := "app:=" + strconv.Quote(app)
-		ids, complete, err := s.appIDs(ctx, orchestrator, nodes, app, span, now)
+		lookup, cancel := context.WithTimeout(ctx, telemetryAppIDTimeout)
+		ids, complete, err := s.appIDs(lookup, orchestrator, nodes, app, span, now)
+		cancel()
 		// Events that carry the app's name are always found. The view says
 		// when others may be missing.
 		view.AppIDsIncomplete = !complete
@@ -531,7 +540,7 @@ func (s *Server) readNodeEvents(ctx context.Context, orchestrator string, nodes 
 func (s *Server) fleetSession(w http.ResponseWriter, r *http.Request) {
 	id := r.URL.Query().Get("session_id")
 	if !sessionIDPattern.MatchString(id) {
-		s.respondError(w, problem(400, "invalid_session", "Enter a session ID: 6 to 128 letters, digits, hyphens or underscores."))
+		s.respondError(w, problem(400, "invalid_session", "Enter a session ID: up to 128 letters, digits, hyphens or underscores."))
 		return
 	}
 	now := s.currentTime()

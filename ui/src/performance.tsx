@@ -19,7 +19,7 @@ type Stat = {
 }
 type PerformanceView = Grid & { orchestrator_address: string; app?: string; total: Stat; apps: (Stat & { app: string; selectable: boolean })[]; apps_truncated?: boolean; machines: (Stat & { node_id: string })[]; machines_truncated?: boolean; summary_error?: string; panels: Panel[] }
 type NodeEvent = { time: string; node_id: string; level?: string; event: string; message?: string; operation?: string; outcome?: string; reason?: string; error_kind?: string; app?: string; app_id?: string; runner_id?: string; session_id?: string }
-type EventsView = { range: string; start: number; end: number; events: NodeEvent[]; limit_reached: boolean; machines_truncated?: boolean; app_ids_incomplete?: boolean }
+type EventsView = { range: string; start: number; end: number; app?: string; problems: boolean; events: NodeEvent[]; limit_reached: boolean; machines_truncated?: boolean; app_ids_incomplete?: boolean }
 type SessionView = { session_id: string; start: number; end: number; lines: (LogLine & { node_id: string })[]; limit_reached: boolean; machines_truncated?: boolean }
 const partial = 'This covers your 100 newest machines.'
 type Machines = { node_id: string; hostname: string }[]
@@ -29,7 +29,9 @@ const periods = new Map([['1h', 'hour'], ['6h', '6 hours'], ['24h', '24 hours'],
 const outcomeNames = new Map([['success', 'Succeeded'], ['error', 'Error'], ['stream_error', 'Stream error'], ['transport_error', 'Transport error'], ['client_cancelled', 'Cancelled by the client'],
   ['session_stopped', 'Session stopped'], ['payment_required', 'Payment required'], ['refresh_required', 'Refresh required'], ['no_payment_needed', 'No payment needed'], ['rejected', 'Rejected']])
 const unnamed = 'Unnamed app'
-const sessionIDPattern = /^[A-Za-z0-9_-]{6,128}$/
+// The Node's rule for session IDs, which clients may choose.
+const sessionIDPattern = /^[A-Za-z0-9_-]{1,128}$/
+const eventPeriods = new Map([['15m', 'the last 15 minutes'], ['1h', 'the last hour'], ['6h', 'the last 6 hours'], ['24h', 'the last 24 hours']])
 
 // A change is marked as better or worse only from these sizes, so that a
 // handful of calls does not raise a flag. Binary fractions put a change of
@@ -263,14 +265,16 @@ function NodeEvents({ session, address, range, app, names, onSession, authorityF
   const data = loaded && !(stale && problem) ? loaded : null
   return <section className="telemetry-logs" aria-label="Node events">
     <h4>Node events</h4>
-    <p className="chart-note">What each machine’s Node logged about runners, sessions, requests to runners and payments, newest first{range === '7d' ? ', for the last 24 hours' : ''}. Open a session to read its log lines.</p>
+    <p className="chart-note">What each machine’s Node logged about runners, sessions, requests to runners and payments, newest first, for a day at most. Open a session to read its log lines.</p>
     <div className="telemetry-filters">
       <label className="telemetry-check"><input type="checkbox" checked={problems} onChange={e => setProblems(e.target.checked)} />Only warnings and errors</label>
       <RefreshButton loading={loading} onClick={reload} />
     </div>
     {problem && <div className="notice error" role="status">{problem}</div>}
     {!data && !problem && <p role="status">Loading events…</p>}
-    {data && (data.events.length === 0 ? <p className="chart-empty">{problems ? 'No warnings or errors in this range.' : 'No events in this range.'}</p> :
+    {/* What the list holds comes from the response, which may still answer the filters before a change. */}
+    {data && <p className={`chart-note${loading ? ' refreshing' : ''}`}>{data.problems ? 'Warnings and errors' : 'Events'} of {data.app || 'all apps'} in {eventPeriods.get(data.range) ?? data.range}.</p>}
+    {data && (data.events.length === 0 ? <p className="chart-empty">{data.problems ? 'No warnings or errors in this range.' : 'No events in this range.'}</p> :
       <div className={`table-scroll event-scroll${loading ? ' refreshing' : ''}`}><table className="performance-table" aria-label="Node events, newest first">
         <thead><tr><th>TIME</th><th>MACHINE</th><th>EVENT</th><th>RESULT</th><th>APP AND RUNNER</th><th>SESSION</th></tr></thead>
         <tbody>{data.events.map((event, i) => <tr key={`${i}:${event.time}`}>
@@ -328,7 +332,7 @@ function SessionLog({ session, address, lookup, onLookup, names, heading, author
       {lookup && <button type="button" className="telemetry-refresh" onClick={() => { setDraft(''); onLookup(null) }}>Clear</button>}
       {lookup && <RefreshButton loading={loading} onClick={reload} />}
     </form>
-    {invalid && <div className="notice error" role="alert">Enter a session ID: 6 to 128 letters, digits, hyphens or underscores.</div>}
+    {invalid && <div className="notice error" role="alert">Enter a session ID: up to 128 letters, digits, hyphens or underscores.</div>}
     {problem && <div className="notice error" role="status">{problem}</div>}
     {lookup && !data && !problem && <p role="status">Loading the session’s log…</p>}
     {data && <>

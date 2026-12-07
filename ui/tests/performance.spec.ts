@@ -67,11 +67,11 @@ function performance(range: string, app: string, long = false) {
     ] }
 }
 
-function events(range: string, problems: boolean) {
+function events(range: string, problems: boolean, app = '') {
   const end = Math.floor(Date.now() / 1000)
   const failed = { time: eventTime.toISOString(), node_id: node, level: 'WARN', event: 'proxy_failed', message: 'runner proxy failed', operation: 'proxy', outcome: 'error', error_kind: 'upstream_failure', app_id: 'id-1', runner_id: `runner ${hostile}`, session_id: 'session_abc123' }
   const ended = { time: new Date(eventTime.getTime() + 60000).toISOString(), node_id: second, level: 'INFO', event: 'session_ended', message: 'session ended', operation: 'release', outcome: 'released', app: 'alpha', app_id: 'id-1', runner_id: 'r1', session_id: 'not a valid id' }
-  return { orchestrator_address: address, range, start: end - 3600, end, events: problems ? [failed] : [ended, failed], limit_reached: false }
+  return { orchestrator_address: address, range, start: end - 3600, end, problems, ...(app ? { app } : {}), events: problems ? [failed] : [ended, failed], limit_reached: false }
 }
 
 function sessionLog(id: string, at: number | null) {
@@ -82,7 +82,7 @@ function sessionLog(id: string, at: number | null) {
   ] }
 }
 
-type State = { requests: URL[]; scripts: string[]; performanceBody?: object; longApp?: boolean; failRange?: string; hold?: Promise<void>; eventsBody?: object; eventsFailure?: { status: number; json: object } }
+type State = { requests: URL[]; scripts: string[]; performanceBody?: object; longApp?: boolean; failRange?: string; hold?: Promise<void>; holdEvents?: Promise<void>; eventsBody?: object; eventsFailure?: { status: number; json: object } }
 
 async function setup(page: Page) {
   const state: State = { requests: [], scripts: [] }
@@ -106,7 +106,8 @@ async function setup(page: Page) {
         return route.fulfill({ json: state.performanceBody ?? performance(range, url.searchParams.get('app') ?? '', state.longApp) })
       case '/api/machines/telemetry/events':
         state.requests.push(url)
-        return state.eventsFailure ? route.fulfill(state.eventsFailure) : route.fulfill({ json: state.eventsBody ?? events(range, url.searchParams.get('problems') === 'true') })
+        if (state.holdEvents) { const hold = state.holdEvents; state.holdEvents = undefined; await hold }
+        return state.eventsFailure ? route.fulfill(state.eventsFailure) : route.fulfill({ json: state.eventsBody ?? events(range, url.searchParams.get('problems') === 'true', url.searchParams.get('app') ?? '') })
       case '/api/machines/telemetry/session':
         state.requests.push(url)
         return route.fulfill({ json: sessionLog(url.searchParams.get('session_id') ?? '', url.searchParams.has('at') ? Number(url.searchParams.get('at')) : null) })
@@ -234,7 +235,7 @@ test('app performance opens on its own page and compares each measure with the p
   await expect.poll(() => last(state, '/performance')?.searchParams.get('range')).toBe('7d')
   await expect.poll(() => last(state, '/events')?.searchParams.get('range')).toBe('24h')
   await expect(tile('Calls').locator('.delta')).toHaveText('+8% on the 7 days before')
-  await expect(view.getByRole('region', { name: 'Node events' })).toContainText('for the last 24 hours')
+  await expect(view.getByRole('region', { name: 'Node events' })).toContainText('Warnings and errors of all apps in the last 24 hours.')
 
   await expect(view.locator('img')).toHaveCount(0)
   expect(await page.evaluate(() => (window as unknown as { __xss?: number }).__xss)).toBeUndefined()
@@ -249,6 +250,7 @@ test('node events lead to the log of a session', async ({ page }) => {
   expect(last(state, '/events')?.searchParams.get('range')).toBe('6h')
   const rows = eventsRegion.getByRole('row')
   await expect(rows).toHaveCount(2)
+  await expect(eventsRegion).toContainText('Warnings and errors of all apps in the last 6 hours.')
   await expect(rows.nth(1)).toContainText('worker-performance')
   await expect(rows.nth(1)).toContainText('runner proxy failed')
   await expect(rows.nth(1)).toContainText('WARN · proxy_failed')
@@ -263,6 +265,27 @@ test('node events lead to the log of a session', async ({ page }) => {
   await expect(rows.nth(1)).toContainText('second-worker')
   await expect(rows.nth(1)).toContainText('not a valid id')
   await expect(rows.nth(1).getByRole('button')).toHaveCount(0)
+  await expect(eventsRegion).toContainText('Events of all apps in the last 6 hours.')
+
+  // While one app's events load, the list keeps saying what it still holds.
+  let release = () => {}
+  state.holdEvents = new Promise<void>(resolve => { release = resolve })
+  await view.getByRole('combobox', { name: 'App' }).selectOption('alpha')
+  await expect.poll(() => last(state, '/events')?.searchParams.get('app')).toBe('alpha')
+  await expect(eventsRegion).toContainText('Events of all apps in the last 6 hours.')
+  release()
+  await expect(eventsRegion).toContainText('Events of alpha in the last 6 hours.')
+  await view.getByRole('combobox', { name: 'App' }).selectOption('')
+  await expect(eventsRegion).toContainText('Events of all apps in the last 6 hours.')
+  // The same holds for the warnings-only switch.
+  state.holdEvents = new Promise<void>(resolve => { release = resolve })
+  await eventsRegion.getByRole('checkbox', { name: 'Only warnings and errors' }).check()
+  await expect.poll(() => last(state, '/events')?.searchParams.get('problems')).toBe('true')
+  await expect(eventsRegion).toContainText('Events of all apps in the last 6 hours.')
+  release()
+  await expect(eventsRegion).toContainText('Warnings and errors of all apps in the last 6 hours.')
+  await eventsRegion.getByRole('checkbox', { name: 'Only warnings and errors' }).uncheck()
+  await expect(rows).toHaveCount(3)
 
   // Opening a session reads its lines around the event, oldest first.
   const log = view.getByRole('region', { name: 'Session log' })
@@ -294,6 +317,10 @@ test('node events lead to the log of a session', async ({ page }) => {
   await log.getByRole('button', { name: 'Show log' }).click()
   await expect(log.getByRole('alert')).toContainText('Enter a session ID')
   expect(state.requests.length).toBe(before)
+  // Any ID the Node accepts will do, however short.
+  await log.getByRole('searchbox', { name: 'Session ID' }).fill('x')
+  await log.getByRole('button', { name: 'Show log' }).click()
+  await expect.poll(() => last(state, '/session')?.searchParams.get('session_id')).toBe('x')
   await log.getByRole('searchbox', { name: 'Session ID' }).fill('abc-DEF_123')
   await log.getByRole('button', { name: 'Show log' }).click()
   await expect.poll(() => last(state, '/session')?.searchParams.get('session_id')).toBe('abc-DEF_123')

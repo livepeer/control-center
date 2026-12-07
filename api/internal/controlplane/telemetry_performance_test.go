@@ -76,6 +76,7 @@ type performanceUpstream struct {
 	fail     string
 	nodes    []string
 	appIDs   []string // app IDs answered for an app; a default list when nil
+	slow     string   // queries containing this are answered late
 	delay    time.Duration
 	inflight int
 	peak     int
@@ -84,7 +85,7 @@ type performanceUpstream struct {
 func (u *performanceUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	u.mu.Lock()
 	u.requests = append(u.requests, *r.URL)
-	fail, nodes, delay, appIDs := u.fail, u.nodes, u.delay, u.appIDs
+	fail, nodes, delay, appIDs, slow := u.fail, u.nodes, u.delay, u.appIDs, u.slow
 	u.inflight++
 	u.peak = max(u.peak, u.inflight)
 	u.mu.Unlock()
@@ -95,6 +96,9 @@ func (u *performanceUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 	}()
 	time.Sleep(delay)
 	query := r.URL.Query().Get("query")
+	if slow != "" && strings.Contains(query, slow) {
+		time.Sleep(400 * time.Millisecond)
+	}
 	if fail != "" && (r.URL.Path == fail || strings.Contains(query, fail)) {
 		http.Error(w, "storage detail "+r.URL.RawQuery, http.StatusInternalServerError)
 		return
@@ -374,7 +378,8 @@ func TestFleetEventsAndSessionReadBoundaries(t *testing.T) {
 	w := request(t, s, "GET", events(orchA, "&range=6h&extra_filters="+url.QueryEscape(`orchestrator:="`+orchB+`"`)), "session-a", nil)
 	requireStatus(t, w, 200)
 	var ev telemetryEventsView
-	if err := json.Unmarshal(w.Body.Bytes(), &ev); err != nil || len(ev.Events) != 2 || ev.LimitReached || ev.Start != now.Unix()-21600 || ev.End != now.Unix() {
+	if err := json.Unmarshal(w.Body.Bytes(), &ev); err != nil || len(ev.Events) != 2 || ev.LimitReached || ev.Start != now.Unix()-21600 || ev.End != now.Unix() ||
+		ev.Range != "6h" || ev.App != "" || ev.Problems {
 		t.Fatal(err, w.Body.String())
 	}
 	if first := ev.Events[0]; first.NodeID != a1 || first.Message != "runner proxy failed" || first.Time != "2026-12-01T10:09:00.5Z" || first.Event != "proxy_failed" ||
@@ -401,9 +406,11 @@ func TestFleetEventsAndSessionReadBoundaries(t *testing.T) {
 		!strings.HasSuffix(requests[0].Query().Get("extra_filters[]"), `",app="we\"ird\\app"}`) || !strings.HasPrefix(requests[0].Query().Get("extra_filters[]"), `{orchestrator="`+orchA+`",node_id=~"`) {
 		t.Fatalf("app ID query %v", requests)
 	}
-	// One of the app's IDs was unusable, and the view says so.
-	if !strings.Contains(w.Body.String(), `"app_ids_incomplete":true`) {
-		t.Fatal("an unusable app ID was left out without saying so", w.Body.String())
+	// One of the app's IDs was unusable, and the view says so. It also says
+	// what was asked for, so the page can label the events it shows.
+	if !strings.Contains(w.Body.String(), `"app_ids_incomplete":true`) || !strings.Contains(w.Body.String(), `"problems":true`) ||
+		!strings.Contains(w.Body.String(), `"app":"we\"ird\\app"`) || !strings.Contains(w.Body.String(), `"range":"1h"`) {
+		t.Fatal("an unusable app ID was left out without saying so, or the view does not say what it holds", w.Body.String())
 	}
 	if got, want := requests[1].Query().Get("query"), nodeEventStream+" | "+nodeEventUnpack+" | filter "+nodeEventFilter+
 		` level:in("WARN", "ERROR") (app:="we\"ird\\app" or app_id:in("id-1", "id-2"))`+tail; got != want || !scoped(requests[1].Query()) {
@@ -444,6 +451,21 @@ func TestFleetEventsAndSessionReadBoundaries(t *testing.T) {
 		t.Fatal("app IDs past the limit", w.Body.String(), got)
 	}
 	upstream.set(func(u *performanceUpstream) { u.appIDs = nil })
+	// A slow lookup of the app's IDs gets only a share of the read's time:
+	// the events are still read, matched by name, and the view says so.
+	telemetryAppIDTimeout = 50 * time.Millisecond
+	upstream.set(func(u *performanceUpstream) { u.slow = "livepeer_runner_registered" })
+	started := time.Now()
+	w = request(t, s, "GET", events(orchA, "&app=alpha"), "session-a", nil)
+	telemetryAppIDTimeout = telemetryReadTimeout / 4
+	upstream.set(func(u *performanceUpstream) { u.slow = "" })
+	requireStatus(t, w, 200)
+	if err := json.Unmarshal(w.Body.Bytes(), &ev); err != nil || len(ev.Events) != 2 || !ev.AppIDsIncomplete || time.Since(started) > 350*time.Millisecond {
+		t.Fatal("slow app ID lookup", err, time.Since(started), w.Body.String())
+	}
+	upstream.take()
+	// The clock is fixed, so the read budget does not refill by itself.
+	now = now.Add(time.Minute)
 	if !strings.Contains(logs.String(), "view=node_events user_id="+ownerA+" orchestrator="+orchA+" range=1h app_filter=true problems=true") || strings.Contains(logs.String(), "ird") {
 		t.Fatal("event read audit", logs.String())
 	}
@@ -466,6 +488,11 @@ func TestFleetEventsAndSessionReadBoundaries(t *testing.T) {
 		requests[0].Query().Get("query") != `"session_abc123" | sort by (_time desc) | limit 500 | fields _time, _msg, node_id, source, namespace, pod, container` {
 		t.Fatalf("session query %v", requests)
 	}
+	// Any ID the Node accepts can be looked up, however short.
+	requireStatus(t, request(t, s, "GET", session(orchA, "&session_id=a"), "session-a", nil), 200)
+	if q := upstream.take()[0].Query().Get("query"); !strings.HasPrefix(q, `"a" | sort by`) {
+		t.Fatal("short session ID query", q)
+	}
 	// Without a time it covers the six hours up to now.
 	requireStatus(t, request(t, s, "GET", session(orchA, "&session_id=abc-DEF_123"), "session-a", nil), 200)
 	if q := upstream.take()[0].Query(); q.Get("start") != strconv.FormatInt(now.Unix()-21600, 10) || q.Get("end") != strconv.FormatInt(now.Unix(), 10) {
@@ -476,7 +503,7 @@ func TestFleetEventsAndSessionReadBoundaries(t *testing.T) {
 	}
 
 	for query, code := range map[string]string{
-		"&session_id=short":                             "invalid_session",
+		"&session_id=" + url.QueryEscape("two words"):   "invalid_session",
 		"&session_id=" + url.QueryEscape(`a" or * | x`): "invalid_session",
 		"&session_id=" + strings.Repeat("x", 129):       "invalid_session",
 		"":                                       "invalid_session",
@@ -498,6 +525,7 @@ func TestFleetEventsAndSessionReadBoundaries(t *testing.T) {
 	}
 
 	// Failed storage fails the read without leaking its error text.
+	now = now.Add(time.Minute)
 	upstream.set(func(u *performanceUpstream) { u.fail = "/select/logsql/query" })
 	requireCode(t, request(t, s, "GET", events(orchA, ""), "session-a", nil), 503, "telemetry_unavailable")
 	requireCode(t, request(t, s, "GET", session(orchA, "&session_id=session_abc123"), "session-a", nil), 503, "telemetry_unavailable")
