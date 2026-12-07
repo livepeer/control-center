@@ -31,9 +31,10 @@ const outcomeNames = new Map([['success', 'Succeeded'], ['error', 'Error'], ['st
 const unnamed = 'Unnamed app'
 const sessionIDPattern = /^[A-Za-z0-9_-]{6,128}$/
 
-// A change is marked as better or worse only past these sizes, so that a
-// handful of calls does not raise a flag.
-const sharePoints = 1, shareCalls = 5, latencyRatio = 0.25, latencySeconds = 0.05
+// A change is marked as better or worse only from these sizes, so that a
+// handful of calls does not raise a flag. Binary fractions put a change of
+// exactly one point or one quarter a hair under it, hence the tolerance.
+const sharePoints = 1, shareCalls = 5, latencyRatio = 0.25, latencySeconds = 0.05, tolerance = 1e-9
 
 type Change = { text: string; tone: 'neutral' | 'worse' | 'better'; up: boolean }
 
@@ -59,14 +60,14 @@ function failedChange(s: Stat): Change | null {
   const now = share(s.failed, s.calls), before = share(s.failed_previous, s.calls_previous)
   if (now == null || before == null) return null
   const points = (now - before) * 100
-  const marked = Math.abs(points) >= sharePoints && Math.max(s.failed ?? 0, s.failed_previous ?? 0) >= shareCalls
+  const marked = Math.abs(points) >= sharePoints - tolerance && Math.max(s.failed ?? 0, s.failed_previous ?? 0) >= shareCalls
   return { text: signed(points, 1, ' pts'), tone: !marked ? 'neutral' : points > 0 ? 'worse' : 'better', up: points > 0 }
 }
 
 function latencyChange(now: number | null, before: number | null): Change | null {
   if (now == null || before == null || before <= 0) return null
   const ratio = (now - before) / before
-  const marked = Math.abs(ratio) >= latencyRatio && Math.abs(now - before) >= latencySeconds
+  const marked = Math.abs(ratio) >= latencyRatio - tolerance && Math.abs(now - before) >= latencySeconds - tolerance
   return { text: signed(ratio * 100, 0, '%'), tone: !marked ? 'neutral' : ratio > 0 ? 'worse' : 'better', up: ratio > 0 }
 }
 
@@ -96,7 +97,7 @@ function StatCells({ stat }: { stat: Stat }) {
 
 const chart = (title: string, description: string, unit: Unit): ChartSpec => ({ title, description, unit, panels: [], label: () => '' })
 const perAppCharts = {
-  calls: chart('Calls', 'Calls per second, by app', 'perSecond'),
+  calls: chart('Calls', 'Calls per second, for the eight busiest apps and the others together', 'perSecond'),
   failed: chart('Failed calls', 'Share of calls that ended in an error, a transport error or a stream error', 'percent'),
   firstResponse: chart('Time to first response', 'Time until the app started to answer', 'seconds'),
   duration: chart('Call duration', 'Time from the start of a call to its end', 'seconds'),
@@ -112,27 +113,29 @@ const failureCharts: ChartSpec[] = [
   { title: 'Failed payments', description: 'Payment steps per minute that did not succeed, by step and result', unit: 'perMinute', panels: ['payment_failures'], label: (_, l) => `${l.operation} · ${l.outcome}` },
 ]
 
-// An app keeps its colour in every chart: the first eight app names in
-// alphabetical order take the eight slots. A view of one app draws only that
-// app, in the colour it has among all apps, or the first if it has none.
+// The API draws the same apps in every per-app chart: the eight busiest. It
+// sums the calls of the others into one series, labelled rest.
+const isRest = (s: { labels: Record<string, string> }) => s.labels.rest === 'true'
+const perAppPanels = ['calls', 'failed_share', 'first_response', 'duration']
+
+// An app keeps its colour in every chart: the drawn apps take the slots in
+// alphabetical order. A view of one app draws that app in the first slot.
 function appColors(view: PerformanceView) {
-  const names = new Set(view.apps.map(a => a.app))
-  for (const id of ['calls', 'failed_share', 'first_response', 'duration']) for (const s of view.panels.find(p => p.id === id)?.series ?? []) names.add(s.labels.app)
-  const colors = new Map([...names].sort((a, b) => a.localeCompare(b)).slice(0, slots.length).map((name, i) => [name, slots[i]]))
-  return view.app ? new Map([[view.app, colors.get(view.app) ?? slots[0]]]) : colors
+  if (view.app) return new Map([[view.app, slots[0]]])
+  const names = new Set<string>()
+  for (const id of perAppPanels) for (const s of view.panels.find(p => p.id === id)?.series ?? []) if (!isRest(s)) names.add(s.labels.app)
+  return new Map([...names].sort((a, b) => a.localeCompare(b)).slice(0, slots.length).map((name, i) => [name, slots[i]]))
 }
 
-// appSeries builds one series per app. Past eight apps, a chart of rates
-// sums the others into one grey series; shares and latencies cannot be
-// summed, so those charts leave the others out and say so.
-function appSeries(panel: Panel | undefined, colors: Map<string, string>, additive: boolean, quantile?: string) {
+// appSeries builds one series per drawn app, and one grey series for the
+// calls of the others. Shares and latencies cannot be summed, so their
+// charts leave the other apps out; left says to note that.
+function appSeries(panel: Panel | undefined, colors: Map<string, string>, left: boolean, quantile?: string) {
   const all = (panel?.series ?? []).filter(s => !quantile || s.labels.quantile === quantile)
-  const series: ChartSeries[] = all.filter(s => colors.has(s.labels.app)).map(s => ({ label: s.labels.app || unnamed, color: colors.get(s.labels.app)!, values: s.values }))
-  const rest = all.filter(s => !colors.has(s.labels.app))
-  if (additive && rest.length) {
-    series.push({ label: `${rest.length} others`, color: otherColor, values: rest[0].values.map((_, i) => rest.reduce<number | null>((sum, s) => s.values[i] == null ? sum : (sum ?? 0) + s.values[i]!, null)) })
-  }
-  return { series, unavailable: !panel || !!panel.error, truncated: !!panel?.truncated || (!additive && rest.length > 0) }
+  const series: ChartSeries[] = all.filter(s => !isRest(s) && colors.has(s.labels.app)).map(s => ({ label: s.labels.app || unnamed, color: colors.get(s.labels.app)!, values: s.values }))
+  const rest = all.find(isRest)
+  if (rest) series.push({ label: 'Other apps', color: otherColor, values: rest.values })
+  return { series, unavailable: !panel || !!panel.error, truncated: !!panel?.truncated || left }
 }
 
 // One app's latency: the typical call in grey, the slow tail in the app's colour.
@@ -165,11 +168,13 @@ export function FleetPerformance({ session, address, machines, authorityFailure 
     const colors = appColors(data)
     const one = data.app ? colors.get(data.app)! : null
     const panel = (id: string) => data.panels.find(p => p.id === id)
+    // Apps were left out of the charts when their calls are summed as the rest.
+    const left = !!panel('calls')?.series?.some(isRest)
     return {
-      calls: appSeries(panel('calls'), colors, true),
-      failed: appSeries(panel('failed_share'), colors, false),
-      firstResponse: one ? quantileSeries(panel('first_response'), one) : appSeries(panel('first_response'), colors, false, 'p95'),
-      duration: one ? quantileSeries(panel('duration'), one) : appSeries(panel('duration'), colors, false, 'p95'),
+      calls: appSeries(panel('calls'), colors, false),
+      failed: appSeries(panel('failed_share'), colors, left),
+      firstResponse: one ? quantileSeries(panel('first_response'), one) : appSeries(panel('first_response'), colors, left, 'p95'),
+      duration: one ? quantileSeries(panel('duration'), one) : appSeries(panel('duration'), colors, left, 'p95'),
       fleet: fleetCharts.map(spec => ({ spec, ...chartSeries(spec, data.panels) })),
       failures: failureCharts.map(spec => ({ spec, ...chartSeries(spec, data.panels) })),
     }

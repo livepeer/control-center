@@ -35,14 +35,24 @@ const (
 // unpaid and cancelled calls are not failures of the app.
 const failedCallOutcomes = `outcome=~"error|transport_error|stream_error"`
 
+// The per-app charts all draw the same apps: the eight with the highest call
+// rate at any time in the range. A chart that picked its own top apps could
+// show an app's failures without its calls, or none of the apps another
+// chart shows. Calls of the other apps are summed into one series, labelled
+// rest, which also tells the console that apps were left out.
+const (
+	appCallRate = `sum by (app) (rate(livepeer_app_calls_total[{window}]))`
+	busiestApps = `topk_max(8, ` + appCallRate + `)`
+)
+
 // performancePanels are the charts. The first six describe the calls; the
 // rest show what was failing behind them, per minute.
 var performancePanels = []telemetryMetricPanel{
-	{id: "calls", labels: []string{"app"}, query: `topk_max(20, sum by (app) (rate(livepeer_app_calls_total[{window}])))`},
-	{id: "failed_share", labels: []string{"app"}, query: `topk_max(20, (sum by (app) (rate(livepeer_app_calls_total{` + failedCallOutcomes + `}[{window}])) or 0 * sum by (app) (rate(livepeer_app_calls_total[{window}])))
- / (sum by (app) (rate(livepeer_app_calls_total[{window}])) > 0))`},
-	{id: "first_response", labels: []string{"app", "quantile"}, limit: 2 * telemetryMaxSeries, query: quantilePanel("livepeer_app_response_header_duration_seconds_bucket")},
-	{id: "duration", labels: []string{"app", "quantile"}, limit: 2 * telemetryMaxSeries, query: quantilePanel("livepeer_app_call_duration_seconds_bucket")},
+	{id: "calls", labels: []string{"app", "rest"}, query: `topk_max(8, ` + appCallRate + `, "rest=true")`},
+	{id: "failed_share", labels: []string{"app"}, query: `((sum by (app) (rate(livepeer_app_calls_total{` + failedCallOutcomes + `}[{window}])) or 0 * ` + appCallRate + `)
+ / (` + appCallRate + ` > 0)) and on (app) ` + busiestApps},
+	{id: "first_response", labels: []string{"app", "quantile"}, query: quantilePanel("livepeer_app_response_header_duration_seconds_bucket")},
+	{id: "duration", labels: []string{"app", "quantile"}, query: quantilePanel("livepeer_app_call_duration_seconds_bucket")},
 	{id: "outcomes", labels: []string{"outcome"}, query: `sum by (outcome) (rate(livepeer_app_calls_total[{window}]))`},
 	{id: "traffic", labels: []string{"direction"}, query: `sum by (direction) (rate(livepeer_stream_transfer_bytes_total[{window}]))`},
 	{id: "runner_failures", labels: []string{"destination", "outcome"}, query: `topk_max(20, 60 * sum by (destination, outcome) (rate(livepeer_upstream_requests_total{outcome!~"success|cancelled"}[{window}])))`},
@@ -53,7 +63,7 @@ var performancePanels = []telemetryMetricPanel{
 
 func quantilePanel(buckets string) string {
 	rate := `sum by (app, le) (rate(` + buckets + `[{window}]))`
-	return `label_set(histogram_quantile(0.5, ` + rate + `), "quantile", "p50") or label_set(histogram_quantile(0.95, ` + rate + `), "quantile", "p95")`
+	return `(label_set(histogram_quantile(0.5, ` + rate + `), "quantile", "p50") or label_set(histogram_quantile(0.95, ` + rate + `), "quantile", "p95")) and on (app) ` + busiestApps
 }
 
 // performanceMeasures are totals over the whole range, in the order of

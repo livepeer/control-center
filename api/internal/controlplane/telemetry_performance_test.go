@@ -495,6 +495,7 @@ func TestPerformanceReadsRealStorage(t *testing.T) {
 	s.now = func() time.Time { return now }
 	nodes := []string{telemetryNode}
 	weird := `we"ird\app`
+	crowdedNode := strings.Repeat("c", 26)
 
 	// Counters sampled every 30 seconds over the last two hours, ending two
 	// minutes ago so that VictoriaMetrics' latency offset does not hide them.
@@ -542,6 +543,17 @@ func TestPerformanceReadsRealStorage(t *testing.T) {
 		counter("livepeer_app_response_header_duration_seconds_bucket", alpha+`protocol="http",le="`+le+`",`+mine, before, after)
 		counter("livepeer_app_call_duration_seconds_bucket", alpha+`protocol="http",le="`+le+`",`+mine, before, after)
 		counter("livepeer_app_response_header_duration_seconds_bucket", alpha+`protocol="http",le="`+le+`",`+other, map[bool]float64{true: 1000}[le == "+Inf"], map[bool]float64{true: 1000}[le == "+Inf"])
+	}
+	// A second fleet with ten apps: app-N makes 2(N+1) calls per sample, and
+	// only the two quietest ever fail.
+	crowded := identity(crowdedNode, orchB)
+	for i := range 10 {
+		labels := app(fmt.Sprintf("app-%d", i), fmt.Sprintf("many-%d", i)) + `protocol="http",`
+		outcome := map[bool]string{true: "error", false: "success"}[i < 2]
+		counter("livepeer_app_calls_total", labels+`outcome="`+outcome+`",`+crowded, float64(2*(i+1)), float64(2*(i+1)))
+		for _, le := range []string{"0.1", "+Inf"} {
+			counter("livepeer_app_response_header_duration_seconds_bucket", labels+`le="`+le+`",`+crowded, float64(2*(i+1)), float64(2*(i+1)))
+		}
 	}
 	counter("livepeer_session_ends_total", alpha+`reason="released",`+mine, 1, 1)
 	counter("livepeer_stream_transfer_bytes_total", alpha+`protocol="http",direction="in",`+mine, 3000, 3000)
@@ -654,6 +666,39 @@ func TestPerformanceReadsRealStorage(t *testing.T) {
 	// A machine that is not enrolled contributes nothing, whatever it claims.
 	if none := s.readPerformance(t.Context(), orchB, []string{strings.Repeat("z", 26)}, "1h", time.Hour, ""); len(none.Apps) != 0 || len(none.Machines) != 0 || len(none.Panels[0].Series) != 0 {
 		t.Fatalf("unenrolled machine: %+v", none)
+	}
+
+	// With more than eight apps, every per-app chart draws the same eight:
+	// the busiest. The two quietest apps fail every call, so a chart that
+	// picked its own top apps would show them for failures alone.
+	many := s.readPerformance(t.Context(), orchB, []string{crowdedNode}, "1h", time.Hour, "")
+	byPanel := map[string][]string{}
+	var rest []float64
+	for _, panel := range many.Panels {
+		if panel.Error != "" {
+			t.Fatalf("panel %s failed", panel.ID)
+		}
+		seen := map[string]bool{}
+		for _, series := range panel.Series {
+			if series.Labels["rest"] == "true" {
+				rest = append(rest, last(series))
+				continue
+			}
+			if name := series.Labels["app"]; !seen[name] {
+				seen[name] = true
+				byPanel[panel.ID] = append(byPanel[panel.ID], name)
+			}
+		}
+	}
+	busiest := []string{"app-2", "app-3", "app-4", "app-5", "app-6", "app-7", "app-8", "app-9"}
+	for _, id := range []string{"calls", "failed_share", "first_response"} {
+		if !slices.Equal(byPanel[id], busiest) {
+			t.Fatalf("%s draws %v, want %v", id, byPanel[id], busiest)
+		}
+	}
+	// app-0 and app-1 together make 2 + 4 calls per 30 seconds.
+	if len(rest) != 1 || math.Abs(rest[0]-6.0/30) > 0.01 || len(many.Apps) != 10 {
+		t.Fatalf("other apps' calls %v of %d apps", rest, len(many.Apps))
 	}
 
 	// Logs: Node events, app output and other tenants' lines.

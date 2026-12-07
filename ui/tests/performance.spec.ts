@@ -27,28 +27,34 @@ const stat = (calls: number | null, before: number | null, failed: number | null
   first_response_p95_seconds: first, first_response_p95_seconds_previous: firstBefore, duration_p95_seconds: length, duration_p95_seconds_previous: lengthBefore,
 })
 
-// Ten apps, one of them named with markup, so that charts must fold or leave out two.
+// Ten apps, one of them named with markup. The API draws eight and sums the
+// calls of the other two.
 const appNames = ['alpha', 'beta', hostile, ...Array.from({ length: 7 }, (_, i) => `extra-${i}`)]
+const longName = 'x'.repeat(128)
 
-function performance(range: string, app: string) {
+function performance(range: string, app: string, long = false) {
   const g = grid(range)
   const series = (labels: Record<string, string>, scale: number, offset = 0) => ({ labels, values: wave(g.points, scale, offset) })
-  const chosen = app ? [app] : appNames
+  const chosen = app ? [app] : appNames.slice(0, 8)
   return { orchestrator_address: address, ...g, ...(app ? { app } : {}),
     total: app ? stat(12000.4, 10000, 360, 100, 0.3, 0.2, 4, 8) : stat(12900.2, 12000, 387, 120, 0.3, 0.2, 4, 8),
     apps: [
       { app: 'alpha', selectable: true, ...stat(12000.4, 10000, 360, 100, 0.3, 0.2, 4, 8) },
       { app: 'beta', selectable: true, ...stat(600, 0, 0, null, 0.021, 0.02, 95, 96) },
       { app: hostile, selectable: true, ...stat(300, 300, 27, 30, null, null, null, null) },
-      // The last app's stored name is not the text shown, so it cannot be chosen.
-      ...appNames.slice(3).map(name => ({ app: name, selectable: name !== 'extra-6', ...stat(null, 50, null, 0, null, 0.1, null, 1) })),
+      // extra-1 changed by exactly one point and exactly one quarter. The
+      // last app's stored name is not the text shown, so it cannot be chosen.
+      ...appNames.slice(3).map(name => name === 'extra-1'
+        ? { app: name, selectable: true, ...stat(1000, 1000, 110, 100, 0.25, 0.2, 2, 2) }
+        : { app: name, selectable: name !== 'extra-6', ...stat(null, 50, null, 0, null, 0.1, null, 1) }),
+      ...(long ? [{ app: longName, selectable: true, ...stat(10, 10, 0, 0, 0.1, 0.1, 1, 1) }] : []),
     ],
     machines: [
       { node_id: node, ...stat(12900.2, 11000, 387, 20, 0.3, 0.2, 4, 8) },
       { node_id: second, ...stat(null, 1000, null, 100, null, 0.2, null, 8) },
     ],
     panels: [
-      { id: 'calls', series: chosen.map((name, i) => series({ app: name }, 1 + i)) },
+      { id: 'calls', series: [...chosen.map((name, i) => series({ app: name, rest: '' }, 1 + i)), ...(app ? [] : [series({ app: '', rest: 'true' }, 19)])] },
       { id: 'failed_share', series: chosen.map((name, i) => series({ app: name }, 0.01 * (i + 1))) },
       { id: 'first_response', series: chosen.flatMap((name, i) => [series({ app: name, quantile: 'p50' }, 0.05, i / 100), series({ app: name, quantile: 'p95' }, 0.2, i / 100)]) },
       { id: 'duration', series: [], error: 'unavailable' },
@@ -76,7 +82,7 @@ function sessionLog(id: string, at: number | null) {
   ] }
 }
 
-type State = { requests: URL[]; scripts: string[]; performanceBody?: object; failRange?: string; hold?: Promise<void>; eventsBody?: object; eventsFailure?: { status: number; json: object } }
+type State = { requests: URL[]; scripts: string[]; performanceBody?: object; longApp?: boolean; failRange?: string; hold?: Promise<void>; eventsBody?: object; eventsFailure?: { status: number; json: object } }
 
 async function setup(page: Page) {
   const state: State = { requests: [], scripts: [] }
@@ -97,7 +103,7 @@ async function setup(page: Page) {
         state.requests.push(url)
         if (state.hold) { const hold = state.hold; state.hold = undefined; await hold }
         if (range === state.failRange) return route.fulfill({ status: 503, json: { code: 'telemetry_busy', error: 'Telemetry is busy. Try again shortly.' } })
-        return route.fulfill({ json: state.performanceBody ?? performance(range, url.searchParams.get('app') ?? '') })
+        return route.fulfill({ json: state.performanceBody ?? performance(range, url.searchParams.get('app') ?? '', state.longApp) })
       case '/api/machines/telemetry/events':
         state.requests.push(url)
         return state.eventsFailure ? route.fulfill(state.eventsFailure) : route.fulfill({ json: state.eventsBody ?? events(range, url.searchParams.get('problems') === 'true') })
@@ -155,6 +161,11 @@ test('app performance opens on its own page and compares each measure with the p
   await expect(row(apps, 'beta').getByRole('cell').nth(4).locator('.delta')).toHaveText('−1%')
   await expect(row(apps, hostile).getByRole('cell').nth(2).locator('.delta')).toHaveText('−1.0 pts (better)')
   await expect(row(apps, 'extra-0').getByRole('cell').nth(1)).toHaveText('—50 before')
+  // A change of exactly one point, or exactly a quarter, is marked.
+  await expect(row(apps, 'extra-1').getByRole('cell').nth(1)).toContainText('No change')
+  await expect(row(apps, 'extra-1').getByRole('cell').nth(2).locator('.delta')).toHaveText('+1.0 pts (worse)')
+  await expect(row(apps, 'extra-1').getByRole('cell').nth(3).locator('.delta')).toHaveText('+25% (worse)')
+  await expect(row(apps, 'extra-1').getByRole('cell').nth(4).locator('.delta')).toHaveText('No change')
   await expect(row(apps, 'extra-0').getByRole('cell').nth(2)).toHaveText('—')
 
   // By machine, with a link to each machine's status page.
@@ -163,13 +174,14 @@ test('app performance opens on its own page and compares each measure with the p
   await expect(fleet.getByRole('link', { name: 'worker-performance' })).toHaveAttribute('href', `/orchestrators/${address}/machines/${node}/status`)
   await expect(row(fleet, /worker-performance/).getByRole('cell').nth(2).locator('.delta')).toHaveText('+2.8 pts (worse)')
 
-  // Charts: eight apps keep a colour each. The two others are summed where
-  // rates add up, and left out, with a note, where shares and times do not.
+  // Charts: the eight busiest apps keep a colour each. The calls of the two
+  // others are drawn together; their shares and times are left out, with a note.
   const chart = (title: string) => view.locator('figure').filter({ has: page.getByRole('heading', { name: title, exact: true }) })
   const legend = (title: string) => chart(title).getByRole('list', { name: `${title} series` }).getByRole('listitem')
   await expect(chart('Calls').locator('canvas')).toHaveCount(1)
   await expect(legend('Calls')).toHaveCount(9)
-  await expect(legend('Calls').last()).toHaveText('2 others')
+  await expect(legend('Calls').last()).toHaveText('Other apps')
+  await expect(chart('Calls')).not.toContainText('More series exist than are shown.')
   await expect(legend('Failed calls')).toHaveCount(8)
   await expect(chart('Failed calls')).toContainText('More series exist than are shown.')
   await expect(legend('Time to first response')).toHaveCount(8)
@@ -317,14 +329,24 @@ test('app performance says what is unavailable and what is empty', async ({ page
 })
 
 test('app performance fits a phone screen', async ({ page }) => {
-  await setup(page)
+  const state = await setup(page)
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto(`/orchestrators/${address}/performance`)
   const view = page.getByRole('region', { name: 'App performance' })
   await expect(view.locator('canvas').first()).toBeVisible()
   await expect(view.getByRole('table', { name: 'Node events, newest first' })).toBeVisible()
   // Wide tables scroll inside their own frame; the page itself does not.
-  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0)
+  const overflow = () => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
+  expect(await overflow()).toBe(0)
+
+  // Nor with an app name of the greatest length, listed and then chosen.
+  state.longApp = true
+  await view.getByRole('button', { name: 'Refresh' }).first().click()
+  await expect(view.getByRole('combobox', { name: 'App' }).getByRole('option', { name: longName })).toHaveCount(1)
+  expect(await overflow()).toBe(0)
+  await view.getByRole('combobox', { name: 'App' }).selectOption(longName)
+  await expect(view).toContainText(`cover only ${longName}.`)
+  expect(await overflow()).toBe(0)
 })
 
 test('numbers read for other filters are not left on screen when the new read fails', async ({ page }) => {

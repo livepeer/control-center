@@ -3,8 +3,8 @@
 .telemetry{margin:28px 0;padding:24px;border:1px solid #dce1dc;border-radius:12px;background:#fff}
 .telemetry .section-heading{margin-bottom:10px}
 .telemetry-filters{display:flex;flex-wrap:wrap;align-items:flex-end;gap:12px;margin:4px 0 16px}
-.telemetry-field{display:flex;flex-direction:column;align-items:flex-start;gap:6px;margin:0;font-size:10px;font-weight:600;color:#505c4b}
-.telemetry-field select{min-height:34px;padding:6px 10px;border:1px solid #dce3d5;border-radius:7px;background:#fff;color:#273b2d;font:inherit;font-size:11px;font-weight:400;cursor:pointer}
+.telemetry-field{display:flex;flex-direction:column;align-items:flex-start;gap:6px;min-width:0;max-width:100%;margin:0;font-size:10px;font-weight:600;color:#505c4b}
+.telemetry-field select{max-width:100%;min-height:34px;padding:6px 10px;border:1px solid #dce3d5;border-radius:7px;background:#fff;color:#273b2d;font:inherit;font-size:11px;font-weight:400;cursor:pointer}
 .telemetry-field input{height:34px;min-width:0;margin:0;font-size:11px;font-weight:400}
 .telemetry-field select:focus-visible{outline:2px solid #82aa60;outline-offset:1px}
 .log-search{flex:1 1 220px}
@@ -30,7 +30,7 @@
 .chart-table summary{padding:6px 0;font-size:10px;font-weight:600;color:#657e50}
 .telemetry th{padding:9px 12px;font-size:8px}
 .telemetry td{padding:9px 12px;font-size:10px;color:#5d6a56;font-variant-numeric:tabular-nums}
-.chart-note{margin:4px 0 8px;font-size:10px;color:#778078}
+.chart-note{margin:4px 0 8px;font-size:10px;color:#778078;overflow-wrap:anywhere}
 .chart-empty{margin:0;padding:28px 0;text-align:center;font-size:11px;color:#778078}
 .telemetry-logs{margin-top:28px}
 .telemetry-logs>h4{margin:0 0 12px;font-size:14px;font-weight:600}
