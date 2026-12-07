@@ -236,6 +236,11 @@ func TestFleetPerformanceReadBoundaries(t *testing.T) {
 		!strings.Contains(w.Body.String(), `{"app":"gone","calls":null,"calls_previous":80,"failed":null,"failed_previous":1,"first_response_p95_seconds":null,`) {
 		t.Fatalf("apps %s", w.Body.String())
 	}
+	// An app whose name had to be cleaned is shown, but cannot be chosen:
+	// the cleaned text is not the name it is stored under.
+	if view.Apps[0].Selectable || !view.Apps[1].Selectable || !view.Apps[2].Selectable || view.MachinesTruncated {
+		t.Fatalf("selectable apps %s", w.Body.String())
+	}
 	if len(view.Machines) != 2 || !sameNodes(view.Machines[0].NodeID+"|"+view.Machines[1].NodeID, a1, a2) ||
 		strings.Count(w.Body.String(), `,"calls":100,"calls_previous":null,"failed":3,"failed_previous":null,`) != 2 {
 		t.Fatalf("machines %s", w.Body.String())
@@ -561,7 +566,7 @@ func TestPerformanceReadsRealStorage(t *testing.T) {
 	}
 	encoded, _ := json.Marshal(view)
 	within := func(got telemetrySample, low, high float64) bool { return float64(got) >= low && float64(got) <= high }
-	if view.SummaryError != "" || len(view.Apps) != 2 || view.Apps[0].App != "alpha" || view.Apps[1].App != weird {
+	if view.SummaryError != "" || len(view.Apps) != 2 || view.Apps[0].App != "alpha" || view.Apps[1].App != weird || !view.Apps[0].Selectable || !view.Apps[1].Selectable {
 		t.Fatalf("apps: %s", encoded)
 	}
 	// 116 samples fall in the last hour and 120 in the hour before.
@@ -734,5 +739,28 @@ func TestPerformanceReadsRealStorage(t *testing.T) {
 	}
 	if old, err := s.readSession(t.Context(), orchA, nodes, "session_abc123", now.Add(-7*time.Hour), now); err != nil || len(old.Lines) != 1 || old.Lines[0].Message != "session_abc123 was seven hours ago" {
 		t.Fatalf("earlier window: %+v %v", old.Lines, err)
+	}
+}
+
+// Past the fleet limit, every read covers only the newest machines and says so.
+func TestFleetPerformanceReadsSayWhenMachinesAreLeftOut(t *testing.T) {
+	s, upstream, _ := performanceFixture(t)
+	for i := range telemetryMaxFleetMachines + 1 {
+		enroll(t, s, ownerA, fmt.Sprintf("%064x", i+1))
+	}
+	for path, key := range map[string]string{
+		"/api/machines/telemetry/performance?orchestrator_address=" + orchA:                       "extra_filters[]",
+		"/api/machines/telemetry/events?orchestrator_address=" + orchA:                            "extra_stream_filters",
+		"/api/machines/telemetry/session?session_id=session_abc123&orchestrator_address=" + orchA: "extra_stream_filters",
+	} {
+		w := request(t, s, "GET", path, "session-a", nil)
+		requireStatus(t, w, 200)
+		if !strings.Contains(w.Body.String(), `"machines_truncated":true`) {
+			t.Fatalf("%s does not say that machines were left out: %.300s", path, w.Body.String())
+		}
+		requests := upstream.take()
+		if n := strings.Count(requests[len(requests)-1].Query().Get(key), "|") + 1; n != telemetryMaxFleetMachines {
+			t.Fatalf("%s scoped to %d machines", path, n)
+		}
 	}
 }

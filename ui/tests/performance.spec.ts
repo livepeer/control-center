@@ -37,10 +37,11 @@ function performance(range: string, app: string) {
   return { orchestrator_address: address, ...g, ...(app ? { app } : {}),
     total: app ? stat(12000.4, 10000, 360, 100, 0.3, 0.2, 4, 8) : stat(12900.2, 12000, 387, 120, 0.3, 0.2, 4, 8),
     apps: [
-      { app: 'alpha', ...stat(12000.4, 10000, 360, 100, 0.3, 0.2, 4, 8) },
-      { app: 'beta', ...stat(600, 0, 0, null, 0.021, 0.02, 95, 96) },
-      { app: hostile, ...stat(300, 300, 27, 30, null, null, null, null) },
-      ...appNames.slice(3).map(name => ({ app: name, ...stat(null, 50, null, 0, null, 0.1, null, 1) })),
+      { app: 'alpha', selectable: true, ...stat(12000.4, 10000, 360, 100, 0.3, 0.2, 4, 8) },
+      { app: 'beta', selectable: true, ...stat(600, 0, 0, null, 0.021, 0.02, 95, 96) },
+      { app: hostile, selectable: true, ...stat(300, 300, 27, 30, null, null, null, null) },
+      // The last app's stored name is not the text shown, so it cannot be chosen.
+      ...appNames.slice(3).map(name => ({ app: name, selectable: name !== 'extra-6', ...stat(null, 50, null, 0, null, 0.1, null, 1) })),
     ],
     machines: [
       { node_id: node, ...stat(12900.2, 11000, 387, 20, 0.3, 0.2, 4, 8) },
@@ -75,14 +76,14 @@ function sessionLog(id: string, at: number | null) {
   ] }
 }
 
-type State = { requests: URL[]; scripts: string[]; performanceBody?: object; eventsBody?: object; eventsFailure?: { status: number; json: object } }
+type State = { requests: URL[]; scripts: string[]; performanceBody?: object; failRange?: string; hold?: Promise<void>; eventsBody?: object; eventsFailure?: { status: number; json: object } }
 
 async function setup(page: Page) {
   const state: State = { requests: [], scripts: [] }
   page.on('request', request => { if (request.resourceType() === 'script') state.scripts.push(new URL(request.url()).pathname) })
   await page.addInitScript(saved => localStorage.setItem('sb-auth-auth-token', JSON.stringify(saved)), session)
   await page.route('http://auth.test/**', route => route.fulfill({ json: session.user, headers: { 'Access-Control-Allow-Origin': '*' } }))
-  await page.route('**/api/**', route => {
+  await page.route('**/api/**', async route => {
     const url = new URL(route.request().url())
     const range = url.searchParams.get('range') ?? ''
     switch (url.pathname) {
@@ -92,7 +93,11 @@ async function setup(page: Page) {
       case '/api/bootstrap-token': return route.fulfill({ json: { token: 'fixture', expires_at: new Date(Date.now() + 3600000).toISOString() } })
       case '/api/admin/overview': return route.fulfill({ json: { user_id: user, is_admin: false, administrators: [], machines: [] } })
       case '/api/machines': return route.fulfill({ json: { machines: [machine(node, 'worker-performance'), machine(second, 'second-worker')] } })
-      case '/api/machines/telemetry/performance': state.requests.push(url); return route.fulfill({ json: state.performanceBody ?? performance(range, url.searchParams.get('app') ?? '') })
+      case '/api/machines/telemetry/performance':
+        state.requests.push(url)
+        if (state.hold) { const hold = state.hold; state.hold = undefined; await hold }
+        if (range === state.failRange) return route.fulfill({ status: 503, json: { code: 'telemetry_busy', error: 'Telemetry is busy. Try again shortly.' } })
+        return route.fulfill({ json: state.performanceBody ?? performance(range, url.searchParams.get('app') ?? '') })
       case '/api/machines/telemetry/events':
         state.requests.push(url)
         return state.eventsFailure ? route.fulfill(state.eventsFailure) : route.fulfill({ json: state.eventsBody ?? events(range, url.searchParams.get('problems') === 'true') })
@@ -194,6 +199,24 @@ test('app performance opens on its own page and compares each measure with the p
   await expect.poll(() => last(state, '/performance')?.searchParams.get('app')).toBe(hostile)
   await view.getByRole('combobox', { name: 'App' }).selectOption('')
 
+  // An app outside the eight that have a colour among all apps still gets
+  // its own charts when chosen.
+  await apps.getByRole('button', { name: 'Show only extra-5' }).click()
+  await expect.poll(() => last(state, '/performance')?.searchParams.get('app')).toBe('extra-5')
+  await expect(legend('Calls')).toHaveText(['extra-5'])
+  await expect(legend('Failed calls')).toHaveText(['extra-5'])
+  await expect(chart('Failed calls')).not.toContainText('More series exist than are shown.')
+  await expect(legend('Time to first response')).toHaveText(['Half of calls (p50)', '95% of calls (p95)'])
+  await expect(view).toContainText('The totals, machines and charts cover only extra-5.')
+  await view.getByRole('button', { name: 'Show all apps' }).click()
+  await expect.poll(() => last(state, '/performance')?.searchParams.has('app')).toBe(false)
+
+  // A name that is not stored as shown is listed, but cannot be chosen.
+  await expect(row(apps, 'extra-6')).toHaveCount(1)
+  await expect(row(apps, 'extra-6').getByRole('button')).toHaveCount(0)
+  await expect(view.getByRole('combobox', { name: 'App' }).getByRole('option')).toHaveCount(10)
+  await expect(view.getByRole('combobox', { name: 'App' }).getByRole('option', { name: 'extra-6' })).toHaveCount(0)
+
   // A week of metrics is compared with the week before; events cover a day.
   await view.getByRole('combobox', { name: 'Time range' }).selectOption('7d')
   await expect.poll(() => last(state, '/performance')?.searchParams.get('range')).toBe('7d')
@@ -269,12 +292,13 @@ test('app performance says what is unavailable and what is empty', async ({ page
   const state = await setup(page)
   const g = grid('6h')
   const none = { calls: null, calls_previous: null, failed: null, failed_previous: null, first_response_p95_seconds: null, first_response_p95_seconds_previous: null, duration_p95_seconds: null, duration_p95_seconds_previous: null }
-  state.performanceBody = { orchestrator_address: address, ...g, total: none, apps: [], machines: [], summary_error: 'unavailable',
+  state.performanceBody = { orchestrator_address: address, ...g, total: none, apps: [], machines: [], summary_error: 'unavailable', machines_truncated: true,
     panels: ['calls', 'failed_share', 'first_response', 'duration', 'outcomes', 'traffic', 'runner_failures', 'session_ends', 'stream_errors', 'payment_failures'].map(id => ({ id, series: [] })) }
   state.eventsFailure = { status: 503, json: { code: 'telemetry_unavailable', error: 'Events are temporarily unavailable.' } }
   await page.goto(`/orchestrators/${address}/performance`)
   const view = page.getByRole('region', { name: 'App performance' })
   await expect(view).toContainText('Totals and comparisons are unavailable right now.')
+  await expect(view).toContainText('This covers your 100 newest machines.')
   await expect(view.locator('dl.fleet-stats dd').first()).toHaveText('—')
   await expect(view.locator('.delta')).toHaveCount(0)
   await expect(view.getByText('Unavailable right now.', { exact: true })).toHaveCount(2)
@@ -301,4 +325,49 @@ test('app performance fits a phone screen', async ({ page }) => {
   await expect(view.getByRole('table', { name: 'Node events, newest first' })).toBeVisible()
   // Wide tables scroll inside their own frame; the page itself does not.
   expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0)
+})
+
+test('numbers read for other filters are not left on screen when the new read fails', async ({ page }) => {
+  const state = await setup(page)
+  await page.goto(`/orchestrators/${address}/performance`)
+  const view = page.getByRole('region', { name: 'App performance' })
+  const tiles = view.locator('dl.fleet-stats')
+  await expect(tiles).toContainText('12.9K')
+  await expect(tiles).toContainText('on the 6 hours before')
+
+  // While a week loads, the six-hour numbers stay, dimmed, under their own label.
+  let release = () => {}
+  state.hold = new Promise<void>(resolve => { release = resolve })
+  await view.getByRole('combobox', { name: 'Time range' }).selectOption('7d')
+  await expect.poll(() => last(state, '/performance')?.searchParams.get('range')).toBe('7d')
+  await expect(tiles).toHaveClass(/refreshing/)
+  await expect(tiles).toContainText('on the 6 hours before')
+  release()
+  await expect(tiles).toContainText('on the 7 days before')
+  await expect(tiles).not.toHaveClass(/refreshing/)
+
+  // A day could not be read: the week's numbers must not stand in for it.
+  state.failRange = '24h'
+  await view.getByRole('combobox', { name: 'Time range' }).selectOption('24h')
+  await expect(view.getByRole('status').filter({ hasText: 'Telemetry is busy. Try again shortly.' })).toBeVisible()
+  await expect(tiles).toHaveCount(0)
+  await expect(view.getByRole('table', { name: 'Performance by app' })).toHaveCount(0)
+  await expect(view.locator('figure')).toHaveCount(0)
+
+  // The same read failing again on refresh keeps what it last returned.
+  state.failRange = undefined
+  await view.getByRole('button', { name: 'Refresh' }).first().click()
+  await expect(tiles).toContainText('on the 24 hours before')
+  state.failRange = '24h'
+  await view.getByRole('button', { name: 'Refresh' }).first().click()
+  await expect(view.getByRole('status').filter({ hasText: 'Telemetry is busy. Try again shortly.' })).toBeVisible()
+  await expect(tiles).toContainText('on the 24 hours before')
+
+  // Events and a session's lines follow the same rule.
+  const eventsRegion = view.getByRole('region', { name: 'Node events' })
+  await expect(eventsRegion.getByRole('row')).toHaveCount(2)
+  state.eventsFailure = { status: 503, json: { code: 'telemetry_unavailable', error: 'Events are temporarily unavailable.' } }
+  await eventsRegion.getByRole('checkbox', { name: 'Only warnings and errors' }).uncheck()
+  await expect(eventsRegion.getByRole('status')).toContainText('Events are temporarily unavailable.')
+  await expect(eventsRegion.getByRole('row')).toHaveCount(0)
 })

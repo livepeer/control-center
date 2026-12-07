@@ -17,10 +17,11 @@ type Stat = {
   first_response_p95_seconds: number | null; first_response_p95_seconds_previous: number | null
   duration_p95_seconds: number | null; duration_p95_seconds_previous: number | null
 }
-type PerformanceView = Grid & { orchestrator_address: string; app?: string; total: Stat; apps: (Stat & { app: string })[]; apps_truncated?: boolean; machines: (Stat & { node_id: string })[]; summary_error?: string; panels: Panel[] }
+type PerformanceView = Grid & { orchestrator_address: string; app?: string; total: Stat; apps: (Stat & { app: string; selectable: boolean })[]; apps_truncated?: boolean; machines: (Stat & { node_id: string })[]; machines_truncated?: boolean; summary_error?: string; panels: Panel[] }
 type NodeEvent = { time: string; node_id: string; level?: string; event: string; message?: string; operation?: string; outcome?: string; reason?: string; error_kind?: string; app?: string; app_id?: string; runner_id?: string; session_id?: string }
-type EventsView = { range: string; start: number; end: number; events: NodeEvent[]; limit_reached: boolean }
-type SessionView = { session_id: string; start: number; end: number; lines: (LogLine & { node_id: string })[]; limit_reached: boolean }
+type EventsView = { range: string; start: number; end: number; events: NodeEvent[]; limit_reached: boolean; machines_truncated?: boolean }
+type SessionView = { session_id: string; start: number; end: number; lines: (LogLine & { node_id: string })[]; limit_reached: boolean; machines_truncated?: boolean }
+const partial = 'This covers your 100 newest machines.'
 type Machines = { node_id: string; hostname: string }[]
 
 const periods = new Map([['1h', 'hour'], ['6h', '6 hours'], ['24h', '24 hours'], ['7d', '7 days']])
@@ -112,11 +113,13 @@ const failureCharts: ChartSpec[] = [
 ]
 
 // An app keeps its colour in every chart: the first eight app names in
-// alphabetical order take the eight slots.
+// alphabetical order take the eight slots. A view of one app draws only that
+// app, in the colour it has among all apps, or the first if it has none.
 function appColors(view: PerformanceView) {
   const names = new Set(view.apps.map(a => a.app))
   for (const id of ['calls', 'failed_share', 'first_response', 'duration']) for (const s of view.panels.find(p => p.id === id)?.series ?? []) names.add(s.labels.app)
-  return new Map([...names].sort((a, b) => a.localeCompare(b)).slice(0, slots.length).map((name, i) => [name, slots[i]]))
+  const colors = new Map([...names].sort((a, b) => a.localeCompare(b)).slice(0, slots.length).map((name, i) => [name, slots[i]]))
+  return view.app ? new Map([[view.app, colors.get(view.app) ?? slots[0]]]) : colors
 }
 
 // appSeries builds one series per app. Past eight apps, a chart of rates
@@ -149,13 +152,18 @@ export function FleetPerformance({ session, address, machines, authorityFailure 
   const lookupHeading = useRef<HTMLHeadingElement>(null)
   const params = new URLSearchParams({ orchestrator_address: address, range })
   if (app) params.set('app', app)
-  const { data, problem, loading, reload } = useTelemetry<PerformanceView>(session, `/api/machines/telemetry/performance?${params}`, authorityFailure)
+  const { data: loaded, problem, loading, stale, reload } = useTelemetry<PerformanceView>(session, `/api/machines/telemetry/performance?${params}`, authorityFailure)
+  // While other filters load, the last view stays, dimmed and labelled with
+  // its own range and app. If that load fails, the view answers a question
+  // that is no longer asked, and is withheld.
+  const data = loaded && !(stale && problem) ? loaded : null
   const names = useMemo(() => new Map(machines.map(m => [m.node_id, m.hostname])), [machines])
-  const period = periods.get(range) ?? range
+  const shownRange = data?.range ?? range, shownApp = data ? data.app ?? '' : app
+  const period = periods.get(shownRange) ?? shownRange
   const charts = useMemo(() => {
     if (!data) return null
     const colors = appColors(data)
-    const one = data.app ? colors.get(data.app) ?? slots[0] : null
+    const one = data.app ? colors.get(data.app)! : null
     const panel = (id: string) => data.panels.find(p => p.id === id)
     return {
       calls: appSeries(panel('calls'), colors, true),
@@ -166,7 +174,8 @@ export function FleetPerformance({ session, address, machines, authorityFailure 
       failures: failureCharts.map(spec => ({ spec, ...chartSeries(spec, data.panels) })),
     }
   }, [data])
-  const options = useMemo(() => [...new Set([...(data?.apps.map(a => a.app) ?? []), app])].filter(Boolean).sort((a, b) => a.localeCompare(b)), [data, app])
+  // Only names that are stored exactly as shown can be asked for.
+  const options = useMemo(() => [...new Set([...(data?.apps.filter(a => a.selectable).map(a => a.app) ?? []), app])].filter(Boolean).sort((a, b) => a.localeCompare(b)), [data, app])
   function showSession(id: string, at?: number) {
     setLookup({ id, at })
     lookupHeading.current?.scrollIntoView({ block: 'start' })
@@ -192,19 +201,20 @@ export function FleetPerformance({ session, address, machines, authorityFailure 
         <div><dt>Call duration, p95</dt><dd>{formatValue(total.duration_p95_seconds, 'seconds')}<Delta change={latencyChange(total.duration_p95_seconds, total.duration_p95_seconds_previous)} suffix={`on the ${period} before`} /></dd></div>
       </dl>
       {data.summary_error && <p className="chart-note">Totals and comparisons are unavailable right now.</p>}
+      {data.machines_truncated && <p className="chart-note">{partial}</p>}
       <p className="chart-note">p95 is the time that 95% of calls stayed under. Each change is against the {period} before; it is marked better or worse when failed calls move by a percentage point or more, or a p95 time by a quarter or more.</p>
 
       <h4 className="performance-heading">By app</h4>
       {data.apps.length === 0 ? <p className="chart-empty">{data.summary_error ? 'Unavailable right now.' : 'No app served a call in this range or the one before.'}</p> :
         <div className={`table-scroll${loading ? ' refreshing' : ''}`}><table className="performance-table" aria-label="Performance by app">
           <thead><tr><th>APP</th><th>CALLS</th><th>FAILED</th><th>FIRST RESPONSE (P95)</th><th>DURATION (P95)</th></tr></thead>
-          <tbody>{data.apps.map((row, i) => <tr key={`${i}:${row.app}`} aria-current={row.app !== '' && row.app === app ? 'true' : undefined}>
-            <td>{row.app === '' ? unnamed : row.app === app ? <strong>{row.app}</strong> : <button type="button" className="performance-pick" onClick={() => setApp(row.app)} aria-label={`Show only ${row.app}`}>{row.app}</button>}</td>
+          <tbody>{data.apps.map((row, i) => <tr key={`${i}:${row.app}`} aria-current={row.selectable && row.app === shownApp ? 'true' : undefined}>
+            <td>{row.app === '' ? unnamed : !row.selectable ? row.app : row.app === shownApp ? <strong>{row.app}</strong> : <button type="button" className="performance-pick" onClick={() => setApp(row.app)} aria-label={`Show only ${row.app}`}>{row.app}</button>}</td>
             <StatCells stat={row} />
           </tr>)}</tbody>
         </table></div>}
       {data.apps_truncated && <p className="chart-note">Showing the 50 busiest apps.</p>}
-      {app && <p className="chart-note">The totals, machines, charts and events below cover only {app}. <button type="button" className="performance-pick" onClick={() => setApp('')}>Show all apps</button></p>}
+      {shownApp && <p className="chart-note">The totals, machines and charts cover only {shownApp}. <button type="button" className="performance-pick" onClick={() => setApp('')}>Show all apps</button></p>}
 
       <h4 className="performance-heading">By machine</h4>
       {data.machines.length === 0 ? <p className="chart-empty">{data.summary_error ? 'Unavailable right now.' : 'No machine served a call in this range or the one before.'}</p> :
@@ -240,7 +250,9 @@ function NodeEvents({ session, address, range, app, names, onSession, authorityF
   const eventRange = range === '7d' ? '24h' : range
   const params = new URLSearchParams({ orchestrator_address: address, range: eventRange, problems: String(problems) })
   if (app) params.set('app', app)
-  const { data, problem, loading, reload } = useTelemetry<EventsView>(session, `/api/machines/telemetry/events?${params}`, authorityFailure)
+  const { data: loaded, problem, loading, stale, reload } = useTelemetry<EventsView>(session, `/api/machines/telemetry/events?${params}`, authorityFailure)
+  // Events read for other filters are withheld once their replacement failed.
+  const data = loaded && !(stale && problem) ? loaded : null
   return <section className="telemetry-logs" aria-label="Node events">
     <h4>Node events</h4>
     <p className="chart-note">What each machine’s Node logged about runners, sessions, requests to runners and payments, newest first{range === '7d' ? ', for the last 24 hours' : ''}. Open a session to read its log lines.</p>
@@ -265,6 +277,7 @@ function NodeEvents({ session, address, range, app, names, onSession, authorityF
         </tr>)}</tbody>
       </table></div>)}
     {data?.limit_reached && <p className="chart-note">Showing the newest {data.events.length} events. Narrow the time range or choose an app to see older ones.</p>}
+    {data?.machines_truncated && <p className="chart-note">{partial}</p>}
   </section>
 }
 
@@ -278,7 +291,9 @@ function SessionLog({ session, address, lookup, onLookup, names, heading, author
     if (lookup.at != null) params.set('at', String(lookup.at))
     path = `/api/machines/telemetry/session?${params}`
   }
-  const { data, problem, loading, reload } = useTelemetry<SessionView>(session, path, authorityFailure, false)
+  const { data: loaded, problem, loading, stale, reload } = useTelemetry<SessionView>(session, path, authorityFailure, false)
+  // Another session's lines are withheld once this session's read failed.
+  const data = loaded && !(stale && problem) ? loaded : null
   function submit(event: FormEvent) {
     event.preventDefault()
     const id = draft.trim()
@@ -311,6 +326,7 @@ function SessionLog({ session, address, lookup, onLookup, names, heading, author
           </li>
         })}</ol>}
       {data.limit_reached && <p className="chart-note">Showing the newest {data.lines.length} lines of this session in that time.</p>}
+      {data.machines_truncated && <p className="chart-note">{partial}</p>}
     </>}
   </section>
 }

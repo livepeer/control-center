@@ -91,9 +91,11 @@ function ago(seconds: number | null) {
 
 // useTelemetry loads a view, refreshes it every minute while the page is
 // visible, and keeps the last view while a new one loads. Without a path it
-// loads nothing; a view that is not live loads once and on request.
+// loads nothing; a view that is not live loads once and on request. The kept
+// view is stale while it answers an earlier path than the current one.
 export function useTelemetry<T>(session: Session, path: string | null, authority?: Authority, live = true) {
   const [data, setData] = useState<T | null>(null)
+  const [loaded, setLoaded] = useState<string | null>(null)
   const [problem, setProblem] = useState('')
   const [loading, setLoading] = useState(true)
   const [nonce, setNonce] = useState(0)
@@ -109,7 +111,7 @@ export function useTelemetry<T>(session: Session, path: string | null, authority
       setLoading(true)
       try {
         const next = await api<T>(session, path, { signal: controller.signal })
-        if (!controller.signal.aborted) { setData(next); setProblem('') }
+        if (!controller.signal.aborted) { setData(next); setLoaded(path); setProblem('') }
       } catch (error) {
         if (controller.signal.aborted) return
         if (error instanceof APIError && (error.status === 401 || error.status === 403)) authorityRef.current?.(error)
@@ -125,7 +127,7 @@ export function useTelemetry<T>(session: Session, path: string | null, authority
     document.addEventListener('visibilitychange', load)
     return () => { controller.abort(); window.clearInterval(timer); document.removeEventListener('visibilitychange', load) }
   }, [session.access_token, path, nonce, live])
-  return { data, problem, loading, reload: () => setNonce(n => n + 1) }
+  return { data, problem, loading, stale: data != null && loaded !== path, reload: () => setNonce(n => n + 1) }
 }
 
 export type ChartSeries = { label: string; color: string; values: (number | null)[] }

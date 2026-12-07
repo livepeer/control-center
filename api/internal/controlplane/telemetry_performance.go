@@ -121,9 +121,13 @@ func (v *performanceValues) stat() telemetryPerformanceStat {
 	}
 }
 
+// telemetryPerformanceApp is one app's row. App is the name cleaned for
+// display. Selectable says that it is also the app's stored name, unchanged,
+// and so can be sent back as the app filter.
 type telemetryPerformanceApp struct {
 	App string `json:"app"`
 	telemetryPerformanceStat
+	Selectable bool `json:"selectable"`
 }
 
 type telemetryPerformanceMachine struct {
@@ -142,6 +146,7 @@ type telemetryPerformanceView struct {
 	Apps                []telemetryPerformanceApp     `json:"apps"`
 	AppsTruncated       bool                          `json:"apps_truncated,omitempty"`
 	Machines            []telemetryPerformanceMachine `json:"machines"`
+	MachinesTruncated   bool                          `json:"machines_truncated,omitempty"`
 	SummaryError        string                        `json:"summary_error,omitempty"`
 	Panels              []telemetryPanel              `json:"panels"`
 }
@@ -170,6 +175,7 @@ type telemetryEventsView struct {
 	App                 string               `json:"app,omitempty"`
 	Events              []telemetryNodeEvent `json:"events"`
 	LimitReached        bool                 `json:"limit_reached"`
+	MachinesTruncated   bool                 `json:"machines_truncated,omitempty"`
 }
 
 type telemetrySessionLine struct {
@@ -184,6 +190,7 @@ type telemetrySessionView struct {
 	End                 int64                  `json:"end"`
 	Lines               []telemetrySessionLine `json:"lines"`
 	LimitReached        bool                   `json:"limit_reached"`
+	MachinesTruncated   bool                   `json:"machines_truncated,omitempty"`
 }
 
 // fleetNodePattern matches exactly the given machines. Node IDs hold only
@@ -224,10 +231,14 @@ func telemetryApp(r *http.Request) (string, error) {
 	if app == "" {
 		return "", nil
 	}
-	if !utf8.ValidString(app) || utf8.RuneCountInString(app) > telemetryMaxAppRunes || strings.ContainsFunc(app, func(r rune) bool { return !strconv.IsPrint(r) }) {
+	if !validTelemetryApp(app) {
 		return "", problem(400, "invalid_app", "Choose an app from the list.")
 	}
 	return app, nil
+}
+
+func validTelemetryApp(app string) bool {
+	return app != "" && utf8.ValidString(app) && utf8.RuneCountInString(app) <= telemetryMaxAppRunes && !strings.ContainsFunc(app, func(r rune) bool { return !strconv.IsPrint(r) })
 }
 
 func (s *Server) fleetPerformance(w http.ResponseWriter, r *http.Request) {
@@ -250,7 +261,10 @@ func (s *Server) fleetPerformance(w http.ResponseWriter, r *http.Request) {
 	s.logger.Info("telemetry read", "view", "performance", "user_id", access.user.ID, "orchestrator", access.orchestrator, "range", name, "app_filter", app != "")
 	ctx, cancel := context.WithTimeout(r.Context(), telemetryReadTimeout)
 	defer cancel()
-	respond(w, http.StatusOK, s.readPerformance(ctx, access.orchestrator, access.nodes, name, span, app))
+	view := s.readPerformance(ctx, access.orchestrator, access.nodes, name, span, app)
+	// Past the fleet view's limit, the read covers only the newest machines.
+	view.MachinesTruncated = access.truncated
+	respond(w, http.StatusOK, view)
 }
 
 // readPerformance reads the performance summary and charts of one
@@ -324,7 +338,10 @@ func (s *Server) readPerformance(ctx context.Context, orchestrator string, nodes
 		view.Total = total.stat()
 	}
 	for name, values := range summary[1] {
-		view.Apps = append(view.Apps, telemetryPerformanceApp{App: cleanTelemetryLabel(name), telemetryPerformanceStat: values.stat()})
+		// A name that cleaning changes is not the stored label any more, and
+		// filtering by it would read nothing, or another app.
+		shown := cleanTelemetryLabel(name)
+		view.Apps = append(view.Apps, telemetryPerformanceApp{App: shown, telemetryPerformanceStat: values.stat(), Selectable: shown == name && validTelemetryApp(name)})
 	}
 	// Busiest first; apps without calls in the range come last.
 	calls := func(a telemetryPerformanceApp) float64 {
@@ -340,7 +357,17 @@ func (s *Server) readPerformance(ctx context.Context, orchestrator string, nodes
 			}
 			return 1
 		}
-		return strings.Compare(a.App, b.App)
+		if c := strings.Compare(a.App, b.App); c != 0 {
+			return c
+		}
+		// Two stored names can clean to the same text; the unchanged one first.
+		if a.Selectable != b.Selectable {
+			if a.Selectable {
+				return -1
+			}
+			return 1
+		}
+		return 0
 	})
 	if view.AppsTruncated = len(view.Apps) > telemetryMaxApps; view.AppsTruncated {
 		view.Apps = view.Apps[:telemetryMaxApps]
@@ -396,6 +423,7 @@ func (s *Server) fleetEvents(w http.ResponseWriter, r *http.Request) {
 		s.respondError(w, problem(503, "telemetry_unavailable", "Events are temporarily unavailable."))
 		return
 	}
+	view.MachinesTruncated = access.truncated
 	respond(w, http.StatusOK, view)
 }
 
@@ -508,6 +536,7 @@ func (s *Server) fleetSession(w http.ResponseWriter, r *http.Request) {
 		s.respondError(w, problem(503, "telemetry_unavailable", "Logs are temporarily unavailable."))
 		return
 	}
+	view.MachinesTruncated = access.truncated
 	respond(w, http.StatusOK, view)
 }
 
