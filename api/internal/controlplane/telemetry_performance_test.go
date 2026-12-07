@@ -667,18 +667,27 @@ func TestPerformanceReadsRealStorage(t *testing.T) {
 		}
 		panels[panel.ID] = panel
 	}
+	// A point without a value fails the test: compared with a number, it
+	// would pass as neither too high nor too low.
 	last := func(series telemetrySeries) float64 {
+		t.Helper()
 		for i := len(series.Values) - 1; i >= 0; i-- {
 			if v := float64(series.Values[i]); !math.IsNaN(v) {
 				return v
 			}
 		}
-		return math.NaN()
+		t.Fatalf("series %v has no values", series.Labels)
+		return 0
 	}
 	// A rate is counted over the five minutes before each point, and the
 	// samples end two minutes ago: ten minutes back, the window is all there.
 	settled := func(series telemetrySeries) float64 {
-		return float64(series.Values[len(series.Values)-1-20])
+		t.Helper()
+		v := float64(series.Values[len(series.Values)-1-20])
+		if math.IsNaN(v) {
+			t.Fatalf("series %v has no value ten minutes back", series.Labels)
+		}
+		return v
 	}
 	find := func(id string, labels ...string) telemetrySeries {
 		t.Helper()
@@ -902,8 +911,21 @@ func TestPerformanceChartsAddUpToTheTotals(t *testing.T) {
 	const steady = 357
 	series("livepeer_app_calls_total", runner("r-1")+`,outcome="success"`, 3*time.Hour, growing(steady, 2)...)
 	series("livepeer_session_ends_total", runner("r-1")+`,reason="client_stop"`, 3*time.Hour, growing(steady, 1)...)
-	// A runner that lived two minutes and made 200 calls.
-	series("livepeer_app_calls_total", runner("r-2")+`,outcome="success"`, 100*time.Minute, 40, 80, 120, 160, 200)
+	// A runner that lived two minutes and made 20 calls.
+	series("livepeer_app_calls_total", runner("r-2")+`,outcome="success"`, 100*time.Minute, 4, 8, 12, 16, 20)
+	// The first runner's calls took under a second and the second's between
+	// 5 and 15 seconds. The slow calls are a tenth of a week's step and less
+	// than half of any six minutes, so the median stays under a second.
+	// Weighed by rate, the short-lived runner would be two thirds of the
+	// calls and the median several seconds.
+	for _, le := range []string{"1", "5", "15", "+Inf"} {
+		slow := []float64{0, 0, 0, 0, 0}
+		if le == "15" || le == "+Inf" {
+			slow = []float64{4, 8, 12, 16, 20}
+		}
+		series("livepeer_app_call_duration_seconds_bucket", runner("r-1")+`,le="`+le+`"`, 3*time.Hour, growing(steady, 2)...)
+		series("livepeer_app_call_duration_seconds_bucket", runner("r-2")+`,le="`+le+`"`, 100*time.Minute, slow...)
+	}
 	// Things that happened once.
 	series("livepeer_app_calls_total", runner("r-3")+`,outcome="error"`, 50*time.Minute, once...)
 	series("livepeer_session_ends_total", runner("r-3")+`,reason="billing_error"`, 70*time.Minute, once...)
@@ -938,11 +960,15 @@ func TestPerformanceChartsAddUpToTheTotals(t *testing.T) {
 				if !match {
 					continue
 				}
-				sum := 0.0
+				sum, points := 0.0, 0
 				for _, value := range series.Values {
 					if v := float64(value); !math.IsNaN(v) {
 						sum += v * float64(step) / per
+						points++
 					}
+				}
+				if points == 0 {
+					t.Fatalf("panel %s series %v has no values", id, labels)
 				}
 				return sum
 			}
@@ -959,12 +985,12 @@ func TestPerformanceChartsAddUpToTheTotals(t *testing.T) {
 	}{{"7d", week}, {"6h", 6 * time.Hour}} {
 		var view telemetryPerformanceView
 		for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(250 * time.Millisecond) {
-			if view = s.readPerformance(t.Context(), orchA, nodes, read.name, read.span, ""); float64(view.Total.Calls) > 900 {
+			if view = s.readPerformance(t.Context(), orchA, nodes, read.name, read.span, ""); float64(view.Total.Calls) > 720 {
 				break
 			}
 		}
 		encoded, _ := json.Marshal(view)
-		if view.SummaryError != "" || math.Abs(float64(view.Total.Calls)-913) > 2 || view.Total.Failed != 1 {
+		if view.SummaryError != "" || math.Abs(float64(view.Total.Calls)-733) > 2 || view.Total.Failed != 1 {
 			t.Fatalf("%s totals: %s", read.name, encoded)
 		}
 		for _, c := range []struct {
@@ -973,8 +999,8 @@ func TestPerformanceChartsAddUpToTheTotals(t *testing.T) {
 			labels []string
 			want   float64
 		}{
-			{"calls", 1, []string{"app", "alpha"}, 913},
-			{"outcomes", 1, []string{"outcome", "success"}, 912},
+			{"calls", 1, []string{"app", "alpha"}, 733},
+			{"outcomes", 1, []string{"outcome", "success"}, 732},
 			{"outcomes", 1, []string{"outcome", "error"}, 1},
 			{"session_ends", 60, []string{"reason", "client_stop"}, 356},
 			{"session_ends", 60, []string{"reason", "billing_error"}, 1},
@@ -999,10 +1025,30 @@ func TestPerformanceChartsAddUpToTheTotals(t *testing.T) {
 		if failed <= 0 || failed > 0.05 {
 			t.Errorf("%s: failed share peaks at %g: %s", read.name, failed, encoded)
 		}
+		// The median call stays under a second at every point that has calls.
+		median, points := 0.0, 0
+		for _, panel := range view.Panels {
+			if panel.ID != "duration" {
+				continue
+			}
+			for _, series := range panel.Series {
+				if series.Labels["quantile"] != "p50" {
+					continue
+				}
+				for _, value := range series.Values {
+					if v := float64(value); !math.IsNaN(v) {
+						median, points = max(median, v), points+1
+					}
+				}
+			}
+		}
+		if points == 0 || median >= 1 {
+			t.Errorf("%s: the median call duration peaks at %g s over %d points: %s", read.name, median, points, encoded)
+		}
 
 		// A machine's own chart of app calls counts the same way.
 		machine := s.readMachineMetrics(t.Context(), Machine{NodeID: telemetryNode, OrchestratorAddress: orchA}, read.name, read.span)
-		if got := counted(machine.Panels, machine.Step, "app_calls", 1, "app", "alpha", "outcome", "success"); math.Abs(got-912) > 9 {
+		if got := counted(machine.Panels, machine.Step, "app_calls", 1, "app", "alpha", "outcome", "success"); math.Abs(got-732) > 7 {
 			t.Errorf("%s: a machine's successful calls add up to %g", read.name, got)
 		}
 		if got := counted(machine.Panels, machine.Step, "app_calls", 1, "app", "alpha", "outcome", "error"); math.Abs(got-1) > 0.02 {
