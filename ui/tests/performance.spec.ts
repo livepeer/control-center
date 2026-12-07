@@ -281,6 +281,13 @@ test('node events lead to the log of a session', async ({ page }) => {
   await expect(lines.last()).toContainText('… (shortened)')
   await expect(log).toContainText('Session session_abc123,')
 
+  // Opening the same session again reads it again.
+  const reads = () => state.requests.filter(u => u.pathname.endsWith('/session')).length
+  const once = reads()
+  await rows.nth(2).getByRole('button', { name: 'Show the log of session session_abc123' }).click()
+  await expect.poll(reads).toBe(once + 1)
+  expect(last(state, '/session')?.searchParams.get('at')).toBe(String(Math.floor(eventTime.getTime() / 1000)))
+
   // A typed ID is checked first and then looked up in the hours up to now.
   await log.getByRole('searchbox', { name: 'Session ID' }).fill('a b')
   const before = state.requests.length
@@ -292,6 +299,10 @@ test('node events lead to the log of a session', async ({ page }) => {
   await expect.poll(() => last(state, '/session')?.searchParams.get('session_id')).toBe('abc-DEF_123')
   expect(last(state, '/session')?.searchParams.has('at')).toBe(false)
   await expect(log.getByRole('alert')).toHaveCount(0)
+  // So does asking again for the ID that was typed.
+  const typed = reads()
+  await log.getByRole('button', { name: 'Show log' }).click()
+  await expect.poll(reads).toBe(typed + 1)
   await log.getByRole('button', { name: 'Clear' }).click()
   await expect(log.getByRole('list')).toHaveCount(0)
   await expect(log.getByRole('searchbox', { name: 'Session ID' })).toHaveValue('')
@@ -320,12 +331,13 @@ test('app performance says what is unavailable and what is empty', async ({ page
   // With a working summary and nothing served, the tables say so.
   state.performanceBody = { ...state.performanceBody, summary_error: undefined }
   state.eventsFailure = undefined
-  state.eventsBody = { ...events('6h', true), events: [] }
+  state.eventsBody = { ...events('6h', true), events: [], app_ids_unavailable: true }
   await view.getByRole('button', { name: 'Refresh' }).first().click()
   await expect(view).toContainText('No app served a call in this range or the one before.')
   await expect(view).toContainText('No machine served a call in this range or the one before.')
   await view.getByRole('region', { name: 'Node events' }).getByRole('button', { name: 'Refresh' }).click()
   await expect(view.getByRole('region', { name: 'Node events' })).toContainText('No warnings or errors in this range.')
+  await expect(view.getByRole('region', { name: 'Node events' })).toContainText('Some of this app’s events may be missing right now')
 })
 
 test('app performance fits a phone screen', async ({ page }) => {

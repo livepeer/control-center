@@ -19,7 +19,7 @@ type Stat = {
 }
 type PerformanceView = Grid & { orchestrator_address: string; app?: string; total: Stat; apps: (Stat & { app: string; selectable: boolean })[]; apps_truncated?: boolean; machines: (Stat & { node_id: string })[]; machines_truncated?: boolean; summary_error?: string; panels: Panel[] }
 type NodeEvent = { time: string; node_id: string; level?: string; event: string; message?: string; operation?: string; outcome?: string; reason?: string; error_kind?: string; app?: string; app_id?: string; runner_id?: string; session_id?: string }
-type EventsView = { range: string; start: number; end: number; events: NodeEvent[]; limit_reached: boolean; machines_truncated?: boolean }
+type EventsView = { range: string; start: number; end: number; events: NodeEvent[]; limit_reached: boolean; machines_truncated?: boolean; app_ids_unavailable?: boolean }
 type SessionView = { session_id: string; start: number; end: number; lines: (LogLine & { node_id: string })[]; limit_reached: boolean; machines_truncated?: boolean }
 const partial = 'This covers your 100 newest machines.'
 type Machines = { node_id: string; hostname: string }[]
@@ -283,13 +283,13 @@ function NodeEvents({ session, address, range, app, names, onSession, authorityF
       </table></div>)}
     {data?.limit_reached && <p className="chart-note">Showing the newest {data.events.length} events. Narrow the time range or choose an app to see older ones.</p>}
     {data?.machines_truncated && <p className="chart-note">{partial}</p>}
+    {data?.app_ids_unavailable && <p className="chart-note">Some of this app’s events may be missing right now: those that name only its app ID could not be matched.</p>}
   </section>
 }
 
 function SessionLog({ session, address, lookup, onLookup, names, heading, authorityFailure }: { session: Session; address: string; lookup: { id: string; at?: number } | null; onLookup: (lookup: { id: string; at?: number } | null) => void; names: Map<string, string>; heading: RefObject<HTMLHeadingElement | null>; authorityFailure?: Authority }) {
   const [draft, setDraft] = useState('')
   const [invalid, setInvalid] = useState(false)
-  useEffect(() => { if (lookup) { setDraft(lookup.id); setInvalid(false) } }, [lookup])
   let path: string | null = null
   if (lookup) {
     const params = new URLSearchParams({ orchestrator_address: address, session_id: lookup.id })
@@ -299,6 +299,14 @@ function SessionLog({ session, address, lookup, onLookup, names, heading, author
   const { data: loaded, problem, loading, stale, reload } = useTelemetry<SessionView>(session, path, authorityFailure, false)
   // Another session's lines are withheld once this session's read failed.
   const data = loaded && !(stale && problem) ? loaded : null
+  const asked = useRef<{ lookup: typeof lookup; path: string | null }>({ lookup: null, path: null })
+  useEffect(() => {
+    if (lookup) { setDraft(lookup.id); setInvalid(false) }
+    // Asking again for the session already asked for, after a failure or to
+    // see newer lines, reads it again.
+    if (lookup && asked.current.lookup !== lookup && asked.current.path === path) reload()
+    asked.current = { lookup, path }
+  }, [lookup])
   function submit(event: FormEvent) {
     event.preventDefault()
     const id = draft.trim()

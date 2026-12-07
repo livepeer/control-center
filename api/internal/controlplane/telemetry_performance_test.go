@@ -389,11 +389,15 @@ func TestFleetEventsAndSessionReadBoundaries(t *testing.T) {
 	// An app is matched by its name and by the IDs its runners registered
 	// under; unusable IDs are left out. Only warnings and errors on request.
 	name := `we"ird\app`
-	requireStatus(t, request(t, s, "GET", events(orchA, "&problems=true&app="+url.QueryEscape(name)), "session-a", nil), 200)
+	w = request(t, s, "GET", events(orchA, "&problems=true&app="+url.QueryEscape(name)), "session-a", nil)
+	requireStatus(t, w, 200)
 	requests = upstream.take()
 	if len(requests) != 2 || requests[0].Path != "/api/v1/query" || requests[0].Query().Get("query") != `count by (app_id) (last_over_time(livepeer_runner_registered[3600s]))` ||
 		!strings.HasSuffix(requests[0].Query().Get("extra_filters[]"), `",app="we\"ird\\app"}`) || !strings.HasPrefix(requests[0].Query().Get("extra_filters[]"), `{orchestrator="`+orchA+`",node_id=~"`) {
 		t.Fatalf("app ID query %v", requests)
+	}
+	if strings.Contains(w.Body.String(), "app_ids_unavailable") {
+		t.Fatal("app IDs reported missing although they were read", w.Body.String())
 	}
 	if got, want := requests[1].Query().Get("query"), nodeEventStream+" | "+nodeEventUnpack+" | filter "+nodeEventFilter+
 		` level:in("WARN", "ERROR") (app:="we\"ird\\app" or app_id:in("id-1", "id-2"))`+tail; got != want || !scoped(requests[1].Query()) {
@@ -401,7 +405,12 @@ func TestFleetEventsAndSessionReadBoundaries(t *testing.T) {
 	}
 	// Without the IDs, events that carry the app's name are still read.
 	upstream.set(func(u *performanceUpstream) { u.fail = "livepeer_runner_registered" })
-	requireStatus(t, request(t, s, "GET", events(orchA, "&app=alpha"), "session-a", nil), 200)
+	w = request(t, s, "GET", events(orchA, "&app=alpha"), "session-a", nil)
+	requireStatus(t, w, 200)
+	// The view says that events naming only an app ID are missing.
+	if !strings.Contains(w.Body.String(), `"app_ids_unavailable":true`) {
+		t.Fatal("missing app IDs not reported", w.Body.String())
+	}
 	requests = upstream.take()
 	if got := requests[len(requests)-1].Query().Get("query"); got != nodeEventStream+" | "+nodeEventUnpack+" | filter "+nodeEventFilter+` app:="alpha"`+tail {
 		t.Fatal("event query without app IDs", got)

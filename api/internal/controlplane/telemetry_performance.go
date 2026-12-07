@@ -186,6 +186,9 @@ type telemetryEventsView struct {
 	Events              []telemetryNodeEvent `json:"events"`
 	LimitReached        bool                 `json:"limit_reached"`
 	MachinesTruncated   bool                 `json:"machines_truncated,omitempty"`
+	// AppIDsUnavailable says that the app's IDs could not be read, so events
+	// that name only an app ID are missing from an app's events.
+	AppIDsUnavailable bool `json:"app_ids_unavailable,omitempty"`
 }
 
 type telemetrySessionLine struct {
@@ -476,7 +479,9 @@ func (s *Server) readNodeEvents(ctx context.Context, orchestrator string, nodes 
 		match := "app:=" + strconv.Quote(app)
 		ids, err := s.appIDs(ctx, orchestrator, nodes, app, span, now)
 		if err != nil {
-			// Events that carry the app's name are still found.
+			// Events that carry the app's name are still found, and the view
+			// says that the others are missing.
+			view.AppIDsUnavailable = true
 			s.telemetryWarn("events_read", telemetryReadFailure(err), "", "telemetry storage read failed", "panel", "app_ids")
 		} else if len(ids) > 0 {
 			match = "(" + match + " or app_id:in(" + strings.Join(ids, ", ") + "))"

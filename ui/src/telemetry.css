@@ -56,14 +56,14 @@
 .performance-charts{margin-top:26px}
 .performance-table td{vertical-align:top}
 .performance-table td strong{display:block;font-size:11px;font-weight:550;color:#526744}
-.performance-table td code{display:block;margin-top:4px;font-size:8px;color:#9ca78f;overflow-wrap:anywhere}
+.performance-table td code{display:block;margin-top:4px;font-size:8px;color:#66705f;overflow-wrap:anywhere}
 .performance-pick{padding:0;border:0;background:none;color:#445d38;font:inherit;font-weight:600;text-align:left;text-decoration:underline;text-underline-offset:2px;overflow-wrap:anywhere;cursor:pointer}
 .performance-pick:hover{color:#273b2d}
-.delta{position:relative;display:flex;align-items:center;gap:4px;margin-top:3px;font-size:10px;font-weight:400;color:#778078}
+.delta{position:relative;display:flex;align-items:center;gap:4px;margin-top:3px;font-size:10px;font-weight:400;color:#66705f}
 .delta svg{flex-shrink:0}
 .delta.worse{font-weight:600;color:#845700}
 .delta.better{font-weight:600;color:#006c10}
-.stat-detail{display:block;margin-top:2px;font-size:9px;color:#9ca78f}
+.stat-detail{display:block;margin-top:2px;font-size:9px;color:#66705f}
 .telemetry-check{display:inline-flex;align-items:center;gap:8px;min-height:34px;margin:0;font-size:11px;color:#445d38}
 .telemetry-check input{width:auto;height:auto;margin:0}
 .event-scroll{max-height:560px;overflow:auto;border:1px solid #e3e9da;border-radius:9px}
