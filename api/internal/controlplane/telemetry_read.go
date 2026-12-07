@@ -686,31 +686,51 @@ func hitsSeries(body []byte, grid telemetryGrid) ([]telemetrySeries, error) {
 	return series[:min(len(series), telemetryMaxSeries)], nil
 }
 
-// logLines decodes VictoriaLogs JSON lines, newest first, and cleans every
-// field for plain-text display.
-func logLines(body []byte) ([]telemetryLogLine, error) {
-	lines := []telemetryLogLine{}
+// logRows decodes VictoriaLogs JSON lines in the order given, with each
+// row's time in UTC.
+func logRows(body []byte) ([]map[string]string, error) {
+	rows := []map[string]string{}
 	scanner := bufio.NewScanner(bytes.NewReader(body))
 	scanner.Buffer(make([]byte, 0, 64<<10), telemetryMaxResponseBytes)
 	for scanner.Scan() {
 		if len(bytes.TrimSpace(scanner.Bytes())) == 0 {
 			continue
 		}
-		var entry map[string]string
-		if err := json.Unmarshal(scanner.Bytes(), &entry); err != nil {
+		var row map[string]string
+		if err := json.Unmarshal(scanner.Bytes(), &row); err != nil {
 			return nil, errTelemetryDecode
 		}
-		at, err := time.Parse(time.RFC3339Nano, entry["_time"])
+		at, err := time.Parse(time.RFC3339Nano, row["_time"])
 		if err != nil {
 			return nil, errTelemetryDecode
 		}
-		line := telemetryLogLine{Time: at.UTC().Format(time.RFC3339Nano), Source: cleanTelemetryLabel(entry["source"]),
-			Namespace: cleanTelemetryLabel(entry["namespace"]), Pod: cleanTelemetryLabel(entry["pod"]), Container: cleanTelemetryLabel(entry["container"])}
-		line.Message, line.Truncated = cleanTelemetryText(entry["_msg"], telemetryMaxMessageRunes)
-		lines = append(lines, line)
+		row["_time"] = at.UTC().Format(time.RFC3339Nano)
+		rows = append(rows, row)
 	}
 	if scanner.Err() != nil {
 		return nil, errTelemetryDecode
+	}
+	return rows, nil
+}
+
+// logLine cleans every field of a log row for plain-text display.
+func logLine(row map[string]string) telemetryLogLine {
+	line := telemetryLogLine{Time: row["_time"], Source: cleanTelemetryLabel(row["source"]),
+		Namespace: cleanTelemetryLabel(row["namespace"]), Pod: cleanTelemetryLabel(row["pod"]), Container: cleanTelemetryLabel(row["container"])}
+	line.Message, line.Truncated = cleanTelemetryText(row["_msg"], telemetryMaxMessageRunes)
+	return line
+}
+
+// logLines decodes VictoriaLogs JSON lines, newest first, and cleans every
+// field for plain-text display.
+func logLines(body []byte) ([]telemetryLogLine, error) {
+	rows, err := logRows(body)
+	if err != nil {
+		return nil, err
+	}
+	lines := make([]telemetryLogLine, 0, len(rows))
+	for _, row := range rows {
+		lines = append(lines, logLine(row))
 	}
 	return lines, nil
 }
