@@ -43,7 +43,9 @@ const failedCallOutcomes = `outcome=~"error|transport_error|stream_error"`
 // and it sees nothing in a counter that appears at 1 and never moves again.
 // Counted this way, every event weighs the same wherever it falls. A point
 // covers one chart step on the 24-hour and 7-day ranges, so those charts add
-// up to the totals above them. On the shorter ranges a point is a moving
+// up to the totals above them to within a step at each end: a chart ends on
+// its last whole step, and its first point covers the step before the range.
+// On the shorter ranges a point is a moving
 // average over several steps, as it was with rate(): single scrapes would be
 // too noisy to read. That spreads an event over the minutes after it, so the
 // newest minutes are only partly drawn and the minutes just before the range
