@@ -60,7 +60,8 @@ var nodeIDPattern = regexp.MustCompile(`^[a-z2-7]{26}$`)
 
 // telemetryMetricPanel is one chart. Queries are MetricsQL constants without
 // identity selectors: the storage-enforced filters scope them to one machine
-// or one orchestrator. {window} becomes the rate window.
+// or one orchestrator. {window} becomes the time each point looks back over,
+// and {seconds} its length in seconds.
 type telemetryMetricPanel struct {
 	id     string
 	labels []string // the only labels returned for each series
@@ -81,7 +82,8 @@ var machineMetricPanels = []telemetryMetricPanel{
 	{id: "pod_cpu", labels: []string{"namespace", "pod"}, query: `topk_max(20, sum by (namespace, pod) (rate(container_cpu_usage_seconds_total{job="kubelet-cadvisor",container!=""}[{window}])))`},
 	{id: "pod_memory", labels: []string{"namespace", "pod"}, query: `topk_max(20, sum by (namespace, pod) (container_memory_working_set_bytes{job="kubelet-cadvisor",container!=""}))`},
 	{id: "restarts", labels: []string{"namespace", "pod", "container"}, query: `topk_max(20, sum by (namespace, pod, container) (increase(kube_pod_container_status_restarts_total[1h])) > 0)`},
-	{id: "app_calls", labels: []string{"app", "outcome"}, query: `topk_max(20, sum by (app, outcome) (rate(livepeer_app_calls_total[{window}])))`},
+	// Counted per window, as the performance charts do: see performancePanels.
+	{id: "app_calls", labels: []string{"app", "outcome"}, query: `topk_max(20, sum by (app, outcome) (increase(livepeer_app_calls_total[{window}])) / {seconds})`},
 	{id: "ingress", labels: []string{"entrypoint", "code"}, query: `topk_max(20, sum by (entrypoint, code) (rate(traefik_entrypoint_requests_total[{window}])))`},
 }
 
@@ -402,7 +404,8 @@ func metricsFilter(labels ...string) string {
 // error on its own and does not fail the others. When nodes is set, series
 // for any other node_id are dropped.
 func (s *Server) metricPanels(ctx context.Context, limit chan struct{}, panels []telemetryMetricPanel, filter string, grid telemetryGrid, nodes map[string]bool, diagnostics, node string) []telemetryPanel {
-	window := strconv.FormatInt(max(grid.step, int64(telemetryRateWindow/time.Second)), 10) + "s"
+	seconds := strconv.FormatInt(max(grid.step, int64(telemetryRateWindow/time.Second)), 10)
+	window := strings.NewReplacer("{window}", seconds+"s", "{seconds}", seconds)
 	result := make([]telemetryPanel, len(panels))
 	var wg sync.WaitGroup
 	for i, panel := range panels {
@@ -411,7 +414,7 @@ func (s *Server) metricPanels(ctx context.Context, limit chan struct{}, panels [
 			defer func() { <-limit }()
 			result[i] = telemetryPanel{ID: panel.id, Series: []telemetrySeries{}}
 			body, err := s.telemetryQuery(ctx, s.params.TelemetryMetricsURL, "/api/v1/query_range", url.Values{
-				"query":           {strings.ReplaceAll(panel.query, "{window}", window)},
+				"query":           {window.Replace(panel.query)},
 				"start":           {strconv.FormatInt(grid.start, 10)},
 				"end":             {strconv.FormatInt(grid.end, 10)},
 				"step":            {strconv.FormatInt(grid.step, 10) + "s"},

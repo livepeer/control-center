@@ -320,7 +320,7 @@ func TestMachineTelemetryReadBoundaries(t *testing.T) {
 	}
 	for _, r := range requests {
 		if q := r.Query(); r.Path != "/api/v1/query_range" || len(q["extra_filters[]"]) != 1 || q.Get("extra_filters[]") != scopeA ||
-			q.Get("step") != "30s" || strings.Contains(q.Get("query"), "{window}") || len(q) != 5 {
+			q.Get("step") != "30s" || strings.Contains(q.Get("query"), "{window}") || strings.Contains(q.Get("query"), "{seconds}") || len(q) != 5 {
 			t.Fatalf("unscoped query %v", q)
 		}
 	}

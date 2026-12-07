@@ -35,35 +35,48 @@ const (
 // unpaid and cancelled calls are not failures of the app.
 const failedCallOutcomes = `outcome=~"error|transport_error|stream_error"`
 
-// The per-app charts all draw the same apps: the eight with the highest call
-// rate at any time in the range. A chart that picked its own top apps could
-// show an app's failures without its calls, or none of the apps another
-// chart shows. Calls of the other apps are summed into one series, labelled
-// rest, which also tells the console that apps were left out.
+// The charts count what happened in each window with increase() and divide
+// by the window's length, {seconds}. The Node's counters mostly belong to one
+// runner and last only as long as it does, and rate() misreads those twice:
+// it divides by the time between a series' own samples in the window, so a
+// runner that lived two minutes weighs as if it had lasted the whole window,
+// and it sees nothing in a counter that appears at 1 and never moves again.
+// Counted this way, a chart adds up to the totals above it.
+//
+// The per-app charts all draw the same apps: the eight with the most calls in
+// any window of the range. A chart that picked its own top apps could show an
+// app's failures without its calls, or none of the apps another chart shows.
+// Calls of the other apps are summed into one series, labelled rest, which
+// also tells the console that apps were left out.
 const (
-	appCallRate = `sum by (app) (rate(livepeer_app_calls_total[{window}]))`
-	busiestApps = `topk_max(8, ` + appCallRate + `)`
+	appCalls    = `sum by (app) (increase(livepeer_app_calls_total[{window}]))`
+	busiestApps = `topk_max(8, ` + appCalls + `)`
 )
 
 // performancePanels are the charts. The first six describe the calls; the
 // rest show what was failing behind them, per minute.
 var performancePanels = []telemetryMetricPanel{
-	{id: "calls", labels: []string{"app", "rest"}, query: `topk_max(8, ` + appCallRate + `, "rest=true")`},
-	{id: "failed_share", labels: []string{"app"}, query: `((sum by (app) (rate(livepeer_app_calls_total{` + failedCallOutcomes + `}[{window}])) or 0 * ` + appCallRate + `)
- / (` + appCallRate + ` > 0)) and on (app) ` + busiestApps},
+	{id: "calls", labels: []string{"app", "rest"}, query: `topk_max(8, ` + appCalls + ` / {seconds}, "rest=true")`},
+	{id: "failed_share", labels: []string{"app"}, query: `((sum by (app) (increase(livepeer_app_calls_total{` + failedCallOutcomes + `}[{window}])) or 0 * ` + appCalls + `)
+ / (` + appCalls + ` > 0)) and on (app) ` + busiestApps},
 	{id: "first_response", labels: []string{"app", "quantile"}, query: quantilePanel("livepeer_app_response_header_duration_seconds_bucket")},
 	{id: "duration", labels: []string{"app", "quantile"}, query: quantilePanel("livepeer_app_call_duration_seconds_bucket")},
-	{id: "outcomes", labels: []string{"outcome"}, query: `sum by (outcome) (rate(livepeer_app_calls_total[{window}]))`},
-	{id: "traffic", labels: []string{"direction"}, query: `sum by (direction) (rate(livepeer_stream_transfer_bytes_total[{window}]))`},
-	{id: "runner_failures", labels: []string{"destination", "outcome"}, query: `topk_max(20, 60 * sum by (destination, outcome) (rate(livepeer_upstream_requests_total{outcome!~"success|cancelled"}[{window}])))`},
-	{id: "session_ends", labels: []string{"reason"}, query: `60 * sum by (reason) (rate(livepeer_session_ends_total[{window}]))`},
-	{id: "stream_errors", labels: []string{"protocol", "outcome"}, query: `60 * sum by (protocol, outcome) (rate(livepeer_stream_errors_total[{window}]))`},
-	{id: "payment_failures", labels: []string{"operation", "outcome"}, query: `topk_max(20, 60 * sum by (operation, outcome) (rate(livepeer_payment_operations_total{outcome!~"success|cancelled"}[{window}])))`},
+	{id: "outcomes", labels: []string{"outcome"}, query: `sum by (outcome) (increase(livepeer_app_calls_total[{window}])) / {seconds}`},
+	{id: "traffic", labels: []string{"direction"}, query: `sum by (direction) (increase(livepeer_stream_transfer_bytes_total[{window}])) / {seconds}`},
+	{id: "runner_failures", labels: []string{"destination", "outcome"}, query: `topk_max(20, ` + perMinute(`sum by (destination, outcome) (increase(livepeer_upstream_requests_total{outcome!~"success|cancelled"}[{window}]))`) + `)`},
+	{id: "session_ends", labels: []string{"reason"}, query: perMinute(`sum by (reason) (increase(livepeer_session_ends_total[{window}]))`)},
+	{id: "stream_errors", labels: []string{"protocol", "outcome"}, query: perMinute(`sum by (protocol, outcome) (increase(livepeer_stream_errors_total[{window}]))`)},
+	{id: "payment_failures", labels: []string{"operation", "outcome"}, query: `topk_max(20, ` + perMinute(`sum by (operation, outcome) (increase(livepeer_payment_operations_total{outcome!~"success|cancelled"}[{window}]))`) + `)`},
+}
+
+// perMinute turns a count per window into a count per minute.
+func perMinute(count string) string {
+	return `60 * ` + count + ` / {seconds}`
 }
 
 func quantilePanel(buckets string) string {
-	rate := `sum by (app, le) (rate(` + buckets + `[{window}]))`
-	return `(label_set(histogram_quantile(0.5, ` + rate + `), "quantile", "p50") or label_set(histogram_quantile(0.95, ` + rate + `), "quantile", "p95")) and on (app) ` + busiestApps
+	counts := `sum by (app, le) (increase(` + buckets + `[{window}]))`
+	return `(label_set(histogram_quantile(0.5, ` + counts + `), "quantile", "p50") or label_set(histogram_quantile(0.95, ` + counts + `), "quantile", "p95")) and on (app) ` + busiestApps
 }
 
 // performanceMeasures are totals over the whole range, in the order of
