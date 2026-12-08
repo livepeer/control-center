@@ -101,7 +101,8 @@ test('the page says everything the app asks to learn, and refuses what it cannot
     await expect(page.getByText(shown)).toBeVisible()
     await page.unrouteAll()
   }
-  for (const scope of ['openid email admin', 'offline_access', 'openid EMAIL']) {
+  // The last three are names every JavaScript object answers to.
+  for (const scope of ['openid email admin', 'offline_access', 'openid EMAIL', 'toString', 'email __proto__', 'constructor openid']) {
     const calls = await consent(page, { details: { ...details, scope } })
     await expect(page.getByRole('heading', { name: 'Sign-in stopped.' })).toBeVisible()
     await expect(page.getByRole('alert')).toContainText('asks for something this console cannot explain')

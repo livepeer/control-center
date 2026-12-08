@@ -28,12 +28,12 @@ function destination(raw: string) {
 // What an app may ask to learn about the person, in the sign-in service's own
 // terms, and how this page says it. "openid" asks for nothing beyond the fact
 // that the person signed in.
-const disclosures: Record<string, string> = {
-  openid: '',
-  email: 'your email address',
-  profile: 'your name and picture',
-  phone: 'your phone number',
-}
+const disclosures = new Map([
+  ['openid', ''],
+  ['email', 'your email address'],
+  ['profile', 'your name and picture'],
+  ['phone', 'your phone number'],
+])
 
 // learns lists what the requested scopes disclose, or returns null when the
 // app asks for something this page has no words for: the person must not agree
@@ -42,8 +42,8 @@ function learns(scope: string) {
   const asked = scope.split(/\s+/).filter(Boolean)
   // The sign-in service gives an app that names no scope the email address.
   const scopes = asked.length ? asked : ['email']
-  if (scopes.some(name => !(name in disclosures))) return null
-  return [...new Set(scopes.map(name => disclosures[name]).filter(Boolean))]
+  if (scopes.some(name => !disclosures.has(name))) return null
+  return [...new Set(scopes.map(name => disclosures.get(name) ?? '').filter(Boolean))]
 }
 
 function sentence(items: string[]) {
