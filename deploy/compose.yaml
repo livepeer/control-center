@@ -156,14 +156,19 @@ services:
   # ingest endpoints; only Grafana and the API reach these stores.
   victoriametrics:
     <<: *service
-    # VictoriaMetrics v1.155.0 single-node.
-    image: victoriametrics/victoria-metrics:v1.155.0@sha256:f60dc268b54ecf87f6e09d740c2b732838aa9193090cc741417c9f6386a130df
+    # VictoriaMetrics v1.158.0 single-node. From this release on, data it
+    # writes cannot be searched by an older one: do not roll the pin back.
+    image: victoriametrics/victoria-metrics:v1.158.0@sha256:ba4d76cc1259e3cd11333778b303a9ba3e0929c7d6331888596abb056b31e4af
     user: "65532:65532"
     command:
       - -storageDataPath=/storage
       - -retentionPeriod=${TELEMETRY_METRICS_RETENTION:-30d}
       - -httpListenAddr=:8428
       - -selfScrapeInterval=30s
+      # Readers send their own queries, so bound what one query may take.
+      - -search.maxQueryDuration=30s
+      - -search.maxConcurrentRequests=8
+      - -search.maxMemoryPerQuery=512MiB
       - -promscrape.config=/etc/victoriametrics/scrape.yaml
     volumes:
       - /opt/controlcenter-telemetry/victoriametrics:/storage
@@ -180,14 +185,16 @@ services:
 
   victorialogs:
     <<: *service
-    # VictoriaLogs v1.53.0 single-node.
-    image: victoriametrics/victoria-logs:v1.53.0@sha256:251121fa882af99b95ba0c230a4a2f412ea602d2698c64a96c58dc9842bb755d
+    # VictoriaLogs v1.55.0 single-node.
+    image: victoriametrics/victoria-logs:v1.55.0@sha256:7bec543b83cbff641e4b568c6f28d8e9cd779e4eab3add9f8806c32af23ea1e1
     user: "65532:65532"
     command:
       - -storageDataPath=/storage
       - -retentionPeriod=${TELEMETRY_LOGS_RETENTION:-14d}
       - -retention.maxDiskSpaceUsageBytes=${TELEMETRY_LOGS_MAX_DISK:-50GiB}
       - -httpListenAddr=:9428
+      - -search.maxQueryDuration=30s
+      - -search.maxConcurrentRequests=8
     volumes:
       - /opt/controlcenter-telemetry/victorialogs:/storage
     tmpfs:

@@ -102,14 +102,14 @@ jobs:
       - name: Pin telemetry storage fixtures
         run: |
           curl --fail --location --retry 3 \
-            https://github.com/VictoriaMetrics/VictoriaMetrics/releases/download/v1.155.0/victoria-metrics-linux-amd64-v1.155.0.tar.gz \
+            https://github.com/VictoriaMetrics/VictoriaMetrics/releases/download/v1.158.0/victoria-metrics-linux-amd64-v1.158.0.tar.gz \
             --output "$RUNNER_TEMP/victoria-metrics.tar.gz"
-          echo "7180e65913d55ab99c0be8f4a3ad17a0fafe5598a21ff6327fecba3190d7b176  $RUNNER_TEMP/victoria-metrics.tar.gz" | sha256sum --check
+          echo "e79ed8a7f4c83d5ec11f14e701120ed79d6724a8d613b82c3bcc1505edb0c311  $RUNNER_TEMP/victoria-metrics.tar.gz" | sha256sum --check
           tar -xzf "$RUNNER_TEMP/victoria-metrics.tar.gz" -C "$RUNNER_TEMP/bin" victoria-metrics-prod
           curl --fail --location --retry 3 \
-            https://github.com/VictoriaMetrics/VictoriaLogs/releases/download/v1.53.0/victoria-logs-linux-amd64-v1.53.0.tar.gz \
+            https://github.com/VictoriaMetrics/VictoriaLogs/releases/download/v1.55.0/victoria-logs-linux-amd64-v1.55.0.tar.gz \
             --output "$RUNNER_TEMP/victoria-logs.tar.gz"
-          echo "55feba89713cafa952673f91b8b38e7701bb0290989263da671b47a0de16edd3  $RUNNER_TEMP/victoria-logs.tar.gz" | sha256sum --check
+          echo "de97e0adeca3514fb6f71e8cbdd60a81736a2352734d237c7393e160eda68111  $RUNNER_TEMP/victoria-logs.tar.gz" | sha256sum --check
           tar -xzf "$RUNNER_TEMP/victoria-logs.tar.gz" -C "$RUNNER_TEMP/bin" victoria-logs-prod
           curl --fail --location --retry 3 \
             https://github.com/VictoriaMetrics/VictoriaMetrics/releases/download/v1.155.0/vmutils-linux-amd64-v1.155.0.tar.gz \

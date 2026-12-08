@@ -150,6 +150,13 @@ metrics per machine per day; log volume depends mostly on app output. Back up
 `/opt/controlcenter-telemetry/grafana` with the deployment; the stores can be
 rebuilt from new data if lost.
 
+Each store stops a query after 30 seconds and runs at most 8 at a time; further
+queries wait up to 10 seconds for a turn. VictoriaMetrics also refuses a query
+that it estimates would need more than 512 MiB.
+
+Do not move VictoriaMetrics back to a release before v1.158.0: an older release
+cannot search the metrics that v1.158.0 or later has written.
+
 Grafana accepts only Cloudflare Access logins:
 
 1. Add the `controlcenter-grafana.livepeer.live` public hostname to the

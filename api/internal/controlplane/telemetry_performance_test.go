@@ -550,7 +550,7 @@ func TestFleetEventsAndSessionReadBoundaries(t *testing.T) {
 func TestPerformanceReadsRealStorage(t *testing.T) {
 	vmBinary, vlBinary := os.Getenv("VICTORIAMETRICS_BINARY"), os.Getenv("VICTORIALOGS_BINARY")
 	if vmBinary == "" || vlBinary == "" {
-		t.Skip("set VICTORIAMETRICS_BINARY and VICTORIALOGS_BINARY to the pinned v1.155.0 and v1.53.0 releases")
+		t.Skip("set VICTORIAMETRICS_BINARY and VICTORIALOGS_BINARY to the pinned v1.158.0 and v1.55.0 releases")
 	}
 	metricsURL, logsURL := startVictoria(t, vmBinary), startVictoria(t, vlBinary)
 	p := testParams()
@@ -633,7 +633,7 @@ func TestPerformanceReadsRealStorage(t *testing.T) {
 	if resp.StatusCode/100 != 2 {
 		t.Fatal("import", resp.Status)
 	}
-	get(t, metricsURL+"/internal/force_flush")
+	flushStore(t, metricsURL)
 
 	var view telemetryPerformanceView
 	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(250 * time.Millisecond) {
@@ -874,7 +874,7 @@ func TestPerformanceReadsRealStorage(t *testing.T) {
 func TestPerformanceChartsAddUpToTheTotals(t *testing.T) {
 	vmBinary := os.Getenv("VICTORIAMETRICS_BINARY")
 	if vmBinary == "" {
-		t.Skip("set VICTORIAMETRICS_BINARY to the pinned v1.155.0 release")
+		t.Skip("set VICTORIAMETRICS_BINARY to the pinned v1.158.0 release")
 	}
 	metricsURL := startVictoria(t, vmBinary)
 	p := testParams()
@@ -938,7 +938,7 @@ func TestPerformanceChartsAddUpToTheTotals(t *testing.T) {
 	if resp.StatusCode/100 != 2 {
 		t.Fatal("import", resp.Status)
 	}
-	get(t, metricsURL+"/internal/force_flush")
+	flushStore(t, metricsURL)
 
 	nodes := []string{telemetryNode}
 	// counted adds a chart's points up to events: each point is a rate per
