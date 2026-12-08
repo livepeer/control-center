@@ -11,12 +11,14 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
 	"net/url"
 	"os"
 	"os/exec"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -29,11 +31,46 @@ const (
 	gatewaySecrets = "secrets-host"
 )
 
+// gatewayUpstream stands where a store stands for vmauth and passes every
+// request on to the real store, keeping a note of each one. The test reads the
+// notes to know what vmauth let through and with which arguments.
+type gatewayUpstream struct {
+	mu       sync.Mutex
+	requests []string
+	filtered int
+}
+
+func (u *gatewayUpstream) front(t *testing.T, store string) string {
+	target, err := url.Parse(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		u.mu.Lock()
+		u.requests = append(u.requests, r.Method+" "+r.URL.Path)
+		// vmauth puts the filter it enforces in the URL, whatever the reader sent.
+		if filters := r.URL.Query()["extra_filters"]; len(filters) > 0 && strings.TrimSpace(strings.Join(filters, "")) != "" {
+			u.filtered++
+		}
+		u.mu.Unlock()
+		proxy.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	return server.URL
+}
+
+func (u *gatewayUpstream) seen() (requests []string, filtered int) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return append([]string(nil), u.requests...), u.filtered
+}
+
 // TestReadGatewayShowsEachReaderTheirOwnData runs deploy/vmauth.yaml on the
 // pinned vmauth, in front of the pinned stores, with tokens signed the way
-// Auth signs them. It checks what each kind of token can read, that a reader's
-// own arguments cannot widen that, and that nothing but the listed read
-// endpoints is reachable.
+// Auth signs them. It checks what each kind of token can read on every
+// endpoint the file allows, that a reader's own arguments cannot widen that,
+// and that no other request ever reaches a store.
 func TestReadGatewayShowsEachReaderTheirOwnData(t *testing.T) {
 	vmauth, vmBinary, vlBinary := os.Getenv("VMAUTH_BINARY"), os.Getenv("VICTORIAMETRICS_BINARY"), os.Getenv("VICTORIALOGS_BINARY")
 	if vmauth == "" || vmBinary == "" || vlBinary == "" {
@@ -41,22 +78,36 @@ func TestReadGatewayShowsEachReaderTheirOwnData(t *testing.T) {
 	}
 	metricsURL, logsURL := startVictoria(t, vmBinary), startVictoria(t, vlBinary)
 	now := time.Now().Truncate(time.Second)
+	at := strconv.FormatInt(now.Unix(), 10)
+	start := strconv.FormatInt(now.Add(-time.Hour).Unix(), 10)
 
 	// Two orchestrators, the secrets host, and a series with no orchestrator at
-	// all, as the API's own metrics have.
+	// all, as the API's own metrics have. Each also has a label, a log field and
+	// a log stream field that nothing else has, so that an answer listing only
+	// names still shows whose data it was built from.
+	owners := []struct{ name, orchestrator, prefix string }{
+		{"A", orchA, "tenant_a_"}, {"B", orchB, "tenant_b_"}, {"secrets", gatewaySecrets, "tenant_secrets_"},
+	}
+	markers := map[string][]string{"api": {gatewayAPIJob, "tenant_api_"}}
 	var samples, logLines strings.Builder
-	for _, labels := range []string{`orchestrator="` + orchA + `"`, `orchestrator="` + orchB + `"`, `orchestrator="` + gatewaySecrets + `"`, `job="` + gatewayAPIJob + `"`} {
+	series := []string{`job="` + gatewayAPIJob + `",tenant_api_label="1"`}
+	streamFields := telemetryLogStreamFields
+	for _, owner := range owners {
+		markers[owner.name] = []string{owner.orchestrator, owner.prefix}
+		series = append(series, `orchestrator="`+owner.orchestrator+`",`+owner.prefix+`label="1"`)
+		streamFields += "," + owner.prefix + "stream"
+		json.NewEncoder(&logLines).Encode(map[string]string{"time": now.Add(-time.Minute).UTC().Format(time.RFC3339Nano), "message": "hello",
+			"node_id": "node-of-" + owner.orchestrator, "orchestrator": owner.orchestrator, "source": "app", "namespace": "ns", "pod": "web", "container": "c",
+			owner.prefix + "field": "1", owner.prefix + "stream": "1"})
+	}
+	for _, labels := range series {
 		for i := range 10 {
 			fmt.Fprintf(&samples, "up{%s} 1 %d\n", labels, now.Add(-2*time.Minute-time.Duration(i)*30*time.Second).UnixMilli())
 		}
 	}
-	for _, orchestrator := range []string{orchA, orchB, gatewaySecrets} {
-		json.NewEncoder(&logLines).Encode(map[string]string{"time": now.Add(-time.Minute).UTC().Format(time.RFC3339Nano), "message": "hello",
-			"node_id": "node-of-" + orchestrator, "orchestrator": orchestrator, "source": "app", "namespace": "ns", "pod": "web", "container": "c"})
-	}
 	for _, write := range []struct{ url, kind, body string }{
 		{metricsURL + "/api/v1/import/prometheus", "text/plain", samples.String()},
-		{logsURL + "/insert/jsonline?" + url.Values{"_stream_fields": {telemetryLogStreamFields}, "_msg_field": {"message"}, "_time_field": {"time"}}.Encode(), "application/json", logLines.String()},
+		{logsURL + "/insert/jsonline?" + url.Values{"_stream_fields": {streamFields}, "_msg_field": {"message"}, "_time_field": {"time"}}.Encode(), "application/json", logLines.String()},
 	} {
 		resp, err := http.Post(write.url, write.kind, strings.NewReader(write.body))
 		if err != nil {
@@ -69,6 +120,19 @@ func TestReadGatewayShowsEachReaderTheirOwnData(t *testing.T) {
 	}
 	flushStore(t, metricsURL)
 	flushStore(t, logsURL)
+	// A log stream's ID says nothing about its owner, so ask the store which is whose.
+	for _, owner := range owners {
+		var ids struct {
+			Values []struct {
+				Value string `json:"value"`
+			} `json:"values"`
+		}
+		body := get(t, logsURL+"/select/logsql/stream_ids?"+url.Values{"query": {"orchestrator:=" + strconv.Quote(owner.orchestrator)}, "start": {start}, "end": {at}}.Encode())
+		if err := json.Unmarshal(body, &ids); err != nil || len(ids.Values) != 1 || ids.Values[0].Value == "" {
+			t.Fatal("stream IDs of", owner.name, string(body), err)
+		}
+		markers[owner.name] = append(markers[owner.name], ids.Values[0].Value)
+	}
 
 	// Auth, as far as vmauth needs it: where its signing keys are published.
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -79,8 +143,9 @@ func TestReadGatewayShowsEachReaderTheirOwnData(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var issuer string
-	auth := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	auth := httptest.NewUnstartedServer(nil)
+	issuer := "http://" + auth.Listener.Addr().String() + "/auth/v1"
+	auth.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		coordinate := func(b []byte) string {
 			return base64.RawURLEncoding.EncodeToString(append(make([]byte, 32-len(b)), b...))
 		}
@@ -93,23 +158,18 @@ func TestReadGatewayShowsEachReaderTheirOwnData(t *testing.T) {
 		default:
 			w.WriteHeader(404)
 		}
-	}))
+	})
+	auth.Start()
 	t.Cleanup(auth.Close)
-	issuer = auth.URL + "/auth/v1"
 
 	// token is a session as Auth issues it to an app, with the claims the
 	// console adds; change adjusts it for one case.
-	token := func(metricsFilter, logsFilter string, change func(jwt.MapClaims)) string {
+	token := func(metricsFilter, logsFilter string, signer *ecdsa.PrivateKey, change func(jwt.MapClaims)) string {
 		claims := jwt.MapClaims{"iss": issuer, "aud": "authenticated", "role": "authenticated", "sub": ownerA, "client_id": gatewayClient,
 			"iat": now.Add(-time.Minute).Unix(), "exp": now.Add(time.Hour).Unix(),
 			"vm_access": map[string]any{"metrics_extra_filters": []string{metricsFilter}, "logs_extra_filters": []string{logsFilter}}}
-		signer := key
 		if change != nil {
 			change(claims)
-			if claims["signed_by_another_key"] != nil {
-				delete(claims, "signed_by_another_key")
-				signer = otherKey
-			}
 		}
 		signed := jwt.NewWithClaims(jwt.SigningMethodES256, claims)
 		signed.Header["kid"] = "key-1"
@@ -119,21 +179,23 @@ func TestReadGatewayShowsEachReaderTheirOwnData(t *testing.T) {
 		}
 		return out
 	}
+	// These are the filters lpcc.app_session_claims writes.
 	member := func(orchestrators ...string) string {
-		quoted := make([]string, len(orchestrators))
-		for i, orchestrator := range orchestrators {
-			quoted[i] = strconv.Quote(orchestrator)
-		}
-		return token(`{orchestrator=~"`+strings.Join(orchestrators, "|")+`"}`, "orchestrator:in("+strings.Join(quoted, ",")+")", nil)
+		return token(`{orchestrator=~"`+strings.Join(orchestrators, "|")+`"}`, `orchestrator:in("`+strings.Join(orchestrators, `","`)+`")`, key, nil)
 	}
-	ofA, ofBoth, ofNone := member(orchA), member(orchA, orchB), member("none")
-	administrator := token(`{__name__!=""}`, "*", nil)
+	ofA, ofBoth := member(orchA), member(orchA, orchB)
+	ofNone := token(`{orchestrator="-"}`, `orchestrator:="-"`, key, nil)
+	everything := func(signer *ecdsa.PrivateKey, change func(jwt.MapClaims)) string {
+		return token(`{__name__!=""}`, "*", signer, change)
+	}
+	administrator := everything(key, nil)
 
+	upstream := &gatewayUpstream{}
 	gateway := startReadGateway(t, vmauth, map[string]string{"TELEMETRY_TOKEN_ISSUER": issuer, "GRAFANA_OAUTH_CLIENT_ID": gatewayClient,
-		"TELEMETRY_METRICS_URL": metricsURL, "TELEMETRY_LOGS_URL": logsURL})
+		"TELEMETRY_METRICS_URL": upstream.front(t, metricsURL), "TELEMETRY_LOGS_URL": upstream.front(t, logsURL)})
 
 	// read sends one request and reports its status and, for an answer with
-	// data, whose data the body names.
+	// data, whose data the body shows.
 	read := func(session, method, path string, args url.Values) (int, string) {
 		t.Helper()
 		var req *http.Request
@@ -156,14 +218,17 @@ func TestReadGatewayShowsEachReaderTheirOwnData(t *testing.T) {
 			// A refusal may quote the request back; it holds no stored data.
 			return resp.StatusCode, ""
 		}
-		var named []string
-		for name, marker := range map[string]string{"A": orchA, "B": orchB, "secrets": gatewaySecrets, "api": gatewayAPIJob} {
-			if strings.Contains(string(body), marker) {
-				named = append(named, name)
+		var shown []string
+		for name, marks := range markers {
+			for _, mark := range marks {
+				if strings.Contains(string(body), mark) {
+					shown = append(shown, name)
+					break
+				}
 			}
 		}
-		sort.Strings(named)
-		return resp.StatusCode, strings.Join(named, "+")
+		sort.Strings(shown)
+		return resp.StatusCode, strings.Join(shown, "+")
 	}
 	// The keys are fetched when vmauth starts; wait until a good token works.
 	for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(200 * time.Millisecond) {
@@ -175,28 +240,46 @@ func TestReadGatewayShowsEachReaderTheirOwnData(t *testing.T) {
 		}
 	}
 
-	at := strconv.FormatInt(now.Unix(), 10)
-	start := strconv.FormatInt(now.Add(-time.Hour).Unix(), 10)
 	type endpoint struct {
 		path string
 		args url.Values
 	}
+	span := func(extra url.Values) url.Values {
+		args := url.Values{"start": {start}, "end": {at}}
+		for name, values := range extra {
+			args[name] = values
+		}
+		return args
+	}
+	// Every endpoint deploy/vmauth.yaml allows, with arguments that make its
+	// answer show whose data it holds.
 	metrics := []endpoint{
 		{"/metrics/api/v1/query", url.Values{"query": {"last_over_time(up[10m])"}, "time": {at}}},
-		{"/metrics/api/v1/query_range", url.Values{"query": {"last_over_time(up[10m])"}, "start": {start}, "end": {at}, "step": {"60"}}},
-		{"/metrics/api/v1/series", url.Values{"match[]": {"up"}, "start": {start}, "end": {at}}},
-		{"/metrics/api/v1/series", url.Values{"match[]": {`{__name__!=""}`}, "start": {start}, "end": {at}}},
+		{"/metrics/api/v1/query_range", span(url.Values{"query": {"last_over_time(up[10m])"}, "step": {"60"}})},
+		{"/metrics/api/v1/series", span(url.Values{"match[]": {"up"}})},
+		{"/metrics/api/v1/series", span(url.Values{"match[]": {`{__name__!=""}`}})},
+		{"/metrics/api/v1/labels", span(nil)},
 	}
+	// The API's own series has no orchestrator label, so this one never shows it.
+	orchestratorValues := endpoint{"/metrics/api/v1/label/orchestrator/values", span(nil)}
 	logs := []endpoint{
-		{"/logs/select/logsql/query", url.Values{"query": {"*"}, "start": {start}, "end": {at}}},
-		{"/logs/select/logsql/field_values", url.Values{"query": {"*"}, "field": {"orchestrator"}, "start": {start}, "end": {at}}},
-		{"/logs/select/logsql/hits", url.Values{"query": {"*"}, "field": {"orchestrator"}, "step": {"1h"}, "start": {start}, "end": {at}}},
+		{"/logs/select/logsql/query", span(url.Values{"query": {"*"}})},
+		{"/logs/select/logsql/hits", span(url.Values{"query": {"*"}, "field": {"orchestrator"}, "step": {"1h"}})},
+		// Fields with one value everywhere are left out unless asked for, and one orchestrator's logs are all alike here.
+		{"/logs/select/logsql/facets", span(url.Values{"query": {"*"}, "keep_const_fields": {"1"}})},
 		{"/logs/select/logsql/stats_query", url.Values{"query": {"* | stats by (orchestrator) count() lines"}, "time": {at}}},
-		{"/logs/select/logsql/streams", url.Values{"query": {"*"}, "start": {start}, "end": {at}}},
+		{"/logs/select/logsql/stats_query_range", span(url.Values{"query": {"* | stats by (orchestrator) count() lines"}, "step": {"1h"}})},
+		{"/logs/select/logsql/streams", span(url.Values{"query": {"*"}})},
+		{"/logs/select/logsql/stream_ids", span(url.Values{"query": {"*"}})},
+		{"/logs/select/logsql/stream_field_names", span(url.Values{"query": {"*"}})},
+		{"/logs/select/logsql/stream_field_values", span(url.Values{"query": {"*"}, "field": {"node_id"}})},
+		{"/logs/select/logsql/field_names", span(url.Values{"query": {"*"}})},
+		{"/logs/select/logsql/field_values", span(url.Values{"query": {"*"}, "field": {"orchestrator"}})},
 	}
+	methods := []string{"GET", "POST"}
 
-	// What each kind of token shows, on every read endpoint, sent as Grafana
-	// sends it (POST) and as a browser would (GET).
+	// What each kind of token shows, sent as Grafana sends it (POST) and as a
+	// browser would (GET).
 	for _, c := range []struct {
 		name, session     string
 		inMetrics, inLogs string
@@ -206,46 +289,39 @@ func TestReadGatewayShowsEachReaderTheirOwnData(t *testing.T) {
 		{"a member of none", ofNone, "", ""},
 		{"an administrator", administrator, "A+B+api+secrets", "A+B+secrets"},
 	} {
-		for _, method := range []string{"GET", "POST"} {
+		for _, method := range methods {
 			for _, e := range metrics {
 				if status, got := read(c.session, method, e.path, e.args); status != 200 || got != c.inMetrics {
-					t.Fatalf("%s, %s %s: status %d, sees %q, want %q", c.name, method, e.path, status, got, c.inMetrics)
+					t.Fatalf("%s, %s %s: status %d, shows %q, want %q", c.name, method, e.path, status, got, c.inMetrics)
 				}
 			}
-			for _, e := range logs {
+			for _, e := range append([]endpoint{orchestratorValues}, logs...) {
 				if status, got := read(c.session, method, e.path, e.args); status != 200 || got != c.inLogs {
-					t.Fatalf("%s, %s %s: status %d, sees %q, want %q", c.name, method, e.path, status, got, c.inLogs)
+					t.Fatalf("%s, %s %s: status %d, shows %q, want %q", c.name, method, e.path, status, got, c.inLogs)
 				}
-			}
-		}
-		// The orchestrator label has the same values as the orchestrators that have logs.
-		names := url.Values{"query": {"*"}, "start": {start}, "end": {at}}
-		if status, got := read(c.session, "GET", "/metrics/api/v1/label/orchestrator/values", names); status != 200 || got != c.inLogs {
-			t.Fatalf("%s, orchestrator label values: status %d, sees %q, want %q", c.name, status, got, c.inLogs)
-		}
-		for _, path := range []string{"/metrics/api/v1/labels", "/logs/select/logsql/field_names", "/logs/select/logsql/stream_field_names"} {
-			if status, _ := read(c.session, "GET", path, names); status != 200 {
-				t.Fatalf("%s, %s: status %d", c.name, path, status)
 			}
 		}
 	}
 
 	// A reader's own arguments never show another orchestrator's data.
 	theirMetrics, theirLogs := `{orchestrator="`+orchB+`"}`, "orchestrator:="+strconv.Quote(orchB)
-	for _, method := range []string{"GET", "POST"} {
-		for _, e := range metrics {
+	with := func(base, added url.Values) url.Values {
+		args := url.Values{}
+		for name, values := range base {
+			args[name] = values
+		}
+		for name, values := range added {
+			args[name] = values
+		}
+		return args
+	}
+	for _, method := range methods {
+		for _, e := range append([]endpoint{orchestratorValues}, metrics...) {
 			for _, added := range []url.Values{
 				{"extra_filters": {theirMetrics}}, {"extra_filters[]": {theirMetrics}}, {"extra_label": {"orchestrator=" + orchB}},
-				{"extra_filters": {`{__name__!=""}`}}, {"extra_filters[]": {`{orchestrator=~".+"}`}},
+				{"extra_filters": {`{__name__!=""}`}}, {"extra_filters[]": {`{orchestrator=~".+"}`}}, {"match[]": {theirMetrics}},
 			} {
-				args := url.Values{}
-				for name, values := range e.args {
-					args[name] = values
-				}
-				for name, values := range added {
-					args[name] = values
-				}
-				if _, got := read(ofA, method, e.path, args); strings.Trim(got, "A") != "" {
+				if _, got := read(ofA, method, e.path, with(e.args, added)); strings.Trim(got, "A") != "" {
 					t.Fatalf("metrics: %s %s with %v shows %q", method, e.path, added, got)
 				}
 			}
@@ -255,17 +331,27 @@ func TestReadGatewayShowsEachReaderTheirOwnData(t *testing.T) {
 				{"extra_filters": {theirLogs}}, {"extra_filters": {"*"}}, {"extra_stream_filters": {`{node_id="node-of-` + orchB + `"}`}},
 				{"query": {theirLogs}}, {"query": {"* | union (" + theirLogs + ")"}}, {"query": {"orchestrator:in(" + theirLogs + " | fields orchestrator)"}},
 			} {
-				args := url.Values{}
-				for name, values := range e.args {
-					args[name] = values
-				}
-				for name, values := range added {
-					args[name] = values
-				}
-				if _, got := read(ofA, method, e.path, args); strings.Trim(got, "A") != "" {
+				if _, got := read(ofA, method, e.path, with(e.args, added)); strings.Trim(got, "A") != "" {
 					t.Fatalf("logs: %s %s with %v shows %q", method, e.path, added, got)
 				}
 			}
+		}
+	}
+	// Everything that has reached a store so far came with a filter.
+	if requests, filtered := upstream.seen(); len(requests) == 0 || filtered != len(requests) {
+		t.Fatalf("%d of %d requests reached a store without a filter", len(requests)-filtered, len(requests))
+	}
+
+	// refused sends a request that must go no further than vmauth.
+	refused := func(what, session, method, path string, args url.Values) {
+		t.Helper()
+		before, _ := upstream.seen()
+		status, _ := read(session, method, path, args)
+		if after, _ := upstream.seen(); len(after) != len(before) {
+			t.Fatalf("%s: %s %s reached a store as %q", what, method, path, after[len(after)-1])
+		}
+		if status/100 == 2 {
+			t.Fatalf("%s: %s %s answered %d", what, method, path, status)
 		}
 	}
 
@@ -273,29 +359,32 @@ func TestReadGatewayShowsEachReaderTheirOwnData(t *testing.T) {
 	for name, session := range map[string]string{
 		"no token":                      "",
 		"not a token":                   "session-a",
-		"signed by another key":         token(`{__name__!=""}`, "*", func(c jwt.MapClaims) { c["signed_by_another_key"] = true }),
-		"expired":                       token(`{__name__!=""}`, "*", func(c jwt.MapClaims) { c["exp"] = now.Add(-time.Minute).Unix() }),
-		"from another issuer":           token(`{__name__!=""}`, "*", func(c jwt.MapClaims) { c["iss"] = "https://elsewhere.example/auth/v1" }),
-		"the console's own session":     token(`{__name__!=""}`, "*", func(c jwt.MapClaims) { delete(c, "client_id") }),
-		"issued to another app":         token(`{__name__!=""}`, "*", func(c jwt.MapClaims) { c["client_id"] = "0b1c2d3e-0000-4000-8000-000000000000" }),
-		"an app whose ID only contains": token(`{__name__!=""}`, "*", func(c jwt.MapClaims) { c["client_id"] = "x" + gatewayClient + "x" }),
-		"without filters":               token("", "", func(c jwt.MapClaims) { delete(c, "vm_access") }),
-		"with an empty filter object":   token("", "", func(c jwt.MapClaims) { c["vm_access"] = map[string]any{} }),
-		"with empty filter lists": token("", "", func(c jwt.MapClaims) {
+		"signed by another key":         everything(otherKey, nil),
+		"expired":                       everything(key, func(c jwt.MapClaims) { c["exp"] = now.Add(-time.Minute).Unix() }),
+		"from another issuer":           everything(key, func(c jwt.MapClaims) { c["iss"] = "https://elsewhere.example/auth/v1" }),
+		"the console's own session":     everything(key, func(c jwt.MapClaims) { delete(c, "client_id") }),
+		"issued to another app":         everything(key, func(c jwt.MapClaims) { c["client_id"] = "0b1c2d3e-0000-4000-8000-000000000000" }),
+		"an app whose ID only contains": everything(key, func(c jwt.MapClaims) { c["client_id"] = "x" + gatewayClient + "x" }),
+		"without filters":               everything(key, func(c jwt.MapClaims) { delete(c, "vm_access") }),
+		"with an empty filter object":   everything(key, func(c jwt.MapClaims) { c["vm_access"] = map[string]any{} }),
+		"with empty filter lists": everything(key, func(c jwt.MapClaims) {
 			c["vm_access"] = map[string]any{"metrics_extra_filters": []string{}, "logs_extra_filters": []string{}}
 		}),
-		"with empty filters":         token("", "", nil),
-		"with only a metrics filter": token(`{__name__!=""}`, "", func(c jwt.MapClaims) { delete(c["vm_access"].(map[string]any), "logs_extra_filters") }),
-		"with only a logs filter":    token("", "*", func(c jwt.MapClaims) { delete(c["vm_access"].(map[string]any), "metrics_extra_filters") }),
+		"with empty filters":         token("", "", key, nil),
+		"with only a metrics filter": everything(key, func(c jwt.MapClaims) { delete(c["vm_access"].(map[string]any), "logs_extra_filters") }),
+		"with only a logs filter":    everything(key, func(c jwt.MapClaims) { delete(c["vm_access"].(map[string]any), "metrics_extra_filters") }),
 	} {
 		for _, e := range []endpoint{metrics[0], logs[0]} {
-			if status, got := read(session, "GET", e.path, e.args); status != 401 || got != "" {
-				t.Fatalf("%s: %s answered %d and showed %q", name, e.path, status, got)
+			for _, method := range methods {
+				refused(name, session, method, e.path, e.args)
+				if status, _ := read(session, method, e.path, e.args); status != 401 {
+					t.Fatalf("%s: %s %s answered %d, want 401", name, method, e.path, status)
+				}
 			}
 		}
 	}
 
-	// Nothing but the listed read endpoints is reachable, even for an administrator.
+	// Nothing but the listed read endpoints goes through, even for an administrator.
 	for _, path := range []string{
 		"/metrics/api/v1/admin/tsdb/delete_series", "/metrics/api/v1/import/prometheus", "/metrics/api/v1/import", "/metrics/api/v1/write",
 		"/metrics/api/v1/export", "/metrics/federate", "/metrics/api/v1/status/tsdb", "/metrics/api/v1/status/top_queries",
@@ -307,14 +396,11 @@ func TestReadGatewayShowsEachReaderTheirOwnData(t *testing.T) {
 		"/logs/internal/force_flush", "/logs/delete/run_task", "/logs/flags", "/logs/metrics", "/logs/",
 		"/api/v1/query", "/select/logsql/query", "/flags", "/-/reload", "/debug/pprof/heap", "/health", "/",
 	} {
-		for _, method := range []string{"GET", "POST"} {
-			status, got := read(administrator, method, path, url.Values{"match[]": {"up"}, "query": {"*"}})
-			if status/100 == 2 {
-				t.Fatalf("%s %s answered %d and showed %q", method, path, status, got)
-			}
+		for _, method := range methods {
+			refused("an administrator", administrator, method, path, url.Values{"match[]": {"up"}, "query": {"*"}})
 		}
 	}
-	// And none of those attempts changed what is stored.
+	// The stores still hold everything.
 	if status, got := read(administrator, "GET", metrics[2].path, metrics[2].args); status != 200 || got != "A+B+api+secrets" {
 		t.Fatal("metrics after the refused requests", status, got)
 	}
@@ -342,16 +428,23 @@ func startReadGateway(t *testing.T, binary string, environment map[string]string
 	for name, value := range environment {
 		cmd.Env = append(cmd.Env, name+"="+value)
 	}
-	var output strings.Builder
-	cmd.Stdout, cmd.Stderr = &output, &output
+	output, err := os.CreateTemp(t.TempDir(), "vmauth-*.log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.Stdout, cmd.Stderr = output, output
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
+	}
+	logged := func() string {
+		text, _ := os.ReadFile(output.Name())
+		return string(text)
 	}
 	t.Cleanup(func() {
 		cmd.Process.Kill()
 		cmd.Wait()
 		if t.Failed() {
-			t.Log("vmauth output:\n" + output.String())
+			t.Log("vmauth output:\n" + logged())
 		}
 	})
 	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
@@ -362,6 +455,6 @@ func startReadGateway(t *testing.T, binary string, environment map[string]string
 			}
 		}
 	}
-	t.Fatal("vmauth did not become healthy:\n" + output.String())
+	t.Fatal("vmauth did not become healthy:\n" + logged())
 	return ""
 }
