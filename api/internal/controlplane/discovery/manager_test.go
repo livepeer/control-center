@@ -38,7 +38,7 @@ func (b *simulatedDiscoveryBackend) Sources(context.Context) ([]Source, error) {
 	return append([]Source(nil), b.sources...), nil
 }
 
-const discoveryTestRecord = `{"url":"https://orch.example/apps/a/session","app":"test","version":"v1","observed_at":"2000-01-01T00:00:00.123+00:00","mode":"persistent","capacity":4,"capacity_used":1,"capacity_available":3,"gpu":{"name":"H100"},"price_info":{"price":123456789012345678901234567890,"price_usd":0.123456789012345678901234567890123456,"currency":"wei","unit":"seconds"},"extension":{"integer":9007199254740993,"ratio":1.2300e+04}}`
+const discoveryTestRecord = `{"url":"https://orch.example/apps/a/session","openapi_url":"https://docs.example/openapi.json","app":"test","version":"v1","observed_at":"2000-01-01T00:00:00.123+00:00","mode":"persistent","capacity":4,"capacity_used":1,"capacity_available":3,"gpu":{"name":"H100"},"price_info":{"price":123456789012345678901234567890,"price_usd":0.123456789012345678901234567890123456,"currency":"wei","unit":"seconds"},"extension":{"integer":9007199254740993,"ratio":1.2300e+04}}`
 const discoveryTestInventory = `[{"nodes":[{"url":"https://never-follow.example","queried_at":"2000-01-01T00:00:00Z"}]},{"address":"https://orch.example","runners":[` + discoveryTestRecord + `]}]`
 
 func testSource(id, endpoint string) Source {

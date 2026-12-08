@@ -1,10 +1,12 @@
 package appreconciler
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,7 +18,9 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/livepeer/control-center/runtime/internal/testutil"
 	"github.com/livepeer/control-center/runtime/transport"
+	"github.com/livepeer/control-center/schema"
 	runner "github.com/livepeer/golang-runner"
 )
 
@@ -27,6 +31,7 @@ type nativeNode struct {
 	issued                      string
 	mu                          sync.Mutex
 	requests                    []runner.HeartbeatRequest
+	firstHeartbeat              *bytes.Buffer
 	apps                        map[string]runner.HeartbeatAppStatus
 	busy                        bool
 	unregisters, failUnregister int
@@ -47,7 +52,11 @@ func (n *nativeNode) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req runner.HeartbeatRequest
-	if json.NewDecoder(r.Body).Decode(&req) != nil {
+	var body io.Reader = r.Body
+	if n.firstHeartbeat != nil && len(n.requests) == 0 {
+		body = io.TeeReader(body, n.firstHeartbeat)
+	}
+	if json.NewDecoder(body).Decode(&req) != nil {
 		http.Error(w, "bad", 400)
 		return
 	}
@@ -157,6 +166,62 @@ func awaitObservation(t *testing.T, ch <-chan Observation, p func(Observation) b
 		}
 	}
 }
+
+func TestNativeOwnerAdvertisesDefinitionOpenAPIURL(t *testing.T) {
+	const link = "https://docs.example/fal.openapi.json"
+	owner, node, request, hooks, _ := nativeFixture(t)
+	definition := testutil.Assignment(t).Entries[0].Revision.Definition
+	linked := definition
+	linked.OpenAPIURL = link
+	linked.Name = "single"
+	shared := linked
+	shared.Apps = []schema.App{
+		{Name: "first", Path: "/first", Capacity: 1, Price: linked.Price},
+		{Name: "second", Path: "/second", Capacity: 1, Price: linked.Price},
+	}
+	request.Entries = nil
+	for _, instance := range []Instance{
+		{ID: "single", AppID: "single", Name: "single", Definition: linked},
+		{ID: "shared", AppID: "shared", Name: "shared", Definition: shared},
+		{ID: "omitted", AppID: "omitted", Name: "omitted", Definition: definition},
+	} {
+		entries, err := AppRegistrations(&instance, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Entries = append(request.Entries, entries...)
+	}
+	request.Tracked = request.Entries
+	node.mu.Lock()
+	node.firstHeartbeat = new(bytes.Buffer)
+	node.mu.Unlock()
+	if err := owner.Sync(t.Context(), request, hooks); err != nil {
+		t.Fatal(err)
+	}
+
+	var heartbeat struct {
+		Apps []struct {
+			Name       string          `json:"app"`
+			OpenAPIURL json.RawMessage `json:"openapi_url"`
+		} `json:"apps"`
+	}
+	node.mu.Lock()
+	err := json.Unmarshal(node.firstHeartbeat.Bytes(), &heartbeat)
+	node.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names, links []string
+	for _, app := range heartbeat.Apps {
+		names = append(names, app.Name)
+		links = append(links, string(app.OpenAPIURL))
+	}
+	quotedLink := fmt.Sprintf("%q", link)
+	if !slices.Equal(names, []string{"single", "first", "second", definition.Name}) || !slices.Equal(links, []string{quotedLink, quotedLink, quotedLink, ""}) {
+		t.Fatalf("heartbeat apps %v have OpenAPI URLs %v", names, links)
+	}
+}
+
 func TestNativeOwnerSequenceZeroMembershipAndRetirement(t *testing.T) {
 	nativeSynctest(t, func(t *testing.T, server *httptest.Server) {
 		o, n, r, h, ch := nativeFixture(t, server)

@@ -9,7 +9,7 @@ require (
 	github.com/golang-jwt/jwt/v5 v5.3.1
 	github.com/j0sh/boa v1.0.5
 	github.com/jackc/pgx/v5 v5.13.0
-	github.com/livepeer/golang-runner v0.0.0-20261205002510-af210a24d099
+	github.com/livepeer/golang-runner v0.0.0-20261208224755-6cd0cd286d57
 	github.com/livepeer/node v1.0.10
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/common v0.74.0

@@ -15,6 +15,7 @@ const MaxRegistrations = 512
 type DefinitionV1 struct {
 	Name          string     `json:"name" min:"1" max:"128" pattern:"^[A-Za-z0-9][A-Za-z0-9._-]*$"`
 	AppVersion    string     `json:"app_version"`
+	OpenAPIURL    string     `json:"openapi_url,omitempty"`
 	SchemaVersion int        `json:"schema_version" min:"1" max:"1"`
 	Container     Container  `json:"container"`
 	Resources     Resources  `json:"resources"`

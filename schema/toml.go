@@ -88,7 +88,8 @@ func assignTOML(dst reflect.Value, raw any, path string, e *ValidationError) {
 		}
 		fields := map[string]int{}
 		for i := 0; i < dst.NumField(); i++ {
-			fields[dst.Type().Field(i).Tag.Get("json")] = i
+			name, _, _ := strings.Cut(dst.Type().Field(i).Tag.Get("json"), ",")
+			fields[name] = i
 		}
 		for key, value := range object {
 			i, ok := fields[key]
