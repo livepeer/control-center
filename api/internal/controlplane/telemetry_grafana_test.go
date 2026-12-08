@@ -2,13 +2,22 @@ package controlplane
 
 import (
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
+	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -567,26 +576,112 @@ func TestGrafanaShowsEachPersonTheirOwnData(t *testing.T) {
 
 // TestGrafanaAccessSignInIsUnchanged is opt-in like the test above. A
 // deployment that sets nothing new must come up exactly as before: behind
-// Cloudflare Access, with no other way to sign in.
+// Cloudflare Access, with no other way to sign in. It lets in whoever holds an
+// assertion from this team for this application, as an editor, and nobody else.
 func TestGrafanaAccessSignInIsUnchanged(t *testing.T) {
 	image := os.Getenv("TELEMETRY_GRAFANA_IMAGE")
 	docker, err := exec.LookPath("docker")
 	if image == "" || err != nil {
 		t.Skip("set TELEMETRY_GRAFANA_IMAGE to an image built from deploy/Dockerfile.grafana, with Docker available")
 	}
+	// The team's stand-in. Nothing tells the image where it is: Grafana asks
+	// for the certificates at the address the image works out from the team
+	// name, and a proxy that leads only to that name brings the request here.
+	const team = "example-team"
+	const teamHost = team + ".cloudflareaccess.com"
+	audience := strings.Repeat("ab", 32)
+	teamKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certs := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != teamHost || r.URL.Path != "/cdn-cgi/access/certs" {
+			w.WriteHeader(404)
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{"keys": []map[string]string{{"kty": "RSA", "alg": "RS256", "use": "sig", "kid": "team-key",
+			"n": base64.RawURLEncoding.EncodeToString(teamKey.N.Bytes()), "e": base64.RawURLEncoding.EncodeToString(big.NewInt(int64(teamKey.E)).Bytes())}}})
+	}))
+	// Its certificate is for the team's name, and Grafana is told to trust it
+	// for these certificates only.
+	tlsKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: teamHost}, DNSNames: []string{teamHost},
+		NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, BasicConstraintsValid: true, IsCA: true}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &tlsKey.PublicKey, tlsKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certs.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: tlsKey}}}
+	certs.StartTLS()
+	t.Cleanup(certs.Close)
+	trustDir := t.TempDir()
+	os.Chmod(trustDir, 0o755)
+	trustFile := filepath.Join(trustDir, "team.pem")
+	if err := os.WriteFile(trustFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var proxyMu sync.Mutex
+	var elsewhere []string
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodConnect || r.Host != teamHost+":443" {
+			proxyMu.Lock()
+			elsewhere = append(elsewhere, r.Method+" "+r.Host)
+			proxyMu.Unlock()
+			w.WriteHeader(403)
+			return
+		}
+		upstream, err := net.Dial("tcp", certs.Listener.Addr().String())
+		if err != nil {
+			w.WriteHeader(502)
+			return
+		}
+		client, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			upstream.Close()
+			return
+		}
+		client.Write([]byte("HTTP/1.1 200 Connection established\r\n\r\n"))
+		go func() {
+			io.Copy(upstream, client)
+			upstream.Close()
+		}()
+		go func() {
+			io.Copy(client, upstream)
+			client.Close()
+		}()
+	}))
+	t.Cleanup(proxy.Close)
+
 	address := freeAddress(t)
 	_, port, _ := strings.Cut(address, ":")
 	name := "lpcc-grafana-access-test-" + port
 	container := exec.Command(docker, "run", "--rm", "--name", name, "--network", "host", "--user", "65532:65532", "--read-only",
 		"--tmpfs", "/tmp:uid=65532,gid=65532,mode=0700", "--tmpfs", "/var/lib/grafana:uid=65532,gid=65532,mode=0700",
-		"-e", "GRAFANA_ROOT_URL=https://grafana.test", "-e", "CF_ACCESS_TEAM_DOMAIN=example-team", "-e", "CF_ACCESS_AUD="+strings.Repeat("ab", 32),
+		"-v", trustFile+":/etc/grafana/test-team.pem:ro", "-e", "GF_AUTH_JWT_TLS_CLIENT_CA=/etc/grafana/test-team.pem", "-e", "HTTPS_PROXY="+proxy.URL,
+		"-e", "GRAFANA_ROOT_URL=https://grafana.test", "-e", "CF_ACCESS_TEAM_DOMAIN="+team, "-e", "CF_ACCESS_AUD="+audience,
 		"-e", "GF_SERVER_HTTP_ADDR=127.0.0.1", "-e", "GF_SERVER_HTTP_PORT="+port, "-e", "GF_LOG_LEVEL=warn", image)
+	logFile, err := os.CreateTemp(t.TempDir(), "grafana-*.log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	container.Stdout, container.Stderr = logFile, logFile
 	if err := container.Start(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
 		exec.Command(docker, "rm", "-f", name).Run()
 		container.Wait()
+		if t.Failed() {
+			text, _ := os.ReadFile(logFile.Name())
+			if len(text) > 6000 {
+				text = text[len(text)-6000:]
+			}
+			t.Log("Grafana output:\n" + string(text))
+		}
 	})
 	browser := &grafanaBrowser{t: t, base: "http://" + address, cookies: map[string]string{}}
 	for deadline := time.Now().Add(90 * time.Second); ; time.Sleep(500 * time.Millisecond) {
@@ -600,8 +695,40 @@ func TestGrafanaAccessSignInIsUnchanged(t *testing.T) {
 			t.Fatal("Grafana did not become healthy")
 		}
 	}
+	// assertion is what Access hands Grafana for a person it has let through.
+	assertion := func(signer *rsa.PrivateKey, change jwt.MapClaims) string {
+		now := time.Now()
+		claims := jwt.MapClaims{"iss": "https://" + teamHost, "aud": []string{audience}, "sub": "access-person-1", "email": "admin@example.test",
+			"type": "app", "iat": now.Add(-time.Second).Unix(), "nbf": now.Add(-time.Second).Unix(), "exp": now.Add(time.Hour).Unix()}
+		for name, value := range change {
+			claims[name] = value
+		}
+		signed := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
+		signed.Header["kid"] = "team-key"
+		out, err := signed.SignedString(signer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	// with asks Grafana as Access would pass the request on. It keeps no
+	// cookies, so every answer depends on the assertion alone.
+	with := func(assertion, path string) (int, []byte) {
+		req, _ := http.NewRequest("GET", browser.base+path, nil)
+		if assertion != "" {
+			req.Header.Set("Cf-Access-Jwt-Assertion", assertion)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, body
+	}
+
 	// No assertion from Access, no entry; and the console's sign-in is not on offer.
-	if status, _, _ := browser.do("GET", "/api/user", nil); status != 401 {
+	if status, _ := with("", "/api/user"); status != 401 {
 		t.Fatal("a request without an Access assertion answered", status)
 	}
 	if status, header, _ := browser.do("GET", "/login/generic_oauth", nil); status == 302 && strings.Contains(header.Get("Location"), "/oauth/authorize") {
@@ -614,15 +741,48 @@ func TestGrafanaAccessSignInIsUnchanged(t *testing.T) {
 	if err := json.Unmarshal(body, &settings); err != nil || len(settings.Oauth) != 0 {
 		t.Fatal("Access mode must offer no other sign-in", settings.Oauth, err)
 	}
-	// A forged assertion is not accepted: it is not signed by the team's keys.
-	req, _ := http.NewRequest("GET", browser.base+"/api/user", nil)
-	req.Header.Set("Cf-Access-Jwt-Assertion", base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none"}`))+"."+base64.RawURLEncoding.EncodeToString([]byte(`{"email":"admin@example.test"}`))+".")
-	resp, err := http.DefaultClient.Do(req)
+
+	// The team's assertion for this application lets its person in, as an editor.
+	admitted := assertion(teamKey, nil)
+	var person struct {
+		Email, Login   string
+		IsGrafanaAdmin bool
+	}
+	status, body := with(admitted, "/api/user")
+	if err := json.Unmarshal(body, &person); status != 200 || err != nil || person.Email != "admin@example.test" || person.Login != "admin@example.test" || person.IsGrafanaAdmin {
+		t.Fatalf("the team's assertion must sign its person in, and not as a server administrator: %d %s", status, body)
+	}
+	var orgs []struct{ Role string }
+	status, body = with(admitted, "/api/user/orgs")
+	if err := json.Unmarshal(body, &orgs); status != 200 || err != nil || len(orgs) != 1 || orgs[0].Role != "Editor" {
+		t.Fatalf("a person Access lets through must be an editor: %d %s", status, body)
+	}
+	// Signing in leaves nothing behind that works without the assertion.
+	if status, _ := with("", "/api/user"); status != 401 {
+		t.Fatal("after a sign-in, a request without an Access assertion answered", status)
+	}
+
+	// Every other assertion is refused, each wrong in one way only.
+	otherKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp.Body.Close()
-	if resp.StatusCode != 401 {
-		t.Fatal("a forged Access assertion answered", resp.StatusCode)
+	unsigned := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none"}`)) + "." + base64.RawURLEncoding.EncodeToString([]byte(`{"email":"admin@example.test"}`)) + "."
+	for name, refused := range map[string]string{
+		"one signed by nobody":               unsigned,
+		"one signed with someone else's key": assertion(otherKey, nil),
+		"one for another application":        assertion(teamKey, jwt.MapClaims{"aud": []string{strings.Repeat("cd", 32)}}),
+		"one from another team":              assertion(teamKey, jwt.MapClaims{"iss": "https://other-team.cloudflareaccess.com"}),
+		"one that has run out":               assertion(teamKey, jwt.MapClaims{"exp": time.Now().Add(-10 * time.Minute).Unix()}),
+		"one that names nobody":              assertion(teamKey, jwt.MapClaims{"sub": "", "email": ""}),
+	} {
+		if status, body := with(refused, "/api/user"); status != 401 {
+			t.Fatalf("%s answered %d %s", name, status, body)
+		}
+	}
+	proxyMu.Lock()
+	defer proxyMu.Unlock()
+	if len(elsewhere) != 0 {
+		t.Fatal("Grafana asked for other addresses than the team's certificates:", elsewhere)
 	}
 }
