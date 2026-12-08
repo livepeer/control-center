@@ -236,6 +236,9 @@ type fluxState struct {
 		LastAppliedRevision   string                `json:"lastAppliedRevision"`
 		LastAttemptedRevision string                `json:"lastAttemptedRevision"`
 		Conditions            []transport.Condition `json:"conditions"`
+		History               []struct {
+			LastReconciledStatus string `json:"lastReconciledStatus"`
+		} `json:"history"`
 	} `json:"status"`
 }
 
@@ -247,6 +250,12 @@ func (s *Source) applied(ctx context.Context, name, digest string) (bool, string
 	ready := false
 	for _, c := range k.Status.Conditions {
 		ready = ready || (c.Type == "Ready" && c.Status == "True")
+		if name == "livepeer-ingress" && c.Type == "Ready" && c.Status == "Unknown" && c.Reason == "Progressing" &&
+			k.Status.LastAttemptedRevision == digest {
+			// A retry can also report Progressing after a failed check.
+			history := k.Status.History
+			ready = ready || (len(history) > 0 && history[0].LastReconciledStatus == "ReconciliationSucceeded")
+		}
 	}
 	if !artifact.HashPattern.MatchString(k.Status.LastAppliedRevision) {
 		return false, ""
