@@ -27,6 +27,12 @@ import (
 const orchA = "0x1111111111111111111111111111111111111111"
 const orchB = "0x2222222222222222222222222222222222222222"
 
+// appSessionA is ownerA's session as Auth issues it to another app that signs
+// people in with the console's login: a signed token naming that app. The test
+// Auth answers for it exactly as it does for session-a.
+var appSessionA = base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"ES256","typ":"JWT"}`)) + "." +
+	base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"`+ownerA+`","role":"authenticated","client_id":"another-app"}`)) + ".signature"
+
 func testOrchestrator(user string) string {
 	if user == ownerB {
 		return orchB
@@ -137,6 +143,8 @@ func newTestServer(t *testing.T) *Server {
 			owner = ownerB
 		case "Bearer session-c":
 			owner = ownerC
+		case "Bearer " + appSessionA:
+			owner = ownerA
 		default:
 			w.WriteHeader(401)
 			return

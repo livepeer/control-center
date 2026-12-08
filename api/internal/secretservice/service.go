@@ -21,6 +21,7 @@ import (
 	"uuid"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/livepeer/control-center/api/internal/sessiontoken"
 	protocol "github.com/livepeer/control-center/secrets"
 )
 
@@ -116,7 +117,7 @@ func bearer(r *http.Request) string {
 }
 func (s *Service) user(r *http.Request) (string, error) {
 	token := bearer(r)
-	if token == "" {
+	if token == "" || sessiontoken.ForOutsideApp(token) {
 		return "", protocol.ErrDenied
 	}
 	req, e := http.NewRequestWithContext(r.Context(), "GET", strings.TrimRight(s.Config.SupabaseURL, "/")+"/auth/v1/user", nil)
