@@ -81,86 +81,14 @@ func TestReadGatewayShowsEachReaderTheirOwnData(t *testing.T) {
 	at := strconv.FormatInt(now.Unix(), 10)
 	start := strconv.FormatInt(now.Add(-time.Hour).Unix(), 10)
 
-	// Two orchestrators, the secrets host, and a series with no orchestrator at
-	// all, as the API's own metrics have. Each also has a label, a log field and
-	// a log stream field that nothing else has, so that an answer listing only
-	// names still shows whose data it was built from.
-	owners := []struct{ name, orchestrator, prefix string }{
-		{"A", orchA, "tenant_a_"}, {"B", orchB, "tenant_b_"}, {"secrets", gatewaySecrets, "tenant_secrets_"},
-	}
-	markers := map[string][]string{"api": {gatewayAPIJob, "tenant_api_"}}
-	var samples, logLines strings.Builder
-	series := []string{`job="` + gatewayAPIJob + `",tenant_api_label="1"`}
-	streamFields := telemetryLogStreamFields
-	for _, owner := range owners {
-		markers[owner.name] = []string{owner.orchestrator, owner.prefix}
-		series = append(series, `orchestrator="`+owner.orchestrator+`",`+owner.prefix+`label="1"`)
-		streamFields += "," + owner.prefix + "stream"
-		json.NewEncoder(&logLines).Encode(map[string]string{"time": now.Add(-time.Minute).UTC().Format(time.RFC3339Nano), "message": "hello",
-			"node_id": "node-of-" + owner.orchestrator, "orchestrator": owner.orchestrator, "source": "app", "namespace": "ns", "pod": "web", "container": "c",
-			owner.prefix + "field": "1", owner.prefix + "stream": "1"})
-	}
-	for _, labels := range series {
-		for i := range 10 {
-			fmt.Fprintf(&samples, "up{%s} 1 %d\n", labels, now.Add(-2*time.Minute-time.Duration(i)*30*time.Second).UnixMilli())
-		}
-	}
-	for _, write := range []struct{ url, kind, body string }{
-		{metricsURL + "/api/v1/import/prometheus", "text/plain", samples.String()},
-		{logsURL + "/insert/jsonline?" + url.Values{"_stream_fields": {streamFields}, "_msg_field": {"message"}, "_time_field": {"time"}}.Encode(), "application/json", logLines.String()},
-	} {
-		resp, err := http.Post(write.url, write.kind, strings.NewReader(write.body))
-		if err != nil {
-			t.Fatal(err)
-		}
-		resp.Body.Close()
-		if resp.StatusCode/100 != 2 {
-			t.Fatal("write", write.url, resp.Status)
-		}
-	}
-	flushStore(t, metricsURL)
-	flushStore(t, logsURL)
-	// A log stream's ID says nothing about its owner, so ask the store which is whose.
-	for _, owner := range owners {
-		var ids struct {
-			Values []struct {
-				Value string `json:"value"`
-			} `json:"values"`
-		}
-		body := get(t, logsURL+"/select/logsql/stream_ids?"+url.Values{"query": {"orchestrator:=" + strconv.Quote(owner.orchestrator)}, "start": {start}, "end": {at}}.Encode())
-		if err := json.Unmarshal(body, &ids); err != nil || len(ids.Values) != 1 || ids.Values[0].Value == "" {
-			t.Fatal("stream IDs of", owner.name, string(body), err)
-		}
-		markers[owner.name] = append(markers[owner.name], ids.Values[0].Value)
-	}
+	markers := seedReaderStores(t, metricsURL, logsURL, now)
 
-	// Auth, as far as vmauth needs it: where its signing keys are published.
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
+	auth := newReaderIssuer(t, nil)
+	issuer, key := auth.url, auth.key
 	otherKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	auth := httptest.NewUnstartedServer(nil)
-	issuer := "http://" + auth.Listener.Addr().String() + "/auth/v1"
-	auth.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		coordinate := func(b []byte) string {
-			return base64.RawURLEncoding.EncodeToString(append(make([]byte, 32-len(b)), b...))
-		}
-		switch r.URL.Path {
-		case "/auth/v1/.well-known/openid-configuration":
-			json.NewEncoder(w).Encode(map[string]string{"issuer": issuer, "jwks_uri": issuer + "/.well-known/jwks.json"})
-		case "/auth/v1/.well-known/jwks.json":
-			json.NewEncoder(w).Encode(map[string]any{"keys": []map[string]string{{"kty": "EC", "crv": "P-256", "alg": "ES256", "use": "sig", "kid": "key-1",
-				"x": coordinate(key.X.Bytes()), "y": coordinate(key.Y.Bytes())}}})
-		default:
-			w.WriteHeader(404)
-		}
-	})
-	auth.Start()
-	t.Cleanup(auth.Close)
 
 	// token is a session as Auth issues it to an app, with the claims the
 	// console adds; change adjusts it for one case.
@@ -171,13 +99,7 @@ func TestReadGatewayShowsEachReaderTheirOwnData(t *testing.T) {
 		if change != nil {
 			change(claims)
 		}
-		signed := jwt.NewWithClaims(jwt.SigningMethodES256, claims)
-		signed.Header["kid"] = "key-1"
-		out, err := signed.SignedString(signer)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return out
+		return auth.sign(t, signer, claims)
 	}
 	// These are the filters lpcc.app_session_claims writes.
 	member := func(orchestrators ...string) string {
@@ -407,6 +329,118 @@ func TestReadGatewayShowsEachReaderTheirOwnData(t *testing.T) {
 	if status, got := read(administrator, "GET", logs[0].path, logs[0].args); status != 200 || got != "A+B+secrets" {
 		t.Fatal("logs after the refused requests", status, got)
 	}
+}
+
+// seedReaderStores writes the data the reader tests look for: two
+// orchestrators, the secrets host, and a series with no orchestrator at all,
+// as the API's own metrics have. Each also has a label, a log field and a log
+// stream field that nothing else has, so that an answer listing only names
+// still shows whose data it was built from. It returns, for each owner, the
+// strings that mark an answer as holding that owner's data.
+func seedReaderStores(t *testing.T, metricsURL, logsURL string, now time.Time) map[string][]string {
+	t.Helper()
+	at := strconv.FormatInt(now.Unix(), 10)
+	start := strconv.FormatInt(now.Add(-time.Hour).Unix(), 10)
+	owners := []struct{ name, orchestrator, prefix string }{
+		{"A", orchA, "tenant_a_"}, {"B", orchB, "tenant_b_"}, {"secrets", gatewaySecrets, "tenant_secrets_"},
+	}
+	markers := map[string][]string{"api": {gatewayAPIJob, "tenant_api_"}}
+	var samples, logLines strings.Builder
+	series := []string{`job="` + gatewayAPIJob + `",tenant_api_label="1"`}
+	streamFields := telemetryLogStreamFields
+	for _, owner := range owners {
+		markers[owner.name] = []string{owner.orchestrator, owner.prefix}
+		series = append(series, `orchestrator="`+owner.orchestrator+`",`+owner.prefix+`label="1"`)
+		streamFields += "," + owner.prefix + "stream"
+		json.NewEncoder(&logLines).Encode(map[string]string{"time": now.Add(-time.Minute).UTC().Format(time.RFC3339Nano), "message": "hello",
+			"node_id": "node-of-" + owner.orchestrator, "orchestrator": owner.orchestrator, "source": "app", "namespace": "ns", "pod": "web", "container": "c",
+			owner.prefix + "field": "1", owner.prefix + "stream": "1"})
+	}
+	for _, labels := range series {
+		for i := range 10 {
+			fmt.Fprintf(&samples, "up{%s} 1 %d\n", labels, now.Add(-2*time.Minute-time.Duration(i)*30*time.Second).UnixMilli())
+		}
+	}
+	for _, write := range []struct{ url, kind, body string }{
+		{metricsURL + "/api/v1/import/prometheus", "text/plain", samples.String()},
+		{logsURL + "/insert/jsonline?" + url.Values{"_stream_fields": {streamFields}, "_msg_field": {"message"}, "_time_field": {"time"}}.Encode(), "application/json", logLines.String()},
+	} {
+		resp, err := http.Post(write.url, write.kind, strings.NewReader(write.body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode/100 != 2 {
+			t.Fatal("write", write.url, resp.Status)
+		}
+	}
+	flushStore(t, metricsURL)
+	flushStore(t, logsURL)
+	// A log stream's ID says nothing about its owner, so ask the store which is whose.
+	for _, owner := range owners {
+		var ids struct {
+			Values []struct {
+				Value string `json:"value"`
+			} `json:"values"`
+		}
+		body := get(t, logsURL+"/select/logsql/stream_ids?"+url.Values{"query": {"orchestrator:=" + strconv.Quote(owner.orchestrator)}, "start": {start}, "end": {at}}.Encode())
+		if err := json.Unmarshal(body, &ids); err != nil || len(ids.Values) != 1 || ids.Values[0].Value == "" {
+			t.Fatal("stream IDs of", owner.name, string(body), err)
+		}
+		markers[owner.name] = append(markers[owner.name], ids.Values[0].Value)
+	}
+	return markers
+}
+
+// readerIssuer is Auth as far as readers' tokens need it: it signs them and
+// publishes the keys to check them with.
+type readerIssuer struct {
+	url string
+	key *ecdsa.PrivateKey
+}
+
+// newReaderIssuer starts the issuer. more answers any other request under its
+// address, for tests that also sign people in.
+func newReaderIssuer(t *testing.T, more http.Handler) *readerIssuer {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewUnstartedServer(nil)
+	issuer := &readerIssuer{url: "http://" + server.Listener.Addr().String() + "/auth/v1", key: key}
+	server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		coordinate := func(b []byte) string {
+			return base64.RawURLEncoding.EncodeToString(append(make([]byte, 32-len(b)), b...))
+		}
+		switch r.URL.Path {
+		case "/auth/v1/.well-known/openid-configuration":
+			json.NewEncoder(w).Encode(map[string]string{"issuer": issuer.url, "jwks_uri": issuer.url + "/.well-known/jwks.json"})
+		case "/auth/v1/.well-known/jwks.json":
+			json.NewEncoder(w).Encode(map[string]any{"keys": []map[string]string{{"kty": "EC", "crv": "P-256", "alg": "ES256", "use": "sig", "kid": "key-1",
+				"x": coordinate(key.X.Bytes()), "y": coordinate(key.Y.Bytes())}}})
+		default:
+			if more == nil {
+				w.WriteHeader(404)
+				return
+			}
+			more.ServeHTTP(w, r)
+		}
+	})
+	server.Start()
+	t.Cleanup(server.Close)
+	return issuer
+}
+
+func (i *readerIssuer) sign(t *testing.T, signer *ecdsa.PrivateKey, claims jwt.MapClaims) string {
+	t.Helper()
+	signed := jwt.NewWithClaims(jwt.SigningMethodES256, claims)
+	signed.Header["kid"] = "key-1"
+	out, err := signed.SignedString(signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
 }
 
 // startReadGateway runs vmauth with the repository's configuration on a free

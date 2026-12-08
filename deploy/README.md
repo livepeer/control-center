@@ -157,7 +157,11 @@ that it estimates would need more than 512 MiB.
 Do not move VictoriaMetrics back to a release before v1.158.0: an older release
 cannot search the metrics that v1.158.0 or later has written.
 
-Grafana accepts only Cloudflare Access logins:
+Grafana signs people in one of two ways, chosen by `GRAFANA_SIGN_IN` in
+`compose.env`. Without the settings for the chosen one the container exits
+instead of starting.
+
+**`access` (the default): Cloudflare Access, administrators only.**
 
 1. Add the `controlcenter-grafana.livepeer.live` public hostname to the
    deployment tunnel with origin `http://localhost:13812`.
@@ -169,8 +173,35 @@ Grafana accepts only Cloudflare Access logins:
    `GRAFANA_ROOT_URL` in `compose.env`.
 
 Grafana verifies each Access assertion against the team's signing keys and the
-audience tag. Without these settings the container exits instead of starting.
-Signed-in administrators get the Editor role. Dashboards come from
+audience tag, and reads the stores directly.
+
+**`console`: people sign in with their Control Center account.** Administrators
+get the Admin role and see everything. Members of an orchestrator get the
+Editor role and see that orchestrator's metrics and logs. Anyone else can sign
+in but sees nothing. Grafana does not decide this: it sends each person's own
+token with every query to vmauth (`vmauth.yaml`), which checks the token and
+adds the filters it carries, written by `lpcc.app_session_claims`
+([operations](../docs/operations.md#initial-setup)).
+
+1. In Supabase, switch on the OAuth server with authorization path
+   `/oauth/consent`, register Grafana as a confidential client with redirect
+   address `<GRAFANA_ROOT_URL>/login/generic_oauth`, and set
+   `lpcc.app_session_claims` as the Custom Access Token hook.
+2. Set `GRAFANA_SIGN_IN=console`, `TELEMETRY_TOKEN_ISSUER`
+   (`https://<project>.supabase.co/auth/v1`), `GRAFANA_OAUTH_CLIENT_ID` and
+   `GRAFANA_SIGNOUT_URL` (the console's address) in `compose.env`, and mount
+   the client secret at `/run/secrets/grafana-oauth-client-secret`.
+3. Start vmauth with the `readers` profile. Put Grafana on the `readers`
+   network in place of `telemetry`, so that it can reach the stores only
+   through vmauth.
+4. Remove the Cloudflare Access application: people who are not on its list
+   have to reach Grafana to sign in.
+
+In this mode alerting, snapshots and public dashboards are off, because people
+who are not administrators can edit, and Grafana's own proxy goes only to
+vmauth.
+
+With `access`, signed-in administrators get the Editor role. Dashboards come from
 `deploy/grafana/dashboards` and cannot be changed in the UI. Set
 `TelemetryEnabled = false` in `config.toml` to stop telemetry fleet-wide.
 
