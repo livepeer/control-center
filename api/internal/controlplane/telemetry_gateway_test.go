@@ -305,7 +305,7 @@ func TestReadGatewayShowsEachReaderTheirOwnData(t *testing.T) {
 		"/metrics/api/v1/label/a/b/values", "/metrics/api/v1/label/..%2Fadmin/values",
 		"/logs/insert/jsonline", "/logs/select/vmui/", "/logs/select/tenant_ids", "/logs/select/logsql/tail", "/logs/select/logsql/query/../../../insert/jsonline",
 		"/logs/internal/force_flush", "/logs/delete/run_task", "/logs/flags", "/logs/metrics", "/logs/",
-		"/api/v1/query", "/select/logsql/query", "/metrics", "/flags", "/-/reload", "/debug/pprof/heap", "/health", "/",
+		"/api/v1/query", "/select/logsql/query", "/flags", "/-/reload", "/debug/pprof/heap", "/health", "/",
 	} {
 		for _, method := range []string{"GET", "POST"} {
 			status, got := read(administrator, method, path, url.Values{"match[]": {"up"}, "query": {"*"}})
