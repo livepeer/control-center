@@ -144,3 +144,7 @@
 .retirement-confirm { background: #963c2d; color: #fff; }
 .retirement-confirm:hover:not(:disabled) { background: #783024; }
 @media (max-width: 600px) { .retirement-list > li { flex-direction: column; } }
+.app-access .button.primary { width: 100%; }
+.app-access .auth-description strong { color: #273b2d; overflow-wrap: anywhere; }
+.app-access .switch-auth > a { color: #445d38; font-weight: 650; }
+.app-access .notice { margin: 0 0 18px; }

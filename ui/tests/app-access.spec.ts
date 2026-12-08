@@ -1,0 +1,155 @@
+import { mockSecrets, secretsURL } from './secrets-fixture'
+import { test, expect } from './fixtures'
+import type { Page, Route } from '@playwright/test'
+
+const user = '11111111-1111-4111-8111-111111111111'
+const address = '0x1111111111111111111111111111111111111111'
+const node = 'grgrgrgrgrgrgaaaaaaaaaaaaa'
+const request = 'auth-request-1'
+const expires = Math.floor(Date.now() / 1000) + 3600
+const session = {
+  access_token: `${Buffer.from('{}').toString('base64url')}.${Buffer.from(JSON.stringify({ sub: user, exp: expires })).toString('base64url')}.fixture`,
+  refresh_token: 'fixture-refresh', token_type: 'bearer', expires_at: expires, expires_in: 3600,
+  user: { id: user, email: 'owner@example.invalid', aud: 'authenticated', role: 'authenticated', app_metadata: {}, user_metadata: {}, created_at: '2026-11-06T00:00:00Z' },
+}
+const details = { authorization_id: request, redirect_uri: 'https://grafana.test/login/generic_oauth', scope: 'openid email',
+  client: { id: 'client-1', name: 'Grafana', uri: '', logo_uri: '' }, user: { id: user, email: session.user.email } }
+const cors = { 'Access-Control-Allow-Origin': '*' }
+
+// consent opens the page another app sends a person to. answers gives the
+// sign-in service's reply to each request about it; calls records them.
+async function consent(page: Page, answers: { details?: object; decision?: (action: string) => object; signedIn?: boolean }, path = `/oauth/consent?authorization_id=${request}`) {
+  const calls: string[] = []
+  if (answers.signedIn !== false) await page.addInitScript(saved => localStorage.setItem('sb-auth-auth-token', JSON.stringify(saved)), session)
+  await page.route('http://auth.test/**', (route: Route) => {
+    const url = new URL(route.request().url()), method = route.request().method()
+    if (url.pathname === `/auth/v1/oauth/authorizations/${request}` && method === 'GET') {
+      calls.push('details')
+      expect(route.request().headers().authorization).toBe(`Bearer ${session.access_token}`)
+      return route.fulfill({ json: answers.details ?? details, headers: cors })
+    }
+    if (url.pathname === `/auth/v1/oauth/authorizations/${request}/consent` && method === 'POST') {
+      const action = route.request().postDataJSON().action as string
+      calls.push(action)
+      return route.fulfill({ json: answers.decision?.(action) ?? { redirect_url: `https://grafana.test/login/generic_oauth?${action === 'approve' ? 'code=granted&state=s1' : 'error=access_denied&state=s1'}` }, headers: cors })
+    }
+    if (url.pathname === '/auth/v1/token' && method === 'POST') { calls.push('password'); return route.fulfill({ json: session, headers: cors }) }
+    return route.fulfill({ json: session.user, headers: cors })
+  })
+  await page.route('https://grafana.test/**', route => route.fulfill({ contentType: 'text/html', body: '<title>Grafana</title><h1>Back in Grafana</h1>' }))
+  await page.route('**/api/**', route => new URL(route.request().url()).pathname === '/api/config'
+    ? route.fulfill({ json: { supabase_url: 'http://auth.test', supabase_publishable_key: 'fixture' } })
+    : route.fulfill({ status: 404, json: { error: 'Unexpected request' } }))
+  await page.goto(path)
+  return calls
+}
+
+test('another app asks before it signs the person in, and they are sent on when they allow it', async ({ page }) => {
+  const calls = await consent(page, {})
+  await expect(page.getByRole('heading', { name: 'Sign in to Grafana?' })).toBeVisible()
+  await expect(page.getByText('with your Control Center account, owner@example.invalid.')).toBeVisible()
+  await expect(page.getByText('can read the metrics and logs of your orchestrators')).toBeVisible()
+  await expect(page.getByText('You will go back to grafana.test.')).toBeVisible()
+  // Nothing is decided by opening the page.
+  expect(calls).toEqual(['details'])
+  await page.getByRole('button', { name: 'Allow' }).click()
+  await expect(page).toHaveURL('https://grafana.test/login/generic_oauth?code=granted&state=s1')
+  expect(calls).toEqual(['details', 'approve'])
+})
+
+test('cancelling tells the sign-in service and sends the person back to the app', async ({ page }) => {
+  const calls = await consent(page, {})
+  await page.getByRole('button', { name: 'Cancel' }).click()
+  await expect(page).toHaveURL('https://grafana.test/login/generic_oauth?error=access_denied&state=s1')
+  expect(calls).toEqual(['details', 'deny'])
+})
+
+test('someone who has already agreed is sent straight on', async ({ page }) => {
+  const calls = await consent(page, { details: { redirect_url: 'https://grafana.test/login/generic_oauth?code=again&state=s2' } })
+  await expect(page).toHaveURL('https://grafana.test/login/generic_oauth?code=again&state=s2')
+  expect(calls).toEqual(['details'])
+})
+
+test('the console will not follow the sign-in service to anything but a web address', async ({ page }) => {
+  for (const redirect_url of ['javascript:document.title="owned"', 'data:text/html,<h1>owned</h1>', 'http://grafana.test/plain', 'not a url']) {
+    const calls = await consent(page, { decision: () => ({ redirect_url }) })
+    await page.getByRole('button', { name: 'Allow' }).click()
+    await expect(page.getByRole('alert')).toContainText('an address this console will not open')
+    expect(new URL(page.url()).pathname).toBe('/oauth/consent')
+    await expect(page).not.toHaveTitle('owned')
+    expect(calls).toEqual(['details', 'approve'])
+    await page.unrouteAll()
+  }
+})
+
+test('an app that asks to be opened somewhere that is not a web address is refused before any question', async ({ page }) => {
+  await consent(page, { details: { ...details, redirect_uri: 'javascript:alert(1)' } })
+  await expect(page.getByRole('heading', { name: 'Sign-in stopped.' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Allow' })).toHaveCount(0)
+})
+
+test('a helper on this computer may receive the answer', async ({ page }) => {
+  await consent(page, { details: { ...details, redirect_uri: 'http://127.0.0.1:38211/callback', client: { ...details.client, name: 'Assistant' } } })
+  await expect(page.getByRole('heading', { name: 'Sign in to Assistant?' })).toBeVisible()
+  await expect(page.getByText('You will go back to 127.0.0.1:38211.')).toBeVisible()
+})
+
+test('an incomplete or malformed link says so and asks the sign-in service nothing', async ({ page }) => {
+  for (const path of ['/oauth/consent', '/oauth/consent?authorization_id=', '/oauth/consent?authorization_id=../../user', `/oauth/consent?authorization_id=${'a'.repeat(201)}`]) {
+    const calls = await consent(page, {}, path)
+    await expect(page.getByRole('heading', { name: 'Sign-in stopped.' })).toBeVisible()
+    await expect(page.getByRole('alert')).toContainText('This sign-in link is incomplete')
+    expect(calls).toEqual([])
+    await page.unrouteAll()
+  }
+})
+
+test('a request the sign-in service does not know is reported, not approved', async ({ page }) => {
+  await page.addInitScript(saved => localStorage.setItem('sb-auth-auth-token', JSON.stringify(saved)), session)
+  await page.route('http://auth.test/**', route => new URL(route.request().url()).pathname.includes('/oauth/authorizations/')
+    ? route.fulfill({ status: 404, json: { code: 404, error_code: 'oauth_authorization_not_found', msg: 'authorization not found' }, headers: cors })
+    : route.fulfill({ json: session.user, headers: cors }))
+  await page.route('**/api/**', route => route.fulfill({ json: { supabase_url: 'http://auth.test', supabase_publishable_key: 'fixture' } }))
+  await page.goto(`/oauth/consent?authorization_id=${request}`)
+  await expect(page.getByRole('heading', { name: 'Sign-in stopped.' })).toBeVisible()
+  await expect(page.getByRole('alert')).toContainText('authorization not found')
+  await expect(page.getByRole('link', { name: 'Open Control Center' })).toHaveAttribute('href', '/')
+})
+
+test('a signed-out person signs in first and then sees the request', async ({ page }) => {
+  const calls = await consent(page, { signedIn: false })
+  await expect(page.getByText('Sign in to continue to the app that sent you here.')).toBeVisible()
+  expect(calls).toEqual([])
+  await page.getByLabel('Email address').fill('owner@example.invalid')
+  await page.getByLabel('Password').fill('correct horse')
+  await page.getByRole('button', { name: 'Sign in' }).click()
+  await expect(page.getByRole('heading', { name: 'Sign in to Grafana?' })).toBeVisible()
+  expect(new URL(page.url()).search).toBe(`?authorization_id=${request}`)
+  expect(calls).toEqual(['password', 'details'])
+})
+
+test('the console links to the orchestrator and machine dashboards in Grafana', async ({ page }) => {
+  await page.addInitScript(saved => localStorage.setItem('sb-auth-auth-token', JSON.stringify(saved)), session)
+  await page.route('http://auth.test/**', route => route.fulfill({ json: session.user, headers: cors }))
+  const machine = { node_id: node, hostname: 'worker-grafana', k3s_version: 'v1.37.2+k3s1', created_at: '2026-11-09T00:00:00Z', last_config_fetch_at: null, report_state: 'observed', terminal: false }
+  await page.route('**/api/**', route => {
+    switch (new URL(route.request().url()).pathname) {
+      case '/api/config': return route.fulfill({ json: { supabase_url: 'http://auth.test', supabase_publishable_key: 'fixture' } })
+      case '/api/orchestrators': return route.fulfill({ json: { orchestrators: [{ address, display_name: 'Test orchestrator' }] } })
+      case '/api/operator/config': return route.fulfill({ json: { public_api_url: 'https://controlcenter-api.livepeer.live/', secrets_url: secretsURL } })
+      case '/api/bootstrap-token': return route.fulfill({ json: { token: 'header.payload.signature', expires_at: new Date(expires * 1000).toISOString() } })
+      case '/api/machines': return route.fulfill({ json: { machines: [machine] } })
+      case '/api/admin/overview': return route.fulfill({ json: { user_id: user, is_admin: false, administrators: [], machines: [] } })
+      default: return route.fulfill({ status: 404, json: { error: 'Unexpected request' } })
+    }
+  })
+  await mockSecrets(page)
+  await page.goto('/')
+  const fleet = page.getByRole('link', { name: 'Open in Grafana' })
+  await expect(fleet).toHaveAttribute('href', `https://grafana.test/d/lp-fleet?var-orchestrator=${address}`)
+  // A new tab that cannot reach back into the console.
+  await expect(fleet).toHaveAttribute('target', '_blank')
+  await expect(fleet).toHaveAttribute('rel', 'noopener noreferrer')
+  await page.goto(`/orchestrators/${address}/machines/${node}/status`)
+  await expect(page.getByRole('link', { name: 'Open in Grafana' })).toHaveAttribute('href', `https://grafana.test/d/lp-machine?var-orchestrator=${address}&var-node_id=${node}`)
+})

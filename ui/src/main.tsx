@@ -2,7 +2,7 @@ import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react
 import ReactDOM from 'react-dom/client'
 import { createClient } from '@supabase/supabase-js'
 import type { Session, SupabaseClient } from '@supabase/supabase-js'
-import { ArrowDown, ArrowLeft, ArrowRight, Check, CheckCheck, ChevronRight, Copy, Cpu, LogOut, Plus, RefreshCw, Server, Terminal, X } from 'lucide-react'
+import { ArrowDown, ArrowLeft, ArrowRight, Check, CheckCheck, ChevronRight, Copy, Cpu, ExternalLink, LogOut, Plus, RefreshCw, Server, Terminal, X } from 'lucide-react'
 import './style.css'
 import { allowedOrigin, api, APIError, apiURL } from './api'
 import { OperatorSecrets, enrollSecretsService, enrollmentEnvelope } from './operator-secrets'
@@ -14,6 +14,8 @@ import { OrchestratorRetirementPage, adminOrchestratorsPath, retiredOrchestrator
 import { clearInvitation, pendingInvitation } from './orchestrator-members'
 import { MachineStatus, MachineReadinessBadge, type MachineReadinessSummary } from './machine-status'
 import { FleetPerformance, FleetTelemetry, MachineTelemetry } from './telemetry-lazy'
+import { AppAccess, appAccessPath, appAccessRequest } from './app-access'
+import { grafanaDashboard, type GrafanaDashboard } from './grafana'
 
 type AuthConfig = { supabase_url: string; supabase_publishable_key: string }
 type OperatorConfig = { public_api_url: string; secrets_url: string }
@@ -34,7 +36,7 @@ function orchestratorPerformanceView(pathname: string) {
 
 function consolePage(destination: string) {
   const path = destination.split('?')[0]
-  return fleetMachineView(path) || orchestratorMachineView(path) || orchestratorPerformanceView(path) || path === retiredOrchestratorsPath || path === adminOrchestratorsPath || path === orchestratorBlocklistPath
+  return fleetMachineView(path) || orchestratorMachineView(path) || orchestratorPerformanceView(path) || path === retiredOrchestratorsPath || path === adminOrchestratorsPath || path === orchestratorBlocklistPath || path === appAccessPath
 }
 
 function rememberConsolePage(destination = '') {
@@ -65,7 +67,14 @@ function Notice({ children, kind = 'error' }: { children: React.ReactNode; kind?
   return <div className={`notice ${kind}`} role={kind === 'error' ? 'alert' : 'status'}>{children}</div>
 }
 
-function Login({ client }: { client: SupabaseClient }) {
+// A link to one Grafana dashboard, shown only where the deployment has a
+// Grafana that orchestrators can sign in to.
+function GrafanaLink({ dashboard, variables, children }: { dashboard: GrafanaDashboard; variables: Record<string, string>; children: React.ReactNode }) {
+  const href = grafanaDashboard(dashboard, variables)
+  return href ? <a className="button fleet-action" href={href} target="_blank" rel="noopener noreferrer">{children}<ExternalLink size={14} aria-hidden="true" /></a> : null
+}
+
+function Login({ client, purpose }: { client: SupabaseClient; purpose?: string }) {
   const [signup, setSignup] = useState(false)
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -117,7 +126,7 @@ function Login({ client }: { client: SupabaseClient }) {
       <span className="auth-top-label">THE LIVEPEER MACHINE CONSOLE</span>
       <div className="auth-form-wrap"><div className="small-icon"><Terminal size={21} /></div>
         <h2>{signup ? 'Make yourself at home.' : 'Welcome back.'}</h2>
-        <p className="muted auth-description">{signup ? 'Create an account to connect your first machine.' : 'Sign in to your machines and keep things moving.'}</p>
+        <p className="muted auth-description">{purpose || (signup ? 'Create an account to connect your first machine.' : 'Sign in to your machines and keep things moving.')}</p>
         <button className="button google-button" onClick={google} disabled={busy}><GoogleIcon />Continue with Google</button>
         <div className="divider"><span />or continue with email<span /></div>
         <form onSubmit={submit}>
@@ -166,7 +175,8 @@ function OrchestratorMachineStatusPage({ session, address, nodeID }: { session: 
   const { machines, problem } = useOrchestratorMachines(session, address)
   const machine = machines?.find(machine => machine.node_id === nodeID)
   return <>
-    <a href={`/?orchestrator_address=${address}#machines`} className="button fleet-action"><ArrowLeft size={15} aria-hidden="true" />Back to your machines</a>
+    <p className="performance-entry"><a href={`/?orchestrator_address=${address}#machines`} className="button fleet-action"><ArrowLeft size={15} aria-hidden="true" />Back to your machines</a>
+      <GrafanaLink dashboard="lp-machine" variables={{ orchestrator: address, node_id: nodeID }}>Open in Grafana</GrafanaLink></p>
     {problem && <Notice>{problem}</Notice>}
     {machine ? <>
       <MachineStatus standalone session={session} machine={machine} />
@@ -251,6 +261,7 @@ function MachineConsole({ session, address, authorityFailure }: { session: Sessi
           {fleetOpen && <Suspense fallback={<p className="muted" role="status">Loading fleet metrics…</p>}><FleetTelemetry session={session} address={address} machines={machines} authorityFailure={authorityFailure} /></Suspense>}
         </details>}
         {!!machines?.length && <p className="performance-entry"><a className="button fleet-action" href={`/orchestrators/${address}/performance`}>View app performance<ArrowRight size={15} aria-hidden="true" /></a><span className="table-note">Calls, failures and latency by app and machine, with the sessions behind them.</span></p>}
+        {!!machines?.length && <p className="performance-entry"><GrafanaLink dashboard="lp-fleet" variables={{ orchestrator: address }}>Open in Grafana</GrafanaLink>{grafanaDashboard('lp-fleet', {}) && <span className="table-note">Your fleet's dashboards, where you can also build your own from your metrics and logs.</span>}</p>}
       </section>
       {config && <OperatorSecrets session={session} origin={config.secrets_url} address={address} authorityFailure={authorityFailure} />}
   </>
@@ -334,8 +345,12 @@ function App() {
     return () => { active = false; dispose?.() }
   }, [])
   if (!ready) return <div className="loading-screen"><Brand /><RefreshCw size={22} className="spin" /><p>Opening your workspace…</p></div>
+  // Another app asking to sign the person in, rather than the console itself.
+  const access = appAccessRequest()
   if (!client) return <div className="loading-screen"><Brand /><Notice>{problem || 'Configuration unavailable.'}</Notice><button className="button primary" onClick={() => window.location.reload()}>Try again<RefreshCw size={16} /></button></div>
-  return <>{problem && <div className="callback-error"><span>{problem}</span><button className="icon-button" aria-label="Dismiss message" onClick={() => setProblem('')}><X size={16} /></button></div>}{session ? <Dashboard key={session.user.id} client={client} session={session} invitation={invitation} dismissInvitation={dismissInvitation} /> : <Login client={client} />}</>
+  return <>{problem && <div className="callback-error"><span>{problem}</span><button className="icon-button" aria-label="Dismiss message" onClick={() => setProblem('')}><X size={16} /></button></div>}{access !== null && session ? <AppAccess key={session.user.id} client={client} request={access} />
+    : session ? <Dashboard key={session.user.id} client={client} session={session} invitation={invitation} dismissInvitation={dismissInvitation} />
+    : <Login client={client} purpose={access !== null ? 'Sign in to continue to the app that sent you here.' : undefined} />}</>
 }
 
 ReactDOM.createRoot(document.getElementById('root')!).render(<App />)
