@@ -346,9 +346,11 @@ function App() {
   }, [])
   if (!ready) return <div className="loading-screen"><Brand /><RefreshCw size={22} className="spin" /><p>Opening your workspace…</p></div>
   // Another app asking to sign the person in, rather than the console itself.
+  // A link without a usable request is reported at once; only a usable one is
+  // worth signing in for.
   const access = appAccessRequest()
   if (!client) return <div className="loading-screen"><Brand /><Notice>{problem || 'Configuration unavailable.'}</Notice><button className="button primary" onClick={() => window.location.reload()}>Try again<RefreshCw size={16} /></button></div>
-  return <>{problem && <div className="callback-error"><span>{problem}</span><button className="icon-button" aria-label="Dismiss message" onClick={() => setProblem('')}><X size={16} /></button></div>}{access !== null && session ? <AppAccess key={session.user.id} client={client} request={access} />
+  return <>{problem && <div className="callback-error"><span>{problem}</span><button className="icon-button" aria-label="Dismiss message" onClick={() => setProblem('')}><X size={16} /></button></div>}{access === '' || (access !== null && session) ? <AppAccess key={session?.user.id ?? 'signed-out'} client={client} request={access} />
     : session ? <Dashboard key={session.user.id} client={client} session={session} invitation={invitation} dismissInvitation={dismissInvitation} />
     : <Login client={client} purpose={access !== null ? 'Sign in to continue to the app that sent you here.' : undefined} />}</>
 }

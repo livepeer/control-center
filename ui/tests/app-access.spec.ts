@@ -48,7 +48,7 @@ test('another app asks before it signs the person in, and they are sent on when 
   const calls = await consent(page, {})
   await expect(page.getByRole('heading', { name: 'Sign in to Grafana?' })).toBeVisible()
   await expect(page.getByText('with your Control Center account, owner@example.invalid.')).toBeVisible()
-  await expect(page.getByText('can read the metrics and logs of your orchestrators')).toBeVisible()
+  await expect(page.getByText('It will see your email address. It can read the metrics and logs of your orchestrators.')).toBeVisible()
   await expect(page.getByText('You will go back to grafana.test.')).toBeVisible()
   // Nothing is decided by opening the page.
   expect(calls).toEqual(['details'])
@@ -72,12 +72,41 @@ test('someone who has already agreed is sent straight on', async ({ page }) => {
 
 test('the console will not follow the sign-in service to anything but a web address', async ({ page }) => {
   for (const redirect_url of ['javascript:document.title="owned"', 'data:text/html,<h1>owned</h1>', 'http://grafana.test/plain', 'not a url']) {
-    const calls = await consent(page, { decision: () => ({ redirect_url }) })
-    await page.getByRole('button', { name: 'Allow' }).click()
-    await expect(page.getByRole('alert')).toContainText('an address this console will not open')
-    expect(new URL(page.url()).pathname).toBe('/oauth/consent')
-    await expect(page).not.toHaveTitle('owned')
-    expect(calls).toEqual(['details', 'approve'])
+    for (const [button, action] of [['Allow', 'approve'], ['Cancel', 'deny']]) {
+      const calls = await consent(page, { decision: () => ({ redirect_url }) })
+      await page.getByRole('button', { name: button }).click()
+      // The request is over: the page says why and offers a way on, with no dead buttons left.
+      await expect(page.getByRole('heading', { name: 'Sign-in stopped.' })).toBeVisible()
+      await expect(page.getByRole('alert')).toContainText('an address this console will not open')
+      await expect(page.getByRole('link', { name: 'Open Control Center' })).toBeVisible()
+      await expect(page.getByRole('button')).toHaveCount(0)
+      expect(new URL(page.url()).pathname).toBe('/oauth/consent')
+      await expect(page).not.toHaveTitle('owned')
+      expect(calls).toEqual(['details', action])
+      await page.unrouteAll()
+    }
+  }
+})
+
+test('the page says everything the app asks to learn, and refuses what it cannot explain', async ({ page }) => {
+  for (const [scope, shown] of [
+    ['openid', 'owner@example.invalid. It can read'],
+    ['', 'It will see your email address. It can read'],
+    ['openid email profile', 'It will see your email address and your name and picture. It can read'],
+    ['openid profile email phone', 'It will see your name and picture, your email address and your phone number. It can read'],
+    ['email  email', 'It will see your email address. It can read'],
+  ]) {
+    await consent(page, { details: { ...details, scope } })
+    await expect(page.getByRole('heading', { name: 'Sign in to Grafana?' })).toBeVisible()
+    await expect(page.getByText(shown)).toBeVisible()
+    await page.unrouteAll()
+  }
+  for (const scope of ['openid email admin', 'offline_access', 'openid EMAIL']) {
+    const calls = await consent(page, { details: { ...details, scope } })
+    await expect(page.getByRole('heading', { name: 'Sign-in stopped.' })).toBeVisible()
+    await expect(page.getByRole('alert')).toContainText('asks for something this console cannot explain')
+    await expect(page.getByRole('button', { name: 'Allow' })).toHaveCount(0)
+    expect(calls).toEqual(['details'])
     await page.unrouteAll()
   }
 })
@@ -94,15 +123,21 @@ test('a helper on this computer may receive the answer', async ({ page }) => {
   await expect(page.getByText('You will go back to 127.0.0.1:38211.')).toBeVisible()
 })
 
-test('an incomplete or malformed link says so and asks the sign-in service nothing', async ({ page }) => {
-  for (const path of ['/oauth/consent', '/oauth/consent?authorization_id=', '/oauth/consent?authorization_id=../../user', `/oauth/consent?authorization_id=${'a'.repeat(201)}`]) {
-    const calls = await consent(page, {}, path)
-    await expect(page.getByRole('heading', { name: 'Sign-in stopped.' })).toBeVisible()
-    await expect(page.getByRole('alert')).toContainText('This sign-in link is incomplete')
-    expect(calls).toEqual([])
-    await page.unrouteAll()
-  }
-})
+// A fresh page for each state: a sign-in saved for one visit stays for the page's later visits.
+for (const signedIn of [true, false]) {
+  test(`an incomplete or malformed link says so and asks the sign-in service nothing, signed ${signedIn ? 'in' : 'out'}`, async ({ page }) => {
+    for (const path of ['/oauth/consent', '/oauth/consent?authorization_id=', '/oauth/consent?authorization_id=../../user', `/oauth/consent?authorization_id=${'a'.repeat(201)}`]) {
+      const calls = await consent(page, { signedIn }, path)
+      await expect(page.getByRole('heading', { name: 'Sign-in stopped.' })).toBeVisible()
+      await expect(page.getByRole('alert')).toContainText('This sign-in link is incomplete')
+      // Nobody is asked to sign in for a request that cannot be used.
+      await expect(page.getByLabel('Password')).toHaveCount(0)
+      expect(await page.evaluate(() => localStorage.getItem('sb-auth-auth-token') !== null)).toBe(signedIn)
+      expect(calls).toEqual([])
+      await page.unrouteAll()
+    }
+  })
+}
 
 test('a request the sign-in service does not know is reported, not approved', async ({ page }) => {
   await page.addInitScript(saved => localStorage.setItem('sb-auth-auth-token', JSON.stringify(saved)), session)

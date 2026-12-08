@@ -25,7 +25,32 @@ function destination(raw: string) {
   return null
 }
 
-type Request = { app: string; host: string; email: string }
+// What an app may ask to learn about the person, in the sign-in service's own
+// terms, and how this page says it. "openid" asks for nothing beyond the fact
+// that the person signed in.
+const disclosures: Record<string, string> = {
+  openid: '',
+  email: 'your email address',
+  profile: 'your name and picture',
+  phone: 'your phone number',
+}
+
+// learns lists what the requested scopes disclose, or returns null when the
+// app asks for something this page has no words for: the person must not agree
+// to more than they were shown.
+function learns(scope: string) {
+  const asked = scope.split(/\s+/).filter(Boolean)
+  // The sign-in service gives an app that names no scope the email address.
+  const scopes = asked.length ? asked : ['email']
+  if (scopes.some(name => !(name in disclosures))) return null
+  return [...new Set(scopes.map(name => disclosures[name]).filter(Boolean))]
+}
+
+function sentence(items: string[]) {
+  return items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`
+}
+
+type Request = { app: string; host: string; email: string; learns: string[] }
 
 export function AppAccess({ client, request }: { client: SupabaseClient; request: string }) {
   const [details, setDetails] = useState<Request | null>(null)
@@ -33,9 +58,11 @@ export function AppAccess({ client, request }: { client: SupabaseClient; request
   const [busy, setBusy] = useState(false)
   const [leaving, setLeaving] = useState(false)
 
+  // stop ends the request for good: the page shows why and how to carry on.
+  const stop = (why: string) => { setDetails(null); setBusy(false); setProblem(why) }
   const leave = (raw: string) => {
     const url = destination(raw)
-    if (!url) { setProblem('The sign-in service returned an address this console will not open. Go back to the app and start again.'); return }
+    if (!url) { stop('The sign-in service returned an address this console will not open. Go back to the app and start again.'); return }
     setLeaving(true)
     window.location.assign(url.href)
   }
@@ -50,7 +77,9 @@ export function AppAccess({ client, request }: { client: SupabaseClient; request
       if (!('authorization_id' in data)) { leave(data.redirect_url); return }
       const back = destination(data.redirect_uri)
       if (!back) { setProblem('This app asks to be opened at an address this console will not open.'); return }
-      setDetails({ app: data.client.name || 'An app', host: back.host, email: data.user.email })
+      const disclosed = learns(data.scope ?? '')
+      if (!disclosed) { setProblem('This app asks for something this console cannot explain, so it will not ask you to agree. Go back to the app and start again.'); return }
+      setDetails({ app: data.client.name || 'An app', host: back.host, email: data.user.email, learns: disclosed })
     })
     return () => { active = false }
   }, [client, request])
@@ -69,7 +98,7 @@ export function AppAccess({ client, request }: { client: SupabaseClient; request
       <div className="small-icon"><ShieldCheck size={21} /></div>
       {details && !leaving ? <>
         <h2>Sign in to {details.app}?</h2>
-        <p className="muted auth-description">{details.app} is asking to sign you in with your Control Center account, {details.email}. It will see your email address and can read the metrics and logs of your orchestrators.</p>
+        <p className="muted auth-description">{details.app} is asking to sign you in with your Control Center account, {details.email}.{details.learns.length > 0 && ` It will see ${sentence(details.learns)}.`} It can read the metrics and logs of your orchestrators.</p>
         <p className="muted auth-description">You will go back to <strong>{details.host}</strong>.</p>
         {problem && <div className="notice error" role="alert">{problem}</div>}
         <button className="button primary" onClick={() => decide(true)} disabled={busy}>{busy ? 'Please wait…' : 'Allow'}<ArrowRight size={17} /></button>
