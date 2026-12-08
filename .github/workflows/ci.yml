@@ -80,6 +80,7 @@ jobs:
             echo "VICTORIAMETRICS_BINARY=$RUNNER_TEMP/bin/victoria-metrics-prod"
             echo "VICTORIALOGS_BINARY=$RUNNER_TEMP/bin/victoria-logs-prod"
             echo "VMAGENT_BINARY=$RUNNER_TEMP/bin/vmagent-prod"
+            echo "VMAUTH_BINARY=$RUNNER_TEMP/bin/vmauth-prod"
           } >> "$GITHUB_ENV"
       - name: Install pinned Livepeer Node fixture
         run: |
@@ -116,6 +117,12 @@ jobs:
             --output "$RUNNER_TEMP/vmutils.tar.gz"
           echo "b6181fc16cf19835706ea5d67215eea56c1fe87350fdfd82a5ff803ea2c1a907  $RUNNER_TEMP/vmutils.tar.gz" | sha256sum --check
           tar -xzf "$RUNNER_TEMP/vmutils.tar.gz" -C "$RUNNER_TEMP/bin" vmagent-prod
+          # vmauth runs beside the stores, so it follows their release, not the machines' agent.
+          curl --fail --location --retry 3 \
+            https://github.com/VictoriaMetrics/VictoriaMetrics/releases/download/v1.158.0/vmutils-linux-amd64-v1.158.0.tar.gz \
+            --output "$RUNNER_TEMP/vmutils-stores.tar.gz"
+          echo "1da7a2f0011b1ef80dce5b5fd58e5b1d9f864088802785ba63b7d92f950b5334  $RUNNER_TEMP/vmutils-stores.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/vmutils-stores.tar.gz" -C "$RUNNER_TEMP/bin" vmauth-prod
       - name: Race and real-process tests
         run: |
           mkdir -p "${{ runner.temp }}/livepeer-test-artifacts"

@@ -1,0 +1,40 @@
+# vmauth stands between the telemetry stores and readers who write their own
+# queries, which today means people signed in to Grafana. Each request carries
+# the token that Auth issued to the app the person signed in to. vmauth checks
+# the token, lets through only the read endpoints listed here and adds the
+# filters the token carries, so each person sees only what their token allows.
+#
+# The %{...} values come from the environment:
+#   TELEMETRY_TOKEN_ISSUER    Auth's issuer, https://<project>.supabase.co/auth/v1
+#   GRAFANA_OAUTH_CLIENT_ID   the client ID Auth gave Grafana
+#   TELEMETRY_METRICS_URL     VictoriaMetrics, http://victoriametrics:8428
+#   TELEMETRY_LOGS_URL        VictoriaLogs, http://victorialogs:9428
+users:
+  - name: grafana
+    jwt:
+      # The signing keys are read from the issuer and refreshed every 5 minutes.
+      oidc:
+        issuer: "%{TELEMETRY_TOKEN_ISSUER}"
+      match_claims:
+        # Only tokens that Auth issued to Grafana. The console's own sessions
+        # and tokens issued to any other app are refused.
+        client_id: "^%{GRAFANA_OAUTH_CLIENT_ID}$"
+        # Both filters must be present: vmauth adds no filter for an empty one,
+        # which would show the person everything.
+        vm_access.metrics_extra_filters: ".+"
+        vm_access.logs_extra_filters: ".+"
+    max_concurrent_requests: 12
+    # A path that matches nothing below is refused.
+    url_map:
+      - src_paths:
+          - "/metrics/api/v1/query"
+          - "/metrics/api/v1/query_range"
+          - "/metrics/api/v1/series"
+          - "/metrics/api/v1/labels"
+          - "/metrics/api/v1/label/[^/]+/values"
+        drop_src_path_prefix_parts: 1
+        url_prefix: "%{TELEMETRY_METRICS_URL}/?extra_filters={{.MetricsExtraFilters}}"
+      - src_paths:
+          - "/logs/select/logsql/(query|hits|facets|stats_query|stats_query_range|streams|stream_ids|stream_field_names|stream_field_values|field_names|field_values)"
+        drop_src_path_prefix_parts: 1
+        url_prefix: "%{TELEMETRY_LOGS_URL}/?extra_filters={{.LogsExtraFilters}}"
