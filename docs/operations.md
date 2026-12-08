@@ -12,6 +12,8 @@ Authentication and the database must use the same trusted Supabase project. `mak
 
 If the project's OAuth server lets other apps sign people in with their console account, Supabase issues those apps a session of the person's, marked with the app's client ID. The API and the secrets service refuse such sessions (`403` `app_session_refused`, and `401` from the secrets service), so another app can never act in the console for the person.
 
+Once other apps sign people in, set `lpcc.app_session_claims` as the project's Custom Access Token hook (**Authentication → Hooks**, a Postgres function in schema `lpcc`). It leaves the console's own sessions untouched. To a session issued to another app it adds the person's Grafana role (`grafana_role`) and what they may read from the telemetry stores (`vm_access`): administrators read everything, members read their orchestrators, and anyone else reads nothing. Switch the hook off before rolling its migration back: while the hook names a function that does not exist, nobody can sign in.
+
 ## Manage orchestrators and members
 
 An orchestrator's canonical owner is its lowercase recipient Ethereum address, independent of network or payment settings. Members share machines, secrets, and app policies. Administration is global.
