@@ -3,6 +3,7 @@ package controlplane
 import (
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/livepeer/control-center/api/internal/testdb"
@@ -151,7 +152,13 @@ func TestAppSessionClaimsPrivileges(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() {
-				if _, err := db.Exec(`DROP OWNED BY ` + role + `; DROP ROLE ` + role); err != nil {
+				_, err := db.Exec(`DROP OWNED BY ` + role + `; DROP ROLE ` + role)
+				// Roles belong to the whole cluster, and other packages' tests
+				// migrate databases of their own in it at the same time. While
+				// Auth's role exists, their migrations grant it the function
+				// too, and a role cannot be dropped while another database
+				// still refers to it. It is then left for the cluster's owner.
+				if err != nil && !(role == "supabase_auth_admin" && strings.Contains(err.Error(), "2BP01")) {
 					t.Error(err)
 				}
 			})
