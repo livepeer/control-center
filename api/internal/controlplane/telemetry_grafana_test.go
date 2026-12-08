@@ -211,35 +211,41 @@ func TestGrafanaShowsEachPersonTheirOwnData(t *testing.T) {
 		t.Fatal(err)
 	}
 	complete := map[string]string{"GRAFANA_SIGN_IN": "console", "GRAFANA_ROOT_URL": "https://grafana.test", "TELEMETRY_TOKEN_ISSUER": "https://project.example/auth/v1",
-		"GRAFANA_OAUTH_CLIENT_ID": gatewayClient, "GRAFANA_STORES_URL": "http://127.0.0.1:1"}
-	for name, change := range map[string]map[string]string{
-		"an unknown sign-in":          {"GRAFANA_SIGN_IN": "open"},
-		"no address of its own":       {"GRAFANA_ROOT_URL": ""},
-		"a plain address of its own":  {"GRAFANA_ROOT_URL": "http://grafana.test"},
-		"no sign-in service":          {"TELEMETRY_TOKEN_ISSUER": ""},
-		"a plain sign-in service":     {"TELEMETRY_TOKEN_ISSUER": "http://project.example/auth/v1"},
-		"a sign-in service elsewhere": {"TELEMETRY_TOKEN_ISSUER": "https://project.example/other"},
-		"no client ID":                {"GRAFANA_OAUTH_CLIENT_ID": ""},
-		"no client secret":            {"GRAFANA_OAUTH_CLIENT_SECRET_FILE": "/run/secrets/missing"},
-		"no gateway":                  {"GRAFANA_STORES_URL": "victoriametrics:8428"},
-		"Access without its settings": {"GRAFANA_SIGN_IN": "access"},
+		"GRAFANA_OAUTH_CLIENT_ID": gatewayClient, "GRAFANA_STORES_URL": "http://127.0.0.1:1", "GRAFANA_SIGNOUT_URL": "https://console.test/"}
+	for name, c := range map[string]struct {
+		change map[string]string
+		says   string
+	}{
+		"an unknown sign-in":          {map[string]string{"GRAFANA_SIGN_IN": "open"}, "Set GRAFANA_SIGN_IN to access or console."},
+		"no address of its own":       {map[string]string{"GRAFANA_ROOT_URL": ""}, "Set GRAFANA_ROOT_URL"},
+		"a plain address of its own":  {map[string]string{"GRAFANA_ROOT_URL": "http://grafana.test"}, "Set GRAFANA_ROOT_URL"},
+		"no sign-in service":          {map[string]string{"TELEMETRY_TOKEN_ISSUER": ""}, "Set TELEMETRY_TOKEN_ISSUER"},
+		"a plain sign-in service":     {map[string]string{"TELEMETRY_TOKEN_ISSUER": "http://project.example/auth/v1"}, "Set TELEMETRY_TOKEN_ISSUER"},
+		"a sign-in service elsewhere": {map[string]string{"TELEMETRY_TOKEN_ISSUER": "https://project.example/other"}, "Set TELEMETRY_TOKEN_ISSUER"},
+		"no client ID":                {map[string]string{"GRAFANA_OAUTH_CLIENT_ID": ""}, "Set GRAFANA_OAUTH_CLIENT_ID"},
+		"a client ID with a space":    {map[string]string{"GRAFANA_OAUTH_CLIENT_ID": "a b"}, "Set GRAFANA_OAUTH_CLIENT_ID"},
+		"no client secret":            {map[string]string{"GRAFANA_OAUTH_CLIENT_SECRET_FILE": "/run/secrets/missing"}, "Put the client secret"},
+		"no gateway":                  {map[string]string{"GRAFANA_STORES_URL": "victoriametrics:8428"}, "Set GRAFANA_STORES_URL"},
+		"nowhere to sign out to":      {map[string]string{"GRAFANA_SIGNOUT_URL": ""}, "Set GRAFANA_SIGNOUT_URL"},
+		"a plain sign-out address":    {map[string]string{"GRAFANA_SIGNOUT_URL": "http://console.test/"}, "Set GRAFANA_SIGNOUT_URL"},
+		"Access without its settings": {map[string]string{"GRAFANA_SIGN_IN": "access"}, "Set CF_ACCESS_TEAM_DOMAIN"},
 	} {
 		args := []string{"run", "--rm", "--network", "none", "-v", secretFile + ":/run/secrets/grafana-oauth-client-secret:ro"}
 		for key, value := range complete {
-			if replaced, ok := change[key]; ok {
+			if replaced, ok := c.change[key]; ok {
 				value = replaced
 			}
 			args = append(args, "-e", key+"="+value)
 		}
-		for key, value := range change {
+		for key, value := range c.change {
 			if _, ok := complete[key]; !ok {
 				args = append(args, "-e", key+"="+value)
 			}
 		}
-		run := exec.Command(docker, append(args, image)...)
-		output, err := run.CombinedOutput()
-		if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 1 || !bytes.HasPrefix(bytes.TrimSpace(output), []byte("Set ")) && !bytes.HasPrefix(bytes.TrimSpace(output), []byte("Put ")) {
-			t.Fatalf("%s: the image must refuse to start and say what to set: %v\n%s", name, err, output)
+		output, err := exec.Command(docker, append(args, image)...).CombinedOutput()
+		// Each case is wrong in one way only, so the message must be about that one.
+		if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 1 || !bytes.HasPrefix(bytes.TrimSpace(output), []byte(c.says)) {
+			t.Fatalf("%s: the image must refuse to start and say %q: %v\n%s", name, c.says, err, output)
 		}
 	}
 

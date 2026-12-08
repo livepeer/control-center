@@ -70,6 +70,15 @@ case ${GRAFANA_SIGN_IN:-access} in
         exit 1
         ;;
     esac
+    # Signing in again is automatic, so signing out has to lead somewhere else.
+    signout=${GRAFANA_SIGNOUT_URL:-}
+    case $signout in
+      https://?*) ;;
+      *)
+        echo "Set GRAFANA_SIGNOUT_URL to the console's HTTPS address, where people land after signing out." >&2
+        exit 1
+        ;;
+    esac
     export GRAFANA_STORES_URL="${stores%/}"
     # The data sources go through the gateway, and nothing may be pointed elsewhere.
     export GF_PATHS_PROVISIONING=/etc/grafana/provisioning-console
@@ -96,9 +105,7 @@ case ${GRAFANA_SIGN_IN:-access} in
     export GF_AUTH_GENERIC_OAUTH_ROLE_ATTRIBUTE_PATH=grafana_role
     export GF_AUTH_GENERIC_OAUTH_ROLE_ATTRIBUTE_STRICT=true
     export GF_AUTH_GENERIC_OAUTH_ALLOW_ASSIGN_GRAFANA_ADMIN=false
-    if [ -n "${GRAFANA_SIGNOUT_URL:-}" ]; then
-      export GF_AUTH_SIGNOUT_REDIRECT_URL="$GRAFANA_SIGNOUT_URL"
-    fi
+    export GF_AUTH_SIGNOUT_REDIRECT_URL="$signout"
     # People who are not administrators can edit here. Keep away from them
     # what would let Grafana call other addresses or show data to people who
     # have not signed in.
