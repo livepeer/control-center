@@ -418,8 +418,9 @@ func (s *Server) assistant(upstreams map[string]*httputil.ReverseProxy) http.Han
 			s.respondError(w, problem(http.StatusTooManyRequests, "assistant_rate_limited", "Too many requests. Try again shortly."))
 			return
 		}
+		// The way to the MCP server counts the request, once: as forwarded
+		// when the server answered, and as what went wrong when it did not.
 		r.Body = http.MaxBytesReader(w, r.Body, assistantMaxBody)
-		count("forwarded")
 		upstreams[kind].ServeHTTP(w, r)
 	}
 }
@@ -446,13 +447,18 @@ func (s *Server) assistantUpstreams() map[string]*httputil.ReverseProxy {
 					}
 				}
 			},
+			ModifyResponse: func(*http.Response) error {
+				s.assistants.results[[2]string{kind, "forwarded"}].Add(1)
+				return nil
+			},
 			ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-				s.assistants.results[[2]string{kind, "unavailable"}].Add(1)
 				var tooLarge *http.MaxBytesError
 				if errors.As(err, &tooLarge) {
+					s.assistants.results[[2]string{kind, "invalid"}].Add(1)
 					fail(w, http.StatusRequestEntityTooLarge, "The request is too large.")
 					return
 				}
+				s.assistants.results[[2]string{kind, "unavailable"}].Add(1)
 				s.assistantWarning("assistant request failed", AdminAction("assistant.upstream."+kind), err)
 				fail(w, http.StatusBadGateway, "Assistant access is temporarily unavailable.")
 			},

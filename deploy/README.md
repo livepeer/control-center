@@ -221,8 +221,8 @@ registration off in Supabase. Nothing here needs it, and a client that
 registers itself is refused here.
 
 Each person's assistant may send 2 requests a second, in bursts of up to 60,
-and vmauth runs at most 4 assistant queries at a time. The API counts the
-requests in `control_assistant_requests_total`.
+and vmauth runs at most 4 assistant queries at a time. The API counts each
+request once in `control_assistant_requests_total`, by what became of it.
 
 Deployment mode and chain identity are fixed at first startup. Local development
 opts out with `Mode = "offchain"`; see [API configuration](../api/config.example.toml).

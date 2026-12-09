@@ -685,10 +685,31 @@ func TestAssistantGatewayFailures(t *testing.T) {
 	if w := assistantCall(away, "POST", "/mcp/logs", token, nil); w.Code != 502 {
 		t.Fatal("with the MCP server away the gateway answered", w.Code, w.Body.String())
 	}
-	metrics := httptest.NewRecorder()
-	away.Handler().ServeHTTP(metrics, httptest.NewRequest("GET", "/metrics", nil))
-	if !strings.Contains(metrics.Body.String(), `control_assistant_requests_total{kind="logs",result="unavailable"} 1`+"\n") {
-		t.Fatal("the failure is not counted:\n" + metrics.Body.String())
+	// Each request is counted once, as what became of it, so the results add up to the requests.
+	counted := func(server *Server, kind string) map[string]string {
+		w := httptest.NewRecorder()
+		server.Handler().ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+		found := map[string]string{}
+		for _, line := range strings.Split(w.Body.String(), "\n") {
+			if rest, ok := strings.CutPrefix(line, `control_assistant_requests_total{kind="`+kind+`",result="`); ok {
+				if result, count, ok := strings.Cut(rest, `"} `); ok && count != "0" {
+					found[result] = count
+				}
+			}
+		}
+		return found
+	}
+	if got := counted(s, telemetryMetrics); len(got) != 1 || got["invalid"] != "1" {
+		t.Fatal("a request that was too large is not counted once, as invalid:", got)
+	}
+	if got := counted(away, telemetryLogs); len(got) != 1 || got["unavailable"] != "1" {
+		t.Fatal("a request the MCP server never answered is not counted once, as unavailable:", got)
+	}
+	if w := assistantCall(away, "POST", "/mcp/metrics", token, nil); w.Code != 200 {
+		t.Fatal("the MCP server that is there answered", w.Code)
+	}
+	if got := counted(away, telemetryMetrics); len(got) != 1 || got["forwarded"] != "1" {
+		t.Fatal("a request the MCP server answered is not counted once, as forwarded:", got)
 	}
 }
 
