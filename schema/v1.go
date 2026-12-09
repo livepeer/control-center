@@ -3,12 +3,12 @@
 package schema
 
 const CanonicalFormat = "app-schema-json-v1"
-const MaxSourceBytes = 64 << 10
+const MaxSourceBytes = 256 << 10
 const MaxCanonicalBytes = 512 << 10
 const MaxReplicas = 100
 
 // Includes all replicas and retained/draining revisions, independently of Pod count.
-const MaxRegistrations = 512
+const MaxRegistrations = 1024
 
 // Declaration order is part of CanonicalFormat. Do not reorder fields or change
 // v1 defaults/semantics; evolve the versioned contract instead.
@@ -26,7 +26,7 @@ type DefinitionV1 struct {
 	Instances     Instances  `json:"instances"`
 	Runner        Runner     `json:"runner"`
 	Price         Price      `json:"price"`
-	Apps          []App      `json:"apps" required:"true" default:"[]" max:"256"`
+	Apps          []App      `json:"apps" required:"true" default:"[]" max:"1024"`
 }
 type Container struct {
 	Image       string              `json:"image" max:"2048"`

@@ -42,7 +42,7 @@ func decodeTOML(data []byte, target any) error {
 	d.Resources.Limits.CPU, d.Resources.Limits.EphemeralStorage = "1000m", "100000000B"
 	e := new(ValidationError)
 	if len(data) == 0 || len(data) > MaxSourceBytes || !utf8.Valid(data) {
-		e.add("$", "Provide UTF-8 TOML of at most 64 KiB.")
+		e.add("$", "Provide UTF-8 TOML of at most 256 KiB.")
 		return e
 	}
 	var tree map[string]any

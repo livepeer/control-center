@@ -161,10 +161,11 @@ func TestRegistrationBudgetCountsAppsAndReplicas(t *testing.T) {
 			t.Fatal("registration budget or physical grouping", admission, rendered, len(payload.Index.Groups))
 		}
 	}
-	check(2)
-	set.Entries[0].Replicas = 3
+	set.Entries[0].Replicas = 4
+	check(4)
+	set.Entries[0].Replicas = 5
 	check(-1)
-	set.Entries[0].Replicas = 2
+	set.Entries[0].Replicas = 4
 	extra := set.Entries[0]
 	extra.RevisionID = "33333333-3333-4333-8333-333333333333"
 	revision := *extra.Revision
