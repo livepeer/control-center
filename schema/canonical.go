@@ -21,7 +21,7 @@ func CanonicalBytes(d DefinitionV1) ([]byte, error) {
 	}
 	b, err := json.Marshal(d)
 	if len(b) > MaxCanonicalBytes {
-		return nil, fmt.Errorf("canonical definition exceeds 512 KiB")
+		return nil, &ValidationError{Fields: []FieldError{{Path: "$", Code: "invalid_field", Message: "Canonical definition exceeds 512 KiB."}}}
 	}
 	return b, err
 }

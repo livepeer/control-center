@@ -4,7 +4,7 @@ The app registry is Control Center's catalog of HTTP applications. App authors u
 
 ## Write a definition
 
-Definitions are UTF-8 TOML up to `256 KiB` with case-sensitive keys. Unknown keys, duplicate keys, and wrong types fail validation. Values are literal without env expansion or file loading, and exclude secrets.
+Definitions are UTF-8 TOML up to `256 KiB` with case-sensitive keys. Normalized JSON must fit within `512 KiB`. Unknown keys, duplicate keys, and wrong types fail validation. Values are literal without env expansion or file loading, and exclude secrets.
 
 ```toml
 name = "my-app"

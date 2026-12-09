@@ -41,7 +41,7 @@ func (s *Server) validateApp(w http.ResponseWriter, r *http.Request, _ UserIdent
 	}
 	b, err := schema.CanonicalBytes(d)
 	if err != nil {
-		s.respondError(w, err)
+		s.respondError(w, definitionProblem(err))
 		return
 	}
 	respond(w, 200, map[string]any{"definition": d, "canonical_format": schema.CanonicalFormat, "digest": schema.Digest(b)})
