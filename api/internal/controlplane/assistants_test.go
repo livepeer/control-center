@@ -421,6 +421,41 @@ func TestAssistantGatewayFollowsAuthsKeys(t *testing.T) {
 			t.Fatal("a known key stopped working while Auth could not be asked", got)
 		}
 	}
+	// Auth may have started signing with a key it cannot tell anybody about
+	// just now. A token that names an unknown key is not called bad meanwhile:
+	// the person would sign in again and get one just like it.
+	third, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth.mu.Lock()
+	auth.keys["key-4"] = third
+	auth.mu.Unlock()
+	newest := auth.token(t, "key-4", third, nil)
+	now = now.Add(assistantKeysWait + 2*time.Second)
+	asked = auth.timesAsked()
+	if got := check(newest, now); got != 503 || auth.timesAsked() != asked {
+		t.Fatal("between tries, a token naming an unknown key was called bad or made the gateway ask Auth", got, auth.timesAsked()-asked)
+	}
+	now = now.Add(assistantKeysWait + time.Second)
+	if got := check(newest, now); got != 503 || auth.timesAsked() != asked+1 {
+		t.Fatal("after another failed try, a token naming an unknown key was called bad", got, auth.timesAsked()-asked)
+	}
+	// A token that names a key the gateway holds is still checked with it.
+	if got := check(auth.token(t, "key-2", first, nil), now); got != 401 {
+		t.Fatal("a badly signed token was not refused while Auth could not be asked", got)
+	}
+	// Once Auth answers, the new key is taken up, and a made-up key name is refused for what it is.
+	auth.mu.Lock()
+	auth.down = false
+	auth.mu.Unlock()
+	now = now.Add(assistantKeysWait + time.Second)
+	if got := check(newest, now); got != 200 {
+		t.Fatal("a token signed with Auth's newest key was refused once Auth answered", got)
+	}
+	if got := check(auth.token(t, "made-up", third, nil), now.Add(time.Second)); got != 401 {
+		t.Fatal("a token naming a key Auth does not publish was not refused", got)
+	}
 }
 
 func TestSlowKeysHoldUpOnlyThoseWhoNeedThem(t *testing.T) {
@@ -564,6 +599,28 @@ func TestAssistantBudgetIsPerPerson(t *testing.T) {
 	}
 	if len(state.budgets) > assistantPeople {
 		t.Fatal("idle budgets are never forgotten:", len(state.budgets))
+	}
+}
+
+func TestAssistantBudgetTimeNeverGoesBack(t *testing.T) {
+	// A request is charged after its token is checked, which can take a while,
+	// so one that arrived earlier can be charged later.
+	state, now := newAssistantState(), time.Now()
+	for i := 0; i < int(assistantBurst); i++ {
+		state.allow("person", now)
+	}
+	if ok, _ := state.allow("person", now.Add(-10*time.Second)); ok {
+		t.Fatal("a request that arrived earlier was allowed on a spent budget")
+	}
+	if ok, _ := state.allow("person", now); ok {
+		t.Fatal("a request that arrived earlier gave the budget the same seconds a second time")
+	}
+	// Half a second later there is room for one more, and only one.
+	if ok, _ := state.allow("person", now.Add(500*time.Millisecond)); !ok {
+		t.Fatal("the budget did not refill with time")
+	}
+	if ok, _ := state.allow("person", now.Add(500*time.Millisecond)); ok {
+		t.Fatal("the budget refilled by more than time allows")
 	}
 }
 

@@ -88,6 +88,9 @@ type assistantState struct {
 	keys    map[string]crypto.PublicKey
 	fetched time.Time
 	tried   time.Time
+	// failed says that the last read of Auth's keys failed, so the keys held
+	// may no longer be all of Auth's.
+	failed bool
 	// reading is closed when the read of Auth's keys that is under way ends.
 	// It is nil while none is.
 	reading chan struct{}
@@ -112,11 +115,14 @@ func newAssistantState() *assistantState {
 func (a *assistantState) allow(person string, now time.Time) (bool, time.Duration) {
 	a.budgetMu.Lock()
 	defer a.budgetMu.Unlock()
+	// A request's time is taken when it arrives, and it is charged after its
+	// token is checked, so requests can come here out of order. Time never
+	// goes back for a budget: it would be credited twice for the same seconds.
 	refill := func(b *telemetryBucket) {
 		if elapsed := now.Sub(b.last).Seconds(); elapsed > 0 {
 			b.tokens = math.Min(assistantBurst, b.tokens+elapsed*assistantRate)
+			b.last = now
 		}
-		b.last = now
 	}
 	b := a.budgets[person]
 	if b == nil {
@@ -153,6 +159,9 @@ func (a *assistantState) allow(person string, now time.Time) (bool, time.Duratio
 // holds up only those who need its answer: a token whose key is known is
 // answered from what Auth published last, and one that names an unknown key
 // waits for the read under way.
+//
+// An unknown key is called unknown only against keys that were read. After
+// a read that failed, the answer is that the token cannot be checked.
 func (s *Server) assistantKey(ctx context.Context, kid string, now time.Time) (crypto.PublicKey, error) {
 	a := s.assistants
 	a.keyMu.Lock()
@@ -180,8 +189,11 @@ func (s *Server) assistantKey(ctx context.Context, kid string, now time.Time) (c
 	switch key, known = a.keys[kid]; {
 	case known:
 		return key, nil
-	case len(a.keys) == 0:
-		// With no key at all, nothing can be said about the token.
+	case len(a.keys) == 0 || a.failed:
+		// Nothing can be said about the token: Auth's keys were never read,
+		// or could not be read just now, and Auth may have started signing
+		// with a new one meanwhile. Calling the token bad would send the
+		// person to sign in again, for a token just like it.
 		return nil, errAssistantKeys
 	}
 	return nil, errors.New("signed with an unknown key")
@@ -198,7 +210,7 @@ func (s *Server) readAssistantKeys(ctx context.Context, now time.Time, reading c
 		if err == nil {
 			a.keys, a.fetched = keys, now
 		}
-		a.reading = nil
+		a.failed, a.reading = err != nil, nil
 		a.keyMu.Unlock()
 		close(reading)
 	}()
