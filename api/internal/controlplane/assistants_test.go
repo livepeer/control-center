@@ -411,6 +411,9 @@ func TestAssistantBudgetIsPerPerson(t *testing.T) {
 	s, auth, upstreams := assistantServer(t)
 	key := auth.key("key-1")
 	a, b := auth.token(t, "key-1", key, nil), auth.token(t, "key-1", key, jwt.MapClaims{"sub": "person-b"})
+	// Time stands still, so that a slow machine refills nobody's budget.
+	held := time.Now()
+	s.assistants.clock = func() time.Time { return held }
 	for i := 0; i < int(assistantBurst); i++ {
 		if w := assistantCall(s, "POST", "/mcp/metrics", a, nil); w.Code != 200 {
 			t.Fatalf("request %d within the budget answered %d", i+1, w.Code)
@@ -427,9 +430,25 @@ func TestAssistantBudgetIsPerPerson(t *testing.T) {
 	if w := assistantCall(s, "POST", "/mcp/metrics", b, nil); w.Code != 200 {
 		t.Fatal("one person's requests used up another's budget", w.Code)
 	}
-	// A refused token costs nobody anything.
-	for i := 0; i < 5; i++ {
+	// A refused token costs nobody anything: person B has used one request of their own.
+	for i := 0; i < int(assistantBurst); i++ {
 		assistantCall(s, "POST", "/mcp/metrics", auth.token(t, "key-1", key, jwt.MapClaims{"sub": "person-b", "client_id": grafanaClient}), nil)
+	}
+	for i := 1; i < int(assistantBurst); i++ {
+		if w := assistantCall(s, "POST", "/mcp/metrics", b, nil); w.Code != 200 {
+			t.Fatalf("refused tokens used up a person's budget: request %d answered %d", i+1, w.Code)
+		}
+	}
+	if w := assistantCall(s, "POST", "/mcp/metrics", b, nil); w.Code != 429 {
+		t.Fatal("a person's own requests past the budget answered", w.Code)
+	}
+	// Half a second later there is room for one more, and only one.
+	held = held.Add(500 * time.Millisecond)
+	if w := assistantCall(s, "POST", "/mcp/metrics", b, nil); w.Code != 200 {
+		t.Fatal("the budget did not refill with time:", w.Code)
+	}
+	if w := assistantCall(s, "POST", "/mcp/metrics", b, nil); w.Code != 429 {
+		t.Fatal("the budget refilled by more than time allows:", w.Code)
 	}
 	state, now := newAssistantState(), time.Now()
 	for i := 0; i < int(assistantBurst); i++ {

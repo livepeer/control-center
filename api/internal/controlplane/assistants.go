@@ -77,6 +77,9 @@ var assistantResults = []string{"forwarded", "unauthorized", "forbidden", "rate_
 // assistantState holds what the gateway keeps between requests: Auth's
 // signing keys, each person's budget and the counters in /metrics.
 type assistantState struct {
+	// clock is the time, which a test can hold still.
+	clock func() time.Time
+
 	keyMu   sync.Mutex
 	keys    map[string]crypto.PublicKey
 	fetched time.Time
@@ -89,7 +92,7 @@ type assistantState struct {
 }
 
 func newAssistantState() *assistantState {
-	a := &assistantState{budgets: map[string]*telemetryBucket{}, results: map[[2]string]*atomic.Uint64{}}
+	a := &assistantState{clock: time.Now, budgets: map[string]*telemetryBucket{}, results: map[[2]string]*atomic.Uint64{}}
 	for _, kind := range telemetryKinds {
 		for _, result := range assistantResults {
 			a.results[[2]string{kind, result}] = new(atomic.Uint64)
@@ -179,12 +182,18 @@ func (s *Server) fetchAssistantKeys(ctx context.Context) (map[string]crypto.Publ
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<18)).Decode(&set); err != nil {
 		return nil, err
 	}
-	number := func(raw string) *big.Int {
+	decode := func(raw string) []byte {
 		data, err := base64.RawURLEncoding.DecodeString(raw)
 		if err != nil || len(data) == 0 {
 			return nil
 		}
-		return new(big.Int).SetBytes(data)
+		return data
+	}
+	number := func(raw string) *big.Int {
+		if data := decode(raw); data != nil {
+			return new(big.Int).SetBytes(data)
+		}
+		return nil
 	}
 	keys := map[string]crypto.PublicKey{}
 	for _, k := range set.Keys {
@@ -193,8 +202,11 @@ func (s *Server) fetchAssistantKeys(ctx context.Context) (map[string]crypto.Publ
 		}
 		switch {
 		case k.Kty == "EC" && k.Crv == "P-256":
-			if x, y := number(k.X), number(k.Y); x != nil && y != nil && elliptic.P256().IsOnCurve(x, y) {
-				keys[k.Kid] = &ecdsa.PublicKey{Curve: elliptic.P256(), X: x, Y: y}
+			// A point as two 32-byte coordinates; parsing refuses one that is not on the curve.
+			if x, y := decode(k.X), decode(k.Y); len(x) == 32 && len(y) == 32 {
+				if key, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), append(append([]byte{4}, x...), y...)); err == nil {
+					keys[k.Kid] = key
+				}
 			}
 		case k.Kty == "RSA":
 			if n, e := number(k.N), number(k.E); n != nil && e != nil && e.IsInt64() && n.BitLen() >= 2048 {
@@ -323,7 +335,8 @@ func (s *Server) assistant(upstreams map[string]http.Handler) http.HandlerFunc {
 			fail(w, http.StatusUnauthorized, "Sign in to use this.")
 			return
 		}
-		person, err := s.assistantPerson(r.Context(), token, time.Now())
+		now := s.assistants.clock()
+		person, err := s.assistantPerson(r.Context(), token, now)
 		if err != nil {
 			switch errorDetails(err).status {
 			case http.StatusUnauthorized:
@@ -337,7 +350,7 @@ func (s *Server) assistant(upstreams map[string]http.Handler) http.HandlerFunc {
 			s.respondError(w, err)
 			return
 		}
-		if allowed, wait := s.assistants.allow(person, time.Now()); !allowed {
+		if allowed, wait := s.assistants.allow(person, now); !allowed {
 			w.Header().Set("Retry-After", fmt.Sprint(int(wait.Seconds())))
 			count("rate_limited")
 			s.respondError(w, problem(http.StatusTooManyRequests, "assistant_rate_limited", "Too many requests. Try again shortly."))
