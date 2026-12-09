@@ -39,7 +39,6 @@
 .log-lines li:last-child{border-bottom:0}
 .log-meta{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:9px;color:#7d8972}
 .log-message{margin:4px 0 0;font-family:'IBM Plex Mono',monospace;font-size:11px;line-height:1.6;color:#2d3d28;white-space:pre-wrap;overflow-wrap:anywhere}
-.fleet-panel>summary{padding:18px 22px;font-size:14px;font-weight:600}
 .fleet-telemetry{margin:0;padding:4px 22px 22px;border:0;border-radius:0;background:transparent}
 .fleet-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin:0 0 16px}
 .fleet-stats>div{padding:12px 14px;border:1px solid #e3e9da;border-radius:9px;background:#fff}

@@ -17,6 +17,9 @@
 .fleet-action:hover { background: #e0e7d9; }
 .performance-entry { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 14px; }
 .performance-entry .table-note { margin: 0; }
+/* The headings of the panels under the machines. They are styled here, with
+   the page: telemetry.css arrives only once a chart is opened. */
+.fleet-panel > summary, .assistant-panel > summary { cursor: pointer; padding: 18px 22px; font-size: 14px; font-weight: 600; }
 .assistant-panel { margin-top: 14px; }
 .assistant-body { padding: 0 22px 20px; font-size: 13px; line-height: 1.6; }
 .assistant-body h3 { margin: 18px 0 6px; font-size: 13px; }

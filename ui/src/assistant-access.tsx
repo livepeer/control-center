@@ -11,7 +11,7 @@ export function AssistantAccess({ api, client }: { api: string; client: string }
   const metrics = `${base}/mcp/metrics`
   const logs = `${base}/mcp/logs`
   const add = (name: string, address: string) => `claude mcp add --transport http --client-id ${client} --callback-port ${callbackPort} ${name} ${address}`
-  return <details className="machine-panel fleet-panel assistant-panel">
+  return <details className="machine-panel assistant-panel">
     <summary>Connect an AI assistant</summary>
     <div className="assistant-body">
       <p>Ask an assistant about your machines in your own words. It reads the same metrics and logs you see in Grafana and nothing else, and it cannot change anything here.</p>

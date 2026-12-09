@@ -230,6 +230,18 @@ test('the console tells a person how to connect an AI assistant', async ({ page 
   await expect(panel.getByText('Leave the secret blank.')).toBeVisible()
 })
 
+// The panel's heading is styled with the page, like the "Fleet metrics" one
+// above it, and not by a stylesheet that arrives only once a chart is opened.
+test('the assistant panel\'s heading is laid out before any chart is opened', async ({ page }) => {
+  await orchestratorPage(page, { assistant_client_id: '0a1b2c3d-assistants' })
+  for (const heading of [page.locator('details.assistant-panel > summary'), page.locator('summary', { hasText: 'Fleet metrics' })]) {
+    await expect(heading).toHaveCSS('padding', '18px 22px')
+    await expect(heading).toHaveCSS('font-size', '14px')
+    await expect(heading).toHaveCSS('font-weight', '600')
+    await expect(heading).toHaveCSS('cursor', 'pointer')
+  }
+})
+
 // Everything in the panel has to be read to connect an assistant, so all of
 // it is held to a size and a contrast that people with low vision can read.
 for (const [name, width] of [['a desk', 1280], ['a phone', 390]] as const) {
