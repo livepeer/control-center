@@ -373,7 +373,7 @@ func (s *Server) assistantResource(w http.ResponseWriter, r *http.Request) {
 
 // assistant is the gateway: it checks the token, charges the person's budget
 // and hands the request to the MCP server for the kind of data asked for.
-func (s *Server) assistant(upstreams map[string]http.Handler) http.HandlerFunc {
+func (s *Server) assistant(upstreams map[string]*httputil.ReverseProxy) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		kind, ok := s.assistantKind(r)
 		if !ok {
@@ -427,8 +427,8 @@ func (s *Server) assistant(upstreams map[string]http.Handler) http.HandlerFunc {
 // assistantUpstreams builds the way to each MCP server. A request reaches it
 // with the person's token and what the protocol itself needs, and nothing
 // else the assistant or the network in between added.
-func (s *Server) assistantUpstreams() map[string]http.Handler {
-	upstreams := map[string]http.Handler{}
+func (s *Server) assistantUpstreams() map[string]*httputil.ReverseProxy {
+	upstreams := map[string]*httputil.ReverseProxy{}
 	for kind, raw := range map[string]string{telemetryMetrics: s.params.AssistantMetricsURL, telemetryLogs: s.params.AssistantLogsURL} {
 		target, err := url.Parse(raw)
 		if err != nil {
