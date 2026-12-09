@@ -1,12 +1,14 @@
 package controlplane
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"math/big"
 	"net/http"
@@ -33,6 +35,14 @@ type assistantAuth struct {
 	keys  map[string]any // kid to private key
 	down  bool
 	asked int
+	// hold, when set, keeps Auth from answering until it is closed.
+	hold chan struct{}
+}
+
+func (a *assistantAuth) timesAsked() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.asked
 }
 
 func newAssistantAuth(t *testing.T) *assistantAuth {
@@ -44,13 +54,19 @@ func newAssistantAuth(t *testing.T) *assistantAuth {
 	auth := &assistantAuth{keys: map[string]any{"key-1": key}}
 	encode := base64.RawURLEncoding.EncodeToString
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		auth.mu.Lock()
-		defer auth.mu.Unlock()
 		if r.URL.Path != "/auth/v1/.well-known/jwks.json" {
 			w.WriteHeader(404)
 			return
 		}
+		auth.mu.Lock()
 		auth.asked++
+		hold := auth.hold
+		auth.mu.Unlock()
+		if hold != nil {
+			<-hold
+		}
+		auth.mu.Lock()
+		defer auth.mu.Unlock()
 		if auth.down {
 			w.WriteHeader(503)
 			return
@@ -407,6 +423,88 @@ func TestAssistantGatewayFollowsAuthsKeys(t *testing.T) {
 	}
 }
 
+func TestSlowKeysHoldUpOnlyThoseWhoNeedThem(t *testing.T) {
+	s, auth, _ := assistantServer(t)
+	now := time.Now()
+	check := func(ctx context.Context, token string) int {
+		_, err := s.assistantPerson(ctx, token, now)
+		if err == nil {
+			return 200
+		}
+		return errorDetails(err).status
+	}
+	known := auth.token(t, "key-1", auth.key("key-1"), nil)
+	if got := check(t.Context(), known); got != 200 {
+		t.Fatal("a good token was refused", got)
+	}
+	// Auth starts signing with a new key, and is slow to say so.
+	second, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hold := make(chan struct{})
+	release := sync.OnceFunc(func() { close(hold) })
+	t.Cleanup(release)
+	auth.mu.Lock()
+	auth.keys["key-2"], auth.hold = second, hold
+	auth.mu.Unlock()
+	rotated := auth.token(t, "key-2", second, nil)
+	now = now.Add(assistantKeysWait + time.Second)
+
+	// The first token signed with the new key makes the gateway read Auth's keys.
+	gone, leave := context.WithCancel(t.Context())
+	defer leave()
+	answers := make(chan int, 2)
+	go func() { answers <- check(gone, rotated) }()
+	for deadline := time.Now().Add(10 * time.Second); auth.timesAsked() < 2; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the gateway never asked Auth about the new key")
+		}
+	}
+	// Its caller hangs up. The read goes on: everybody's tokens need the answer.
+	leave()
+
+	// Meanwhile a token whose key is known is answered at once.
+	quick := make(chan int, 1)
+	go func() { quick <- check(t.Context(), known) }()
+	select {
+	case got := <-quick:
+		if got != 200 {
+			t.Fatal("a token whose key is known was refused while Auth's keys were read", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("a token whose key is known waited for the read of Auth's keys")
+	}
+	// Another token signed with the new key waits for that read: it is not
+	// refused, and Auth is not asked a second time. This caller gives up first.
+	brief, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	if got := check(brief, rotated); got != 503 {
+		t.Fatal("a token signed with the key being read was answered before Auth was", got)
+	}
+	go func() { answers <- check(t.Context(), rotated) }()
+	select {
+	case got := <-answers:
+		t.Fatal("a token signed with the new key was answered before Auth was", got)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	release()
+	for range 2 {
+		select {
+		case got := <-answers:
+			if got != 200 {
+				t.Fatal("a token signed with Auth's new key was refused once Auth answered", got)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("a token signed with the new key was never answered")
+		}
+	}
+	if got := check(t.Context(), rotated); got != 200 || auth.timesAsked() != 2 {
+		t.Fatal("the new key was not kept, or Auth was asked more than once for it", got, auth.timesAsked())
+	}
+}
+
 func TestAssistantBudgetIsPerPerson(t *testing.T) {
 	s, auth, upstreams := assistantServer(t)
 	key := auth.key("key-1")
@@ -464,8 +562,52 @@ func TestAssistantBudgetIsPerPerson(t *testing.T) {
 	for i := 0; i < 5000; i++ {
 		state.allow("person-"+strings.Repeat("x", i%7)+string(rune('a'+i%26))+time.Duration(i).String(), now.Add(time.Duration(i)*time.Second))
 	}
-	if len(state.budgets) > 4096 {
+	if len(state.budgets) > assistantPeople {
 		t.Fatal("idle budgets are never forgotten:", len(state.budgets))
+	}
+}
+
+func TestAssistantBudgetsAreBounded(t *testing.T) {
+	state, now := newAssistantState(), time.Now()
+	name := func(i int) string { return fmt.Sprintf("person-%d", i) }
+	for i := 0; i < assistantPeople; i++ {
+		if ok, _ := state.allow(name(i), now); !ok {
+			t.Fatalf("person %d was refused while there was room", i)
+		}
+	}
+	// With everybody still asking, there is no budget to forget. A newcomer
+	// waits, and is not added to the list.
+	for _, at := range []time.Time{now, now.Add(100 * time.Millisecond)} {
+		if ok, wait := state.allow("newcomer", at); ok || wait != time.Second || len(state.budgets) != assistantPeople {
+			t.Fatal("a newcomer past the limit was let in, told a wrong wait or kept:", ok, wait, len(state.budgets))
+		}
+	}
+	// Nobody already there loses anything by it: person 0 has spent one request.
+	for i := 1; i < int(assistantBurst); i++ {
+		if ok, _ := state.allow(name(0), now); !ok {
+			t.Fatalf("a full list cost a person their budget: request %d was refused", i+1)
+		}
+	}
+	if ok, _ := state.allow(name(0), now); ok {
+		t.Fatal("a full list gave a person a new budget")
+	}
+	// Ten people keep asking. The rest go quiet for as long as a budget takes to fill.
+	quiet := now.Add(time.Duration(assistantBurst/assistantRate) * time.Second)
+	for i := 0; i < 10; i++ {
+		for range 10 {
+			state.allow(name(i), quiet.Add(-time.Second))
+		}
+	}
+	if ok, _ := state.allow("newcomer", quiet); !ok {
+		t.Fatal("a newcomer was refused although most people had gone quiet")
+	}
+	if len(state.budgets) != 11 {
+		t.Fatal("the budgets kept are not those of the ten still asking and the newcomer:", len(state.budgets))
+	}
+	for i := 0; i < 10; i++ {
+		if state.budgets[name(i)] == nil {
+			t.Fatalf("person %d was still asking, and their budget was forgotten", i)
+		}
 	}
 }
 

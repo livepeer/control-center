@@ -61,8 +61,11 @@ func (p Params) tokenIssuer() string { return strings.TrimRight(p.SupabaseURL, "
 const (
 	// One person's assistant may ask this often. A burst covers an assistant
 	// that looks around before it answers.
-	assistantRate     = 2.0
-	assistantBurst    = 60.0
+	assistantRate  = 2.0
+	assistantBurst = 60.0
+	// Budgets are kept for this many people at once. Only a person with a
+	// good token gets one, so this is far more than ever ask together.
+	assistantPeople   = 4096
 	assistantMaxBody  = 1 << 20
 	assistantKeysTTL  = 10 * time.Minute
 	assistantKeysWait = 30 * time.Second
@@ -80,10 +83,14 @@ type assistantState struct {
 	// clock is the time, which a test can hold still.
 	clock func() time.Time
 
+	// keyMu guards Auth's keys. It is not held while they are read from Auth.
 	keyMu   sync.Mutex
 	keys    map[string]crypto.PublicKey
 	fetched time.Time
 	tried   time.Time
+	// reading is closed when the read of Auth's keys that is under way ends.
+	// It is nil while none is.
+	reading chan struct{}
 
 	budgetMu sync.Mutex
 	budgets  map[string]*telemetryBucket
@@ -105,23 +112,31 @@ func newAssistantState() *assistantState {
 func (a *assistantState) allow(person string, now time.Time) (bool, time.Duration) {
 	a.budgetMu.Lock()
 	defer a.budgetMu.Unlock()
-	if len(a.budgets) >= 4096 {
-		// A full budget is the same as none, so idle people cost nothing to forget.
-		for key, b := range a.budgets {
-			if now.Sub(b.last).Seconds()*assistantRate >= assistantBurst {
-				delete(a.budgets, key)
-			}
+	refill := func(b *telemetryBucket) {
+		if elapsed := now.Sub(b.last).Seconds(); elapsed > 0 {
+			b.tokens = math.Min(assistantBurst, b.tokens+elapsed*assistantRate)
 		}
+		b.last = now
 	}
 	b := a.budgets[person]
 	if b == nil {
+		// The budgets are looked through only to make room for somebody new.
+		// A full budget is the same as none, so idle people cost nothing to forget.
+		if len(a.budgets) >= assistantPeople {
+			for key, idle := range a.budgets {
+				if refill(idle); idle.tokens >= assistantBurst {
+					delete(a.budgets, key)
+				}
+			}
+		}
+		// Everybody kept is still asking. The newcomer waits, and nobody's budget starts over.
+		if len(a.budgets) >= assistantPeople {
+			return false, time.Duration(math.Ceil(1/assistantRate)) * time.Second
+		}
 		b = &telemetryBucket{tokens: assistantBurst, last: now}
 		a.budgets[person] = b
 	}
-	if elapsed := now.Sub(b.last).Seconds(); elapsed > 0 {
-		b.tokens = math.Min(assistantBurst, b.tokens+elapsed*assistantRate)
-	}
-	b.last = now
+	refill(b)
 	if b.tokens < 1 {
 		return false, time.Duration(math.Ceil((1-b.tokens)/assistantRate)) * time.Second
 	}
@@ -133,34 +148,69 @@ func (a *assistantState) allow(person string, now time.Time) (bool, time.Duratio
 // read again when they are old, and when a token names a key not seen yet,
 // which is how a rotated key arrives; the wait between tries keeps tokens
 // with made-up key names from turning into requests to Auth.
+//
+// One request reads the keys and no lock is held meanwhile, so a slow Auth
+// holds up only those who need its answer: a token whose key is known is
+// answered from what Auth published last, and one that names an unknown key
+// waits for the read under way.
 func (s *Server) assistantKey(ctx context.Context, kid string, now time.Time) (crypto.PublicKey, error) {
 	a := s.assistants
 	a.keyMu.Lock()
-	defer a.keyMu.Unlock()
 	key, known := a.keys[kid]
-	if stale := now.Sub(a.fetched) > assistantKeysTTL; (stale || !known) && now.Sub(a.tried) > assistantKeysWait {
-		a.tried = now
-		keys, err := s.fetchAssistantKeys(ctx)
-		if err != nil {
-			// A key Auth published earlier still stands. With none at all,
-			// nothing can be said about the token.
-			s.assistantWarning("reading the sign-in service's keys failed", "assistant.keys", err)
-		} else {
-			a.keys, a.fetched = keys, now
-			key, known = keys[kid]
+	reading, mine := a.reading, false
+	if stale := now.Sub(a.fetched) > assistantKeysTTL; reading == nil && (stale || !known) && now.Sub(a.tried) > assistantKeysWait {
+		reading, mine = make(chan struct{}), true
+		a.tried, a.reading = now, reading
+	}
+	a.keyMu.Unlock()
+	switch {
+	case mine:
+		s.readAssistantKeys(ctx, now, reading)
+	case known:
+		return key, nil
+	case reading != nil:
+		select {
+		case <-reading:
+		case <-ctx.Done():
+			return nil, errAssistantKeys
 		}
 	}
-	switch {
+	a.keyMu.Lock()
+	defer a.keyMu.Unlock()
+	switch key, known = a.keys[kid]; {
 	case known:
 		return key, nil
 	case len(a.keys) == 0:
+		// With no key at all, nothing can be said about the token.
 		return nil, errAssistantKeys
 	}
 	return nil, errors.New("signed with an unknown key")
 }
 
+// readAssistantKeys reads Auth's keys and closes reading when that is over,
+// whichever way it ends. A key Auth published earlier stands when it fails.
+func (s *Server) readAssistantKeys(ctx context.Context, now time.Time, reading chan struct{}) {
+	a := s.assistants
+	var keys map[string]crypto.PublicKey
+	err := errors.New("the read did not finish")
+	defer func() {
+		a.keyMu.Lock()
+		if err == nil {
+			a.keys, a.fetched = keys, now
+		}
+		a.reading = nil
+		a.keyMu.Unlock()
+		close(reading)
+	}()
+	if keys, err = s.fetchAssistantKeys(ctx); err != nil {
+		s.assistantWarning("reading the sign-in service's keys failed", "assistant.keys", err)
+	}
+}
+
+// fetchAssistantKeys asks Auth for its keys. Everybody's tokens are checked
+// with the answer, so the request outlives the caller that started it.
 func (s *Server) fetchAssistantKeys(ctx context.Context) (map[string]crypto.PublicKey, error) {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.params.tokenIssuer()+"/.well-known/jwks.json", nil)
 	if err != nil {
