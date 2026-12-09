@@ -27,9 +27,12 @@ function destination(raw: string) {
 
 // What an app may ask to learn about the person, in the sign-in service's own
 // terms, and how this page says it. "openid" asks for nothing beyond the fact
-// that the person signed in.
+// that the person signed in. "offline_access" asks to stay signed in, which
+// the sign-in service lets every app do, with or without it; AI assistants
+// ask for it by name.
 const disclosures = new Map([
   ['openid', ''],
+  ['offline_access', ''],
   ['email', 'your email address'],
   ['profile', 'your name and picture'],
   ['phone', 'your phone number'],

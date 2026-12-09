@@ -95,6 +95,8 @@ test('the page says everything the app asks to learn, and refuses what it cannot
     ['openid email profile', 'It will see your email address and your name and picture. It can read'],
     ['openid profile email phone', 'It will see your name and picture, your email address and your phone number. It can read'],
     ['email  email', 'It will see your email address. It can read'],
+    ['email offline_access', 'It will see your email address. It can read'],
+    ['offline_access', 'owner@example.invalid. It can read'],
   ]) {
     await consent(page, { details: { ...details, scope } })
     await expect(page.getByRole('heading', { name: 'Sign in to Grafana?' })).toBeVisible()
@@ -102,7 +104,7 @@ test('the page says everything the app asks to learn, and refuses what it cannot
     await page.unrouteAll()
   }
   // The last three are names every JavaScript object answers to.
-  for (const scope of ['openid email admin', 'offline_access', 'openid EMAIL', 'toString', 'email __proto__', 'constructor openid']) {
+  for (const scope of ['openid email admin', 'offline_access admin', 'openid EMAIL', 'OFFLINE_ACCESS', 'toString', 'email __proto__', 'constructor openid']) {
     const calls = await consent(page, { details: { ...details, scope } })
     await expect(page.getByRole('heading', { name: 'Sign-in stopped.' })).toBeVisible()
     await expect(page.getByRole('alert')).toContainText('asks for something this console cannot explain')
@@ -189,3 +191,49 @@ test('the console links to the orchestrator and machine dashboards in Grafana', 
   await page.goto(`/orchestrators/${address}/machines/${node}/status`)
   await expect(page.getByRole('link', { name: 'Open in Grafana' })).toHaveAttribute('href', `https://grafana.test/d/lp-machine?var-orchestrator=${address}&var-node_id=${node}`)
 })
+
+// The orchestrator page of a member with one machine, with the operator
+// settings the API returns.
+async function orchestratorPage(page: Page, operatorConfig: Record<string, string>) {
+  await page.addInitScript(saved => localStorage.setItem('sb-auth-auth-token', JSON.stringify(saved)), session)
+  await page.route('http://auth.test/**', route => route.fulfill({ json: session.user, headers: cors }))
+  const machine = { node_id: node, hostname: 'worker-assistant', k3s_version: 'v1.37.2+k3s1', created_at: '2026-11-09T00:00:00Z', last_config_fetch_at: null, report_state: 'observed', terminal: false }
+  await page.route('**/api/**', route => {
+    switch (new URL(route.request().url()).pathname) {
+      case '/api/config': return route.fulfill({ json: { supabase_url: 'http://auth.test', supabase_publishable_key: 'fixture' } })
+      case '/api/orchestrators': return route.fulfill({ json: { orchestrators: [{ address, display_name: 'Test orchestrator' }] } })
+      case '/api/operator/config': return route.fulfill({ json: { public_api_url: 'https://controlcenter-api.livepeer.live/', secrets_url: secretsURL, ...operatorConfig } })
+      case '/api/bootstrap-token': return route.fulfill({ json: { token: 'header.payload.signature', expires_at: new Date(expires * 1000).toISOString() } })
+      case '/api/machines': return route.fulfill({ json: { machines: [machine] } })
+      case '/api/admin/overview': return route.fulfill({ json: { user_id: user, is_admin: false, administrators: [], machines: [] } })
+      default: return route.fulfill({ status: 404, json: { error: 'Unexpected request' } })
+    }
+  })
+  await mockSecrets(page)
+  await page.goto('/')
+  await expect(page.getByRole('link', { name: 'Open in Grafana' })).toBeVisible()
+}
+
+test('the console tells a person how to connect an AI assistant', async ({ page }) => {
+  await orchestratorPage(page, { assistant_client_id: '0a1b2c3d-assistants' })
+  const panel = page.locator('details.assistant-panel')
+  // Closed until the person asks.
+  await expect(panel.getByText('OAuth client ID')).toBeHidden()
+  await panel.getByText('Connect an AI assistant').click()
+  // The addresses are the API's own, whatever slash its setting ends with.
+  await expect(panel.getByText('https://controlcenter-api.livepeer.live/mcp/metrics', { exact: true })).toBeVisible()
+  await expect(panel.getByText('https://controlcenter-api.livepeer.live/mcp/logs', { exact: true })).toBeVisible()
+  await expect(panel.getByText('0a1b2c3d-assistants', { exact: true })).toBeVisible()
+  await expect(panel.getByLabel('Claude Code commands')).toHaveText(
+    'claude mcp add --transport http --client-id 0a1b2c3d-assistants --callback-port 3118 livepeer-metrics https://controlcenter-api.livepeer.live/mcp/metrics\n' +
+    'claude mcp add --transport http --client-id 0a1b2c3d-assistants --callback-port 3118 livepeer-logs https://controlcenter-api.livepeer.live/mcp/logs')
+  await expect(panel.getByText('Leave the secret blank.')).toBeVisible()
+})
+
+for (const [name, operatorConfig] of [['an API that names no client', {}], ['an API with assistant access off', { assistant_client_id: '' }]] as const) {
+  test(`the console offers no AI assistant with ${name}`, async ({ page }) => {
+    await orchestratorPage(page, operatorConfig)
+    await expect(page.getByText('Connect an AI assistant')).toHaveCount(0)
+    await expect(page.locator('details.assistant-panel')).toHaveCount(0)
+  })
+}

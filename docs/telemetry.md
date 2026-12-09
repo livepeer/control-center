@@ -126,7 +126,7 @@ There are two addresses, one for metrics and one for logs. Add either or both:
 - `<API address>/mcp/metrics`
 - `<API address>/mcp/logs`
 
-Your administrator gives you the API address and the client ID to enter with them.
+On your orchestrator's page, **Connect an AI assistant** shows both addresses, the client ID to enter with them and the commands for Claude Code.
 
 - **Claude on the web, desktop and mobile:** add a custom connector with the address, choose your own OAuth client and enter the client ID. Leave the secret blank.
 - **Claude Code:** `claude mcp add --transport http --client-id <client ID> --callback-port 3118 livepeer-metrics <API address>/mcp/metrics`, and the same for logs under another name.
