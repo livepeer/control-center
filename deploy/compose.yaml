@@ -49,11 +49,15 @@ services:
       retries: 3
       start_period: 30s
     stop_grace_period: 30s
+    # Empty keeps assistant access off; see README.
+    environment:
+      ASSISTANT_OAUTH_CLIENT_ID: ${ASSISTANT_OAUTH_CLIENT_ID:-}
     networks:
       default:
       secrets-control:
         aliases: [control-metadata]
       telemetry:
+      assistants:
 
   redeemer:
     <<: *service
@@ -219,19 +223,78 @@ services:
       - -maxQueueDuration=10s
     environment:
       TELEMETRY_TOKEN_ISSUER: ${TELEMETRY_TOKEN_ISSUER:-}
-      GRAFANA_OAUTH_CLIENT_ID: ${GRAFANA_OAUTH_CLIENT_ID:-}
+      # Never empty: vmauth would take that to mean an app whose ID is empty.
+      # A client ID that is not set becomes a word no client ID can equal.
+      GRAFANA_OAUTH_CLIENT_ID: ${GRAFANA_OAUTH_CLIENT_ID:-not-configured}
+      ASSISTANT_OAUTH_CLIENT_ID: ${ASSISTANT_OAUTH_CLIENT_ID:-not-configured}
       TELEMETRY_METRICS_URL: http://victoriametrics:8428
       TELEMETRY_LOGS_URL: http://victorialogs:9428
     volumes:
       - ./vmauth.yaml:/etc/vmauth/config.yaml:ro
     # default: the sign-in service's published keys. telemetry: the stores.
-    # readers: Grafana.
-    networks: [default, telemetry, readers]
+    # readers: Grafana. assistants: the MCP servers.
+    networks: [default, telemetry, readers, assistants]
     healthcheck:
       test: [CMD, wget, -q, -O, /dev/null, http://127.0.0.1:8426/health]
       interval: 30s
       timeout: 5s
       retries: 3
+    stop_grace_period: 30s
+
+  # An AI assistant that a person has connected asks its questions through
+  # these two MCP servers. The API stands in front (/mcp/metrics and
+  # /mcp/logs) and lets in only a token that Auth issued to the assistants.
+  # Each server turns the assistant's tool calls into queries and sends them
+  # to vmauth with that same token, so an assistant reads what the person may
+  # read. The tools that ask for anything vmauth does not allow are off.
+  mcp-metrics:
+    <<: *service
+    # mcp-victoriametrics v1.22.0.
+    image: ghcr.io/victoriametrics/mcp-victoriametrics:v1.22.0@sha256:d304060eaf2e104e6c90e6b68c71a0cac668b7c6aa9fedaa5b35023eaabbaa99
+    user: "65532:65532"
+    environment:
+      MCP_SERVER_MODE: http
+      MCP_LISTEN_ADDR: ":8080"
+      # Every request stands alone; nothing is kept between them.
+      MCP_STATELESS: "true"
+      # The person's token goes on to vmauth with every query.
+      MCP_PASSTHROUGH_HEADERS: Authorization
+      VM_INSTANCE_ENTRYPOINT: http://vmauth:8427/metrics
+      VM_INSTANCE_TYPE: single
+      MCP_DISABLED_TOOLS: active_queries,alerts,downsampling_filters_debug,explain_query,export,flags,metric_relabel_debug,metric_statistics,metrics_metadata,prettify_query,retention_filters_debug,rules,test_rules,top_queries,tsdb_status
+    # Its documentation index is unpacked here at start.
+    tmpfs:
+      - /tmp:uid=65532,gid=65532,mode=0700
+    networks: [assistants]
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, http://127.0.0.1:8080/health/liveness]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    stop_grace_period: 30s
+
+  mcp-logs:
+    <<: *service
+    # mcp-victorialogs v1.11.0.
+    image: ghcr.io/victoriametrics/mcp-victorialogs:v1.11.0@sha256:0b3acd058159adc196ace66b2168895d4fbe6cb2ed75bbad49799863ac4dc56e
+    user: "65532:65532"
+    environment:
+      MCP_SERVER_MODE: http
+      MCP_LISTEN_ADDR: ":8080"
+      MCP_STATELESS: "true"
+      MCP_PASSTHROUGH_HEADERS: Authorization
+      VL_INSTANCE_ENTRYPOINT: http://vmauth:8427/logs
+      MCP_DISABLED_TOOLS: flags
+    tmpfs:
+      - /tmp:uid=65532,gid=65532,mode=0700
+    networks: [assistants]
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, http://127.0.0.1:8080/health/liveness]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
     stop_grace_period: 30s
 
   grafana:
@@ -319,6 +382,9 @@ networks:
     internal: true
   # Grafana and vmauth, and nothing else.
   readers:
+    internal: true
+  # The API, the MCP servers and vmauth, and nothing else.
+  assistants:
     internal: true
   default:
     enable_ipv6: true

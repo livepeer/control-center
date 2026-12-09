@@ -188,5 +188,6 @@ func (s *Server) enrollmentMetrics(w http.ResponseWriter, r *http.Request) {
 	}
 	io.WriteString(w, s.configPass.metricsText())
 	io.WriteString(w, s.telemetryMetricsText())
+	io.WriteString(w, s.assistantMetricsText())
 	io.WriteString(w, s.tunnels.Metrics(r.Context()))
 }

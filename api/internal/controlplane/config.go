@@ -41,6 +41,7 @@ type Params struct {
 	TunnelParams
 	DiscoveryParams
 	TelemetryParams
+	AssistantParams
 	Listen                        string `env:"LISTEN_ADDR" default:"localhost:41932" descr:"HTTP listen address"`
 	PublicAPIURL                  string `env:"PUBLIC_API_URL" pattern:"^https?://[a-zA-Z0-9_.:-]+(/[a-zA-Z0-9_.-]+)*/?$" descr:"API URL reachable from runtime hosts and pods"`
 	DevelopmentHTTP               bool   `env:"DEVELOPMENT_HTTP" default:"false" descr:"Serve private development enrollments over HTTP without Cloudflare"`
@@ -173,6 +174,9 @@ func (p *Params) PreValidate() error {
 		return err
 	}
 	if err := p.TelemetryParams.validate(); err != nil {
+		return err
+	}
+	if err := p.validateAssistants(); err != nil {
 		return err
 	}
 	if p.DefaultAdminEmail != "" {

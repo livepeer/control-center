@@ -116,6 +116,25 @@ Grafana provisions read-only dashboards from `deploy/grafana/dashboards` into **
 - **Node events** parses the Node's log lines (`unpack_logfmt`) and keeps `runner_*`, `session_*`, `proxy_*` and `payment_*` events, plus `payment` events that did not succeed.
 - **Session lookup** shows every log line on the selected machines that contains the entered session ID: Node lines, app output while `TelemetryAppLogsEnabled` is on, host logs and Kubernetes events. The Node logs a session's end and its failures, not each stage of a job.
 
+
+## AI assistants
+
+Where an administrator has switched it on, you can connect an AI assistant that speaks the Model Context Protocol (MCP) and ask it about your machines in your own words. It queries the same metrics and logs as Grafana and sees what you see there: an administrator's assistant reads every machine, a member's reads the machines of their orchestrators.
+
+There are two addresses, one for metrics and one for logs. Add either or both:
+
+- `<API address>/mcp/metrics`
+- `<API address>/mcp/logs`
+
+Your administrator gives you the API address and the client ID to enter with them.
+
+- **Claude on the web, desktop and mobile:** add a custom connector with the address, choose your own OAuth client and enter the client ID. Leave the secret blank.
+- **Claude Code:** `claude mcp add --transport http --client-id <client ID> --callback-port 3118 livepeer-metrics <API address>/mcp/metrics`, and the same for logs under another name.
+
+When you connect, the console asks you to sign in and to allow the assistant. The assistant can only read. It cannot change anything in Control Center, and the console and the secrets service refuse its token.
+
+Operators set this up as [assistant access](../deploy/README.md#assistant-access) describes.
+
 ## Secrets host telemetry
 
 The operator secrets service can run on a host of its own, outside the fleet. That host pushes its own metrics and logs with a static token, `SecretsHostTelemetryTokenFile` (at least 32 bytes, different from the secrets metadata token; unset disables it). Mount the file into the `api` service as a Compose secret, like `secrets-metadata-token`, owned by `65532:65532` with mode `0600`; the API does not start if a configured file is missing.

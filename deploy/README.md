@@ -193,6 +193,37 @@ mode is gone, and `GRAFANA_SIGN_IN`, `CF_ACCESS_TEAM_DOMAIN` and
 in with the console: start Grafana on an empty
 `/opt/controlcenter-telemetry/grafana` when moving over.
 
+### Assistant access
+
+A person can connect an AI assistant, such as Claude, and ask it about their
+machines' metrics and logs. The assistant speaks the Model Context Protocol
+(MCP) to the API at `/mcp/metrics` and `/mcp/logs`, signs the person in the way
+Grafana does, and reads what that person may read. The API lets in only a token
+that Auth issued to the assistants. Behind it, the MCP servers `mcp-metrics`
+and `mcp-logs` turn the assistant's tool calls into queries and send each to
+vmauth with that same token, so the filters are the ones Grafana gets. The
+servers' tools that ask for anything vmauth does not allow are switched off.
+
+It is off until the assistants have a client ID:
+
+1. In Supabase, with the OAuth server and the token hook set up as for
+   Grafana, register a public client, one without a secret. People see its
+   name when they agree, so name it for what it is, such as `AI assistant`.
+   Give it the redirect address of each assistant to allow:
+   `https://claude.ai/api/mcp/auth_callback` for Claude's connectors and
+   `http://localhost:3118/callback` for Claude Code.
+2. Set `ASSISTANT_OAUTH_CLIENT_ID` to its client ID in `compose.env`.
+
+People then add `<PublicAPIURL>/mcp/metrics` and `<PublicAPIURL>/mcp/logs` to
+their assistant with that client ID; see
+[AI assistants](../docs/telemetry.md#ai-assistants). Leave dynamic client
+registration off in Supabase. Nothing here needs it, and a client that
+registers itself is refused here.
+
+Each person's assistant may send 2 requests a second, in bursts of up to 60,
+and vmauth runs at most 4 assistant queries at a time. The API counts the
+requests in `control_assistant_requests_total`.
+
 Deployment mode and chain identity are fixed at first startup. Local development
 opts out with `Mode = "offchain"`; see [API configuration](../api/config.example.toml).
 

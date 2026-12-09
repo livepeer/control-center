@@ -270,7 +270,7 @@ func TestGrafanaShowsEachPersonTheirOwnData(t *testing.T) {
 	signIn := &grafanaSignIn{t: t, secret: "grafana-client-secret", lifetime: time.Hour, codes: map[string]grafanaGrant{}, renewals: map[string]*grafanaPerson{}}
 	signIn.issuer = newReaderIssuer(t, signIn)
 	stores := &gatewayUpstream{}
-	gateway := startReadGateway(t, vmauth, map[string]string{"TELEMETRY_TOKEN_ISSUER": signIn.issuer.url, "GRAFANA_OAUTH_CLIENT_ID": gatewayClient,
+	gateway := startReadGateway(t, vmauth, map[string]string{"TELEMETRY_TOKEN_ISSUER": signIn.issuer.url, "GRAFANA_OAUTH_CLIENT_ID": gatewayClient, "ASSISTANT_OAUTH_CLIENT_ID": "not-configured",
 		"TELEMETRY_METRICS_URL": stores.front(t, metricsURL), "TELEMETRY_LOGS_URL": stores.front(t, logsURL)})
 	// What Grafana asks the gateway for, allowed or not.
 	var askedMu sync.Mutex
