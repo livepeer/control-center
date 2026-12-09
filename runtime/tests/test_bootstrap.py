@@ -164,7 +164,7 @@ check_ports
         for directory in ('state', 'config', 'systemd', 'k3s/server'):
             (target / directory).mkdir(parents=True, exist_ok=True)
         (target / 'state/install-dir').write_text(str(target) + '\n')
-        (target / 'state/k3s-version').write_text('v1.37.2+k3s1\n')
+        (target / 'state/k3s-version').write_text('v1.37.3+k3s1\n')
         generated = target / 'config/k3s.yaml'
         generated.write_text('data-dir: ' + str(target / 'k3s') + '\n')
         (target / 'state/host-config.sha256').write_text(
@@ -187,7 +187,7 @@ check_ports
         self.assertFalse(accepted())
         (target / 'state/k3s-version').unlink()
         self.assertFalse(accepted())
-        (target / 'state/k3s-version').write_text('v1.37.2+k3s1\n')
+        (target / 'state/k3s-version').write_text('v1.37.3+k3s1\n')
         (target / 'state/install-dir').unlink()
         self.assertFalse(accepted())
 
@@ -305,9 +305,9 @@ main --install-dir "$1"
         result = self.shell('verify_sum 256 "$1/SHA256SUMS" binary "$1"', str(self.root))
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('checksum failed', result.stderr)
-        for version, good in [('v1.37.2+k3s1', True), ('v1.37.10+k3s1', True),
-                              ('v1.38.0+k3s1', True), ('v1.37.2+k3s10', True),
-                              ('v1.37.1+k3s1', False), ('v1.36.9+k3s1', False), ('unknown', False)]:
+        for version, good in [('v1.37.3+k3s1', True), ('v1.37.10+k3s1', True),
+                              ('v1.38.0+k3s1', True), ('v1.37.3+k3s10', True),
+                              ('v1.37.2+k3s1', False), ('v1.36.9+k3s1', False), ('unknown', False)]:
             result = self.shell('version_at_least "$1" "$K3S_VERSION"', version)
             self.assertEqual(result.returncode == 0, good, version)
 

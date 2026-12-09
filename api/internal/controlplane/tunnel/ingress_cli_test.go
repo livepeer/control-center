@@ -15,10 +15,10 @@ import (
 func TestPinnedCloudflaredIngress(t *testing.T) {
 	binary := os.Getenv("CLOUDFLARED_BINARY")
 	if binary == "" {
-		t.Skip("set CLOUDFLARED_BINARY to verified cloudflared 2026.10.7")
+		t.Skip("set CLOUDFLARED_BINARY to verified cloudflared 2026.12.0")
 	}
 	v, e := exec.CommandContext(t.Context(), binary, "--version").CombinedOutput()
-	if e != nil || !strings.Contains(string(v), "version 2026.10.7 ") {
+	if e != nil || !strings.Contains(string(v), "version 2026.12.0 ") {
 		t.Fatal("requires pinned cloudflared", e)
 	}
 	rules := ingressFor(RoutingFor("vkvkvkvkvkvkuaaaaaaaaaaaaa", "example.invalid").RoutingState)
