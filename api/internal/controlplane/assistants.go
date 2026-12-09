@@ -155,10 +155,11 @@ func (a *assistantState) allow(person string, now time.Time) (bool, time.Duratio
 // which is how a rotated key arrives; the wait between tries keeps tokens
 // with made-up key names from turning into requests to Auth.
 //
-// One request reads the keys and no lock is held meanwhile, so a slow Auth
-// holds up only those who need its answer: a token whose key is known is
-// answered from what Auth published last, and one that names an unknown key
-// waits for the read under way.
+// A slow Auth holds up only those who need its answer. A token whose key is
+// known is answered from what Auth published last: when those keys are old,
+// they are read again in the background, and a key Auth has withdrawn stops
+// working once that read is in. A token that names an unknown key waits for
+// the read, its own or the one under way. No lock is held during a read.
 //
 // An unknown key is called unknown only against keys that were read. After
 // a read that failed, the answer is that the token cannot be checked.
@@ -173,6 +174,9 @@ func (s *Server) assistantKey(ctx context.Context, kid string, now time.Time) (c
 	}
 	a.keyMu.Unlock()
 	switch {
+	case mine && known:
+		go s.readAssistantKeys(ctx, now, reading)
+		return key, nil
 	case mine:
 		s.readAssistantKeys(ctx, now, reading)
 	case known:
@@ -201,11 +205,16 @@ func (s *Server) assistantKey(ctx context.Context, kid string, now time.Time) (c
 
 // readAssistantKeys reads Auth's keys and closes reading when that is over,
 // whichever way it ends. A key Auth published earlier stands when it fails.
+// It can run outside any request, where nothing else would catch a panic.
 func (s *Server) readAssistantKeys(ctx context.Context, now time.Time, reading chan struct{}) {
 	a := s.assistants
 	var keys map[string]crypto.PublicKey
 	err := errors.New("the read did not finish")
 	defer func() {
+		if stopped := recover(); stopped != nil {
+			err = fmt.Errorf("the read stopped: %v", stopped)
+			s.assistantWarning("reading the sign-in service's keys failed", "assistant.keys", err)
+		}
 		a.keyMu.Lock()
 		if err == nil {
 			a.keys, a.fetched = keys, now

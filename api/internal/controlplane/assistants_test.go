@@ -162,6 +162,23 @@ func assistantServer(t *testing.T) (*Server, *assistantAuth, map[string]*assista
 	return New(nil, p, nil), auth, upstreams
 }
 
+// settleAssistantKeys waits for a read of Auth's keys that a token started
+// and did not wait for.
+func settleAssistantKeys(t *testing.T, s *Server) {
+	t.Helper()
+	s.assistants.keyMu.Lock()
+	reading := s.assistants.reading
+	s.assistants.keyMu.Unlock()
+	if reading == nil {
+		return
+	}
+	select {
+	case <-reading:
+	case <-time.After(10 * time.Second):
+		t.Fatal("a read of Auth's keys was started and never ended")
+	}
+}
+
 func assistantCall(s *Server, method, path, token string, more map[string]string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(method, path, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
 	r.Header.Set("Content-Type", "application/json")
@@ -347,6 +364,7 @@ func TestAssistantGatewayFollowsAuthsKeys(t *testing.T) {
 		}
 		return errorDetails(err).status
 	}
+	settle := func() { t.Helper(); settleAssistantKeys(t, s) }
 	// While Auth cannot be asked and no key is known, nothing can be said about a token.
 	auth.mu.Lock()
 	auth.down = true
@@ -407,8 +425,17 @@ func TestAssistantGatewayFollowsAuthsKeys(t *testing.T) {
 	if got := check(auth.token(t, "key-1", first, nil), now.Add(time.Minute)); got != 200 {
 		t.Fatal("a key was dropped before the keys were due to be read again", got)
 	}
+	// The keys are old now. The token that finds them so is answered from
+	// them and does not wait for Auth; the next one is checked with the new.
 	now = now.Add(assistantKeysTTL + time.Second)
-	if got := check(auth.token(t, "key-1", first, nil), now); got != 401 {
+	asked = auth.timesAsked()
+	if got := check(auth.token(t, "key-1", first, nil), now); got != 200 {
+		t.Fatal("a token whose key was known was not answered from the keys held", got)
+	}
+	if settle(); auth.timesAsked() != asked+1 {
+		t.Fatal("old keys were not read again, or more than once:", auth.timesAsked()-asked)
+	}
+	if got := check(auth.token(t, "key-1", first, nil), now.Add(time.Second)); got != 401 {
 		t.Fatal("a token signed with a withdrawn key was accepted", got)
 	}
 	// While Auth cannot be asked, the keys it published last still stand.
@@ -420,6 +447,7 @@ func TestAssistantGatewayFollowsAuthsKeys(t *testing.T) {
 		if got := check(rotated, at); got != 200 {
 			t.Fatal("a known key stopped working while Auth could not be asked", got)
 		}
+		settle()
 	}
 	// Auth may have started signing with a key it cannot tell anybody about
 	// just now. A token that names an unknown key is not called bad meanwhile:
@@ -472,16 +500,57 @@ func TestSlowKeysHoldUpOnlyThoseWhoNeedThem(t *testing.T) {
 	if got := check(t.Context(), known); got != 200 {
 		t.Fatal("a good token was refused", got)
 	}
+	asked := func(times int, why string) {
+		t.Helper()
+		for deadline := time.Now().Add(10 * time.Second); auth.timesAsked() < times; time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal(why)
+			}
+		}
+	}
+	slow := func() func() {
+		hold := make(chan struct{})
+		release := sync.OnceFunc(func() { close(hold) })
+		t.Cleanup(release)
+		auth.mu.Lock()
+		auth.hold = hold
+		auth.mu.Unlock()
+		return release
+	}
+	settle := func() { t.Helper(); settleAssistantKeys(t, s) }
+
+	// The keys grow old while Auth is slow. The token that finds them old
+	// starts the read and does not wait for it, and neither does the next.
+	release := slow()
+	now = now.Add(assistantKeysTTL + time.Second)
+	for i, why := range []string{"the token that found the keys old", "a token that came during the read"} {
+		quick := make(chan int, 1)
+		go func() { quick <- check(t.Context(), known) }()
+		select {
+		case got := <-quick:
+			if got != 200 {
+				t.Fatal(why, "was refused although its key is known:", got)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal(why, "waited for the read of Auth's keys although its key is known")
+		}
+		if i == 0 {
+			asked(2, "old keys were not read again")
+		}
+	}
+	release()
+	if settle(); auth.timesAsked() != 2 {
+		t.Fatal("old keys were read more than once:", auth.timesAsked())
+	}
+
 	// Auth starts signing with a new key, and is slow to say so.
 	second, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	hold := make(chan struct{})
-	release := sync.OnceFunc(func() { close(hold) })
-	t.Cleanup(release)
+	release = slow()
 	auth.mu.Lock()
-	auth.keys["key-2"], auth.hold = second, hold
+	auth.keys["key-2"] = second
 	auth.mu.Unlock()
 	rotated := auth.token(t, "key-2", second, nil)
 	now = now.Add(assistantKeysWait + time.Second)
@@ -491,11 +560,7 @@ func TestSlowKeysHoldUpOnlyThoseWhoNeedThem(t *testing.T) {
 	defer leave()
 	answers := make(chan int, 2)
 	go func() { answers <- check(gone, rotated) }()
-	for deadline := time.Now().Add(10 * time.Second); auth.timesAsked() < 2; time.Sleep(5 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("the gateway never asked Auth about the new key")
-		}
-	}
+	asked(3, "the gateway never asked Auth about the new key")
 	// Its caller hangs up. The read goes on: everybody's tokens need the answer.
 	leave()
 
@@ -535,7 +600,7 @@ func TestSlowKeysHoldUpOnlyThoseWhoNeedThem(t *testing.T) {
 			t.Fatal("a token signed with the new key was never answered")
 		}
 	}
-	if got := check(t.Context(), rotated); got != 200 || auth.timesAsked() != 2 {
+	if got := check(t.Context(), rotated); got != 200 || auth.timesAsked() != 3 {
 		t.Fatal("the new key was not kept, or Auth was asked more than once for it", got, auth.timesAsked())
 	}
 }
