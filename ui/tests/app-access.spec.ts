@@ -230,6 +230,47 @@ test('the console tells a person how to connect an AI assistant', async ({ page 
   await expect(panel.getByText('Leave the secret blank.')).toBeVisible()
 })
 
+// Everything in the panel has to be read to connect an assistant, so all of
+// it is held to a size and a contrast that people with low vision can read.
+for (const [name, width] of [['a desk', 1280], ['a phone', 390]] as const) {
+  test(`the assistant panel can be read on ${name}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 })
+    await orchestratorPage(page, { assistant_client_id: '0a1b2c3d-assistants' })
+    const panel = page.locator('details.assistant-panel')
+    await panel.getByText('Connect an AI assistant').click()
+    await expect(panel.getByText('Leave the secret blank.')).toBeVisible()
+    const texts = await panel.evaluate(root => {
+      const parts = (color: string) => (color.match(/[\d.]+/g) || []).map(Number)
+      const channel = (value: number) => value / 255 <= 0.03928 ? value / 255 / 12.92 : ((value / 255 + 0.055) / 1.055) ** 2.4
+      const luminance = ([r, g, b]: number[]) => 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b)
+      // The colour behind an element is the nearest one painted solid under it.
+      const behind = (element: Element | null) => {
+        for (; element; element = element.parentElement) {
+          const [r, g, b, alpha = 1] = parts(getComputedStyle(element).backgroundColor)
+          if (alpha === 1) return [r, g, b]
+        }
+        return [255, 255, 255]
+      }
+      const found: { text: string; size: number; contrast: number }[] = []
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const text = (node.textContent || '').trim(), element = node.parentElement
+        if (!text || !element) continue
+        const style = getComputedStyle(element)
+        const [light, dark] = [luminance(parts(style.color)), luminance(behind(element))].sort((a, b) => b - a)
+        found.push({ text: text.slice(0, 48), size: parseFloat(style.fontSize), contrast: (light + 0.05) / (dark + 0.05) })
+      }
+      return found
+    })
+    // The introduction, three labels and their values, two headings, three steps, the commands and what to do next.
+    expect(texts.length).toBeGreaterThanOrEqual(14)
+    for (const { text, size, contrast } of texts) {
+      expect.soft(contrast, `contrast of "${text}"`).toBeGreaterThanOrEqual(4.5)
+      expect.soft(size, `size of "${text}"`).toBeGreaterThanOrEqual(10)
+    }
+  })
+}
+
 for (const [name, operatorConfig] of [['an API that names no client', {}], ['an API with assistant access off', { assistant_client_id: '' }]] as const) {
   test(`the console offers no AI assistant with ${name}`, async ({ page }) => {
     await orchestratorPage(page, operatorConfig)

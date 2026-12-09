@@ -28,7 +28,7 @@ export function AssistantAccess({ api, client }: { api: string; client: string }
       </ol>
       <h3>Claude Code</h3>
       <pre className="assistant-command" aria-label="Claude Code commands"><code>{add('livepeer-metrics', metrics)}{'\n'}{add('livepeer-logs', logs)}</code></pre>
-      <p className="table-note">Then run /mcp in Claude Code and sign in to each. Try asking “Which of my machines had the highest load in the last hour?” or “Show the errors in my machines’ logs since midnight.”</p>
+      <p className="assistant-next">Then run /mcp in Claude Code and sign in to each. Try asking “Which of my machines had the highest load in the last hour?” or “Show the errors in my machines’ logs since midnight.”</p>
     </div>
   </details>
 }
