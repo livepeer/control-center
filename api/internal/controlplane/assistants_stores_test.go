@@ -274,8 +274,11 @@ func TestAssistantSeesOnlyWhatThePersonMaySee(t *testing.T) {
 				if got := shows(text); got != sees {
 					t.Fatalf("%s %s shows %s the data of %q, want %q:\n%s", kind, name, person.who, got, sees, text)
 				}
-				if c.holds != "" && person.session != nobody && !strings.Contains(text, c.holds) {
-					t.Fatalf("%s %s answered %s without %q:\n%s", kind, name, person.who, c.holds, text)
+				// The documentation is the server's own and the same for everybody.
+				// What comes from a store is there for those who may read some of
+				// it, and not for someone who may read nothing: not even a name.
+				if wanted := person.session != nobody || name == "documentation"; c.holds != "" && strings.Contains(text, c.holds) != wanted {
+					t.Fatalf("%s %s answered %s with %q: %v, want %v:\n%s", kind, name, person.who, c.holds, !wanted, wanted, text)
 				}
 			}
 		}
