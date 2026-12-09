@@ -1,19 +1,24 @@
-# Both stores are reachable only on the private telemetry network.
+# Every query goes through the stores' gateway (vmauth) with the signed-in
+# person's own token, which decides what they may read. Grafana has no other
+# way to the stores.
 apiVersion: 1
 datasources:
   - name: VictoriaMetrics
     uid: victoriametrics
     type: prometheus
     access: proxy
-    url: http://victoriametrics:8428
+    url: ${GRAFANA_STORES_URL}/metrics
     isDefault: true
     editable: false
     jsonData:
       httpMethod: POST
       timeInterval: 30s
+      oauthPassThru: true
   - name: VictoriaLogs
     uid: victorialogs
     type: victoriametrics-logs-datasource
     access: proxy
-    url: http://victorialogs:9428
+    url: ${GRAFANA_STORES_URL}/logs
     editable: false
+    jsonData:
+      oauthPassThru: true

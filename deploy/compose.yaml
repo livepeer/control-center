@@ -205,11 +205,9 @@ services:
   # Readers who write their own queries, which means people signed in to
   # Grafana with their console account, reach the stores only through here.
   # It checks each person's token, lets through the read endpoints and adds
-  # the filters the token carries (vmauth.yaml). Off unless the readers
-  # profile is on.
+  # the filters the token carries (vmauth.yaml).
   vmauth:
     <<: *service
-    profiles: [readers]
     # vmauth v1.158.0, the stores' release.
     image: victoriametrics/vmauth:v1.158.0@sha256:40858d99ad669061db5ef48863f78d13e02edce45c53dcad0e4101ca8a7b3661
     user: "65532:65532"
@@ -243,26 +241,24 @@ services:
       context: ..
       dockerfile: deploy/Dockerfile.grafana
     user: "65532:65532"
-    # Refuses to start without the settings for its sign-in; see README.
+    # People sign in with their console account. Refuses to start without
+    # the settings for that; see README.
     environment:
-      # access: Cloudflare Access in front, administrators only.
-      # console: people sign in with their console account and read the stores
-      # through vmauth. That also needs the readers profile, Grafana moved
-      # from the telemetry network to the readers network, and the client
-      # secret mounted at /run/secrets/grafana-oauth-client-secret.
-      GRAFANA_SIGN_IN: ${GRAFANA_SIGN_IN:-access}
-      CF_ACCESS_TEAM_DOMAIN: ${CF_ACCESS_TEAM_DOMAIN:-}
-      CF_ACCESS_AUD: ${CF_ACCESS_AUD:-}
       GRAFANA_ROOT_URL: ${GRAFANA_ROOT_URL:-https://controlcenter-grafana.livepeer.live}
       TELEMETRY_TOKEN_ISSUER: ${TELEMETRY_TOKEN_ISSUER:-}
       GRAFANA_OAUTH_CLIENT_ID: ${GRAFANA_OAUTH_CLIENT_ID:-}
       GRAFANA_SIGNOUT_URL: ${GRAFANA_SIGNOUT_URL:-}
+    secrets:
+      - grafana-oauth-client-secret
     volumes:
       - /opt/controlcenter-telemetry/grafana:/var/lib/grafana
     tmpfs:
       - /tmp:uid=65532,gid=65532,mode=0700
-    # The default network supplies egress for Cloudflare Access signing keys.
-    networks: [default, telemetry]
+    # default: the tunnel's way in and Grafana's way out to the sign-in
+    # service. readers: vmauth. Not telemetry: a Grafana administrator can
+    # point a data source anywhere Grafana can reach, so the stores must not
+    # be reachable from here.
+    networks: [default, readers]
     ports:
       - 127.0.0.1:13812:3000
     healthcheck:
@@ -308,6 +304,9 @@ secrets:
     file: ./secrets-service-private/control-metadata-token
   onchain-webhook-auth:
     file: ./secrets/onchain-webhook-auth
+  # The secret the sign-in service gave Grafana, readable by UID 65532.
+  grafana-oauth-client-secret:
+    file: ./secrets/grafana-oauth-client-secret
 
 volumes:
   registry-data:
@@ -318,7 +317,7 @@ networks:
     internal: true
   telemetry:
     internal: true
-  # Grafana with console sign-in and vmauth, and nothing else.
+  # Grafana and vmauth, and nothing else.
   readers:
     internal: true
   default:

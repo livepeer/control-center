@@ -18,7 +18,7 @@ PostgreSQL and authentication use the Supabase project selected in the private
 | `controlcenter-api.livepeer.live` | `http://localhost:43811` | API public listener: `/api/*` (CORS for `AllowedOrigins`), `/v1/*`, `/discovery`, `POST /redemption/tickets` |
 | `controlcenter-registry.livepeer.live` | `http://localhost:53812` | Read-only OCI registry `/v2/*` |
 | `controlcenter-secrets.livepeer.live` | `http://localhost:23812` | Operator secrets API |
-| `controlcenter-grafana.livepeer.live` | `http://localhost:13812` | Telemetry dashboards; Cloudflare Access required |
+| `controlcenter-grafana.livepeer.live` | `http://localhost:13812` | Telemetry dashboards; sign-in with a console account |
 
 The application ports and the registry upload port `63812` bind only to
 `127.0.0.1`. The cloudflared container uses host networking so the configured
@@ -132,7 +132,8 @@ Follow the [machine tunnel runbook](../docs/machine-tunnels.md) for setup and cu
 Machines push metrics and logs to the API, which checks each machine's
 telemetry token and stamps its identity before writing to VictoriaMetrics and
 VictoriaLogs. Both stores are on the internal `telemetry` network and are not
-published. See [machine telemetry](../docs/telemetry.md).
+published. Grafana is not on that network: it reads the stores only through
+vmauth. See [machine telemetry](../docs/telemetry.md).
 
 Create the data directories, owned by UID 65532, before the first start:
 
@@ -157,53 +158,40 @@ that it estimates would need more than 512 MiB.
 Do not move VictoriaMetrics back to a release before v1.158.0: an older release
 cannot search the metrics that v1.158.0 or later has written.
 
-Grafana signs people in one of two ways, chosen by `GRAFANA_SIGN_IN` in
-`compose.env`. Without the settings for the chosen one the container exits
-instead of starting.
-
-**`access` (the default): Cloudflare Access, administrators only.**
+People sign in to Grafana with their Control Center account, and in no other
+way. Administrators get the Admin role and see everything. Members of an
+orchestrator get the Editor role and see that orchestrator's metrics and logs.
+Anyone else can sign in but sees nothing. Grafana does not decide this: it
+sends each person's own token with every query to vmauth (`vmauth.yaml`), which
+checks the token and adds the filters it carries, written by
+`lpcc.app_session_claims` ([operations](../docs/operations.md#initial-setup)).
 
 1. Add the `controlcenter-grafana.livepeer.live` public hostname to the
-   deployment tunnel with origin `http://localhost:13812`.
-2. Create a self-hosted Cloudflare Access application for that hostname. Allow
-   only the administrator emails; this list is separate from Control Center's
-   administrator grants, so update both when administrators change.
-3. Set `CF_ACCESS_TEAM_DOMAIN` (the `<team>` in `<team>.cloudflareaccess.com`),
-   `CF_ACCESS_AUD` (the application's audience tag) and, for another hostname,
-   `GRAFANA_ROOT_URL` in `compose.env`.
-
-Grafana verifies each Access assertion against the team's signing keys and the
-audience tag, and reads the stores directly.
-
-**`console`: people sign in with their Control Center account.** Administrators
-get the Admin role and see everything. Members of an orchestrator get the
-Editor role and see that orchestrator's metrics and logs. Anyone else can sign
-in but sees nothing. Grafana does not decide this: it sends each person's own
-token with every query to vmauth (`vmauth.yaml`), which checks the token and
-adds the filters it carries, written by `lpcc.app_session_claims`
-([operations](../docs/operations.md#initial-setup)).
-
-1. In Supabase, switch on the OAuth server with authorization path
+   deployment tunnel with origin `http://localhost:13812`. Put no Cloudflare
+   Access application in front of it: people have to reach Grafana to sign in.
+2. In Supabase, switch on the OAuth server with authorization path
    `/oauth/consent`, register Grafana as a confidential client with redirect
    address `<GRAFANA_ROOT_URL>/login/generic_oauth`, and set
    `lpcc.app_session_claims` as the Custom Access Token hook.
-2. Set `GRAFANA_SIGN_IN=console`, `TELEMETRY_TOKEN_ISSUER`
-   (`https://<project>.supabase.co/auth/v1`), `GRAFANA_OAUTH_CLIENT_ID` and
-   `GRAFANA_SIGNOUT_URL` (the console's address) in `compose.env`, and mount
-   the client secret at `/run/secrets/grafana-oauth-client-secret`.
-3. Start vmauth with the `readers` profile. Put Grafana on the `readers`
-   network in place of `telemetry`, so that it can reach the stores only
-   through vmauth.
-4. Remove the Cloudflare Access application: people who are not on its list
-   have to reach Grafana to sign in.
+3. Set `TELEMETRY_TOKEN_ISSUER` (`https://<project>.supabase.co/auth/v1`),
+   `GRAFANA_OAUTH_CLIENT_ID`, `GRAFANA_SIGNOUT_URL` (the console's address)
+   and, for another hostname, `GRAFANA_ROOT_URL` in `compose.env`.
+4. Put the client secret in `secrets/grafana-oauth-client-secret`.
 
-In this mode alerting, snapshots and public dashboards are off, because people
-who are not administrators can edit, and Grafana's own proxy goes only to
-vmauth.
+Without these settings the Grafana container exits instead of starting.
 
-With `access`, signed-in administrators get the Editor role. Dashboards come from
-`deploy/grafana/dashboards` and cannot be changed in the UI. Set
-`TelemetryEnabled = false` in `config.toml` to stop telemetry fleet-wide.
+Alerting, snapshots and public dashboards are off, because people who are not
+administrators can edit, and Grafana's own proxy goes only to vmauth.
+The dashboards in the Telemetry folder come from `deploy/grafana/dashboards`
+and cannot be changed in the UI; administrators and members can add their own
+beside them. Set `TelemetryEnabled = false` in `config.toml` to stop telemetry
+fleet-wide.
+
+Grafana once signed administrators in through Cloudflare Access instead. That
+mode is gone, and `GRAFANA_SIGN_IN`, `CF_ACCESS_TEAM_DOMAIN` and
+`CF_ACCESS_AUD` are no longer read. An account that mode created cannot sign
+in with the console: start Grafana on an empty
+`/opt/controlcenter-telemetry/grafana` when moving over.
 
 Deployment mode and chain identity are fixed at first startup. Local development
 opts out with `Mode = "offchain"`; see [API configuration](../api/config.example.toml).

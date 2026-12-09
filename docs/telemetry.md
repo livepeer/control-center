@@ -1,6 +1,6 @@
 # Machine telemetry
 
-Managed machines push metrics and logs to Control Center. Orchestrator members see their own machines' telemetry in the console ([operator views](#operator-views)), and administrators see the whole fleet in Grafana. Telemetry is enabled fleet-wide by default with no per-machine opt-out.
+Managed machines push metrics and logs to Control Center. Orchestrator members see their own machines' telemetry in the console ([operator views](#operator-views)) and in Grafana, and administrators see the whole fleet in Grafana. Telemetry is enabled fleet-wide by default with no per-machine opt-out.
 
 ```mermaid
 flowchart LR
@@ -16,10 +16,12 @@ flowchart LR
         vm[(VictoriaMetrics)]
         vl[(VictoriaLogs)]
         grafana["Grafana"]
+        vmauth["vmauth"]
         api --> vm
         api --> vl
-        grafana --> vm
-        grafana --> vl
+        grafana -->|Each person's own token| vmauth
+        vmauth --> vm
+        vmauth --> vl
     end
     agent -->|Machine credential| api
     relay -->|Telemetry token| api
@@ -98,7 +100,7 @@ Storage, retention, and Grafana access live in [telemetry storage](../deploy/REA
 
 ## Dashboards
 
-Grafana provisions read-only dashboards from `deploy/grafana/dashboards` into **Telemetry**, filterable by `node_id` and `orchestrator`.
+Grafana provisions read-only dashboards from `deploy/grafana/dashboards` into **Telemetry**, filterable by `node_id` and `orchestrator`. People sign in with their console account. The dashboards and a person's own queries show an administrator every machine, and a member the machines of their orchestrators.
 
 | Dashboard | Contents |
 | --- | --- |

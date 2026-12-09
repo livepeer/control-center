@@ -14,7 +14,7 @@ If the project's OAuth server lets other apps sign people in with their console 
 
 Once other apps sign people in, set `lpcc.app_session_claims` as the project's Custom Access Token hook (**Authentication → Hooks**, a Postgres function in schema `lpcc`). It leaves the console's own sessions untouched. To a session issued to another app it adds the person's Grafana role (`grafana_role`) and what they may read from the telemetry stores (`vm_access`): administrators read everything, members read their orchestrators, and anyone else reads nothing. Switch the hook off before rolling its migration back: while the hook names a function that does not exist, nobody can sign in.
 
-The console is where a person agrees to such a sign-in: set the OAuth server's authorization path to `/oauth/consent`. The page names the app and where the person will be sent, and it follows the sign-in service only to an HTTPS address or to a helper on the person's own computer. A console built with `VITE_CONTROLCENTER_GRAFANA_URL` links each orchestrator and machine to its Grafana dashboards; leave it unset until that Grafana signs people in with their console account.
+The console is where a person agrees to such a sign-in: set the OAuth server's authorization path to `/oauth/consent`. The page names the app and where the person will be sent, and it follows the sign-in service only to an HTTPS address or to a helper on the person's own computer. A console built with `VITE_CONTROLCENTER_GRAFANA_URL` links each orchestrator and machine to its Grafana dashboards.
 
 ## Manage orchestrators and members
 
