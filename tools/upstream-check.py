@@ -231,11 +231,12 @@ def in_range(version, text):
         return all(HOLDS[operator](compare(version, bound)) for operator, bound in constraints)
     # Some old advisories list several upper bounds after one operator, such as
     # "<= v1.19.12+k3s1, v1.20.8+k3s1". A version newer than every one of them
-    # is not covered.
-    named = [parse_version(token) for token in BARE_VERSION.findall(text)]
-    if (text.startswith('<') and '>' not in text and not re.search(r'[A-Za-z]{2,}', CONSTRAINT.sub(' ', text))
-            and named and all(bound and compare(version, bound) > 0 for bound in named)):
-        return False
+    # is not covered. Anything but versions in the list makes it unreadable.
+    listed = re.fullmatch(r'<=?\s*(.+)', text)
+    if listed:
+        named = [parse_version(token) for token in re.split(r'[\s,]+', listed[1]) if token]
+        if named and all(named) and all(compare(version, bound) > 0 for bound in named):
+            return False
     return None
 
 
@@ -380,11 +381,39 @@ class Result:
     updates_error: str = ''
 
 
+def _uncomment(text):
+    """text without its # comments, so that a commented-out pin does not count.
+
+    A # starts a comment at the start of a line or after a space or tab, outside
+    quotes, in YAML, shell and Dockerfiles alike. Line breaks stay, so line
+    numbers do not change.
+    """
+    lines = []
+    for line in text.split('\n'):
+        quote, previous, index = '', ' ', 0
+        while index < len(line):
+            char = line[index]
+            if quote:
+                if char == '\\' and quote == '"':
+                    index += 1
+                elif char == quote:
+                    quote = ''
+            elif char in '"\'' and previous in ' \t:{[,=\'"':
+                quote = char
+            elif char == '#' and previous in ' \t':
+                line = line[:index]
+                break
+            previous = char
+            index += 1
+        lines.append(line)
+    return '\n'.join(lines)
+
+
 def read_pins(root=ROOT):
     pins = []
     for component in COMPONENTS:
         for location in component.locations:
-            text = (root / location.path).read_text()
+            text = _uncomment((root / location.path).read_text())
             if location.present and not re.search(location.present, text, re.M):
                 continue
             if location.repository:

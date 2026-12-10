@@ -200,8 +200,24 @@ class PinTests(unittest.TestCase):
                     path.write_text(text)
                     upstream_check.read_pins(root)
             # Without any image value, Traefik is the one K3s bundles.
-            path.write_text(TRAEFIK_PIN.replace('    image:\n' + values, ''))
+            unpinned = TRAEFIK_PIN.replace('    image:\n' + values, '')
+            path.write_text(unpinned)
             self.assertFalse([pin for pin in upstream_check.read_pins(root) if pin.component.name == 'Traefik'])
+            # So it is when the image values are only in comments.
+            for label, comment in [('a commented-out line', '    # image: {repository: library/traefik, tag: v3.7.21}\n'),
+                                   ('a trailing comment', '    service: {} # was {tag: v3.7.21}\n'),
+                                   ('commented-out block lines', '    #image:\n    #  tag: v3.7.21\n')]:
+                with self.subTest(label):
+                    path.write_text(unpinned + comment)
+                    self.assertFalse([pin for pin in upstream_check.read_pins(root) if pin.component.name == 'Traefik'])
+            # A comment does not move the pin's line, and a # inside quotes is no comment.
+            path.write_text(TRAEFIK_PIN.replace('    image:\n', '    # The pinned Traefik.\n    image: # see below\n')
+                            .replace('    service:', '    note: "a # b, {tag: v3.7.20}"\n    service:'))
+            with self.assertRaisesRegex(CheckError, 'found v3.7.21, v3.7.20'):
+                upstream_check.read_pins(root)
+            path.write_text(TRAEFIK_PIN.replace('    image:\n', '    # The pinned Traefik.\n    image: # see below\n'))
+            self.assertEqual([(pin.version.split('@')[0], pin.line) for pin in upstream_check.read_pins(root)
+                              if pin.component.name == 'Traefik'], [('v3.7.21', 9)])
 
 
 class VersionTests(unittest.TestCase):
@@ -236,6 +252,10 @@ class VersionTests(unittest.TestCase):
                 # Old advisories list upper bounds without operators.
                 ('v1.37.2+k3s1', '<= v1.19.12+k3s1, v1.20.8+k3s1, v1.21.2+k3s1', False),
                 ('v1.20.1+k3s1', '<= v1.19.12+k3s1, v1.20.8+k3s1, v1.21.2+k3s1', None),
+                # Anything but versions in such a list makes it unreadable.
+                ('3.7.21', '<= v3.7.20 || <= *', None),
+                ('3.7.21', '<= v3.7.20, *', None),
+                ('3.7.21', '< v3.7.20, v3.6.9 latest', None),
                 ('v1.37.2+k3s1', '>= v1.2 or so', None),
                 ('v1.37.2+k3s1', '', None),
                 # Free text, most likely for an issue with no fix yet, is not read as "not covered".
