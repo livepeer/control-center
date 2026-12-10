@@ -3,6 +3,7 @@ import { Component, lazy, type ComponentProps, type ReactNode } from 'react'
 // The telemetry views, with uPlot, load only when one of them first renders.
 const LazyMachineTelemetry = lazy(() => import('./telemetry').then(module => ({ default: module.MachineTelemetry })))
 const LazyFleetTelemetry = lazy(() => import('./telemetry').then(module => ({ default: module.FleetTelemetry })))
+const LazyFleetPerformance = lazy(() => import('./performance').then(module => ({ default: module.FleetPerformance })))
 
 // A failed download or render stays inside the telemetry view instead of
 // unmounting the console. React keeps a failed lazy import failed, so the
@@ -27,4 +28,8 @@ export function MachineTelemetry(props: ComponentProps<typeof LazyMachineTelemet
 
 export function FleetTelemetry(props: ComponentProps<typeof LazyFleetTelemetry>) {
   return <TelemetryBoundary><LazyFleetTelemetry {...props} /></TelemetryBoundary>
+}
+
+export function FleetPerformance(props: ComponentProps<typeof LazyFleetPerformance>) {
+  return <TelemetryBoundary><LazyFleetPerformance {...props} /></TelemetryBoundary>
 }

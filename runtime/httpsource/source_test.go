@@ -1,6 +1,7 @@
 package httpsource
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -126,6 +127,83 @@ func TestNodeReadinessIgnoresBrokenPeerReconciliation(t *testing.T) {
 	}
 	if report := f.lastReport(); report["ready"] != true || report["bundle_sha256"] != old[7:] {
 		t.Fatal("peer failure suppressed Node or invented its applied archive", report)
+	}
+}
+
+func TestIngressReadinessDuringFluxReconciliation(t *testing.T) {
+	f := newFixture(t)
+	m := f.meta
+	m.IngressConfigDigest = strings.Repeat("e", 64)
+	const routes = "system/ingress/routes.yaml"
+	current := cacheBundle(t, f.source.Store, m, map[string][]byte{routes: []byte("current routes")})
+	previous := cacheBundle(t, f.source.Store, m, map[string][]byte{routes: []byte("previous routes")})
+	f.source.reporting.Store(&delivery{Metadata: m, Digest: current})
+
+	readyCondition := func(status, reason string) []transport.Condition {
+		return []transport.Condition{{Type: "Ready", Status: status, Reason: reason}}
+	}
+	succeeded := map[string]string{"lastReconciledStatus": "ReconciliationSucceeded"}
+	failed := map[string]string{"lastReconciledStatus": "HealthCheckFailed"}
+	for _, tc := range []struct {
+		name             string
+		fluxStatus       map[string]any
+		deploymentStatus map[string]int
+		ingressDigest    string
+		wantReady        bool
+	}{
+		{name: "routine reconciliation", wantReady: true},
+		{name: "ready without history", fluxStatus: map[string]any{"conditions": readyCondition("True", "ReconciliationSucceeded"), "history": nil}, wantReady: true},
+		{name: "failed reconciliation", fluxStatus: map[string]any{"conditions": readyCondition("False", "HealthCheckFailed")}},
+		{name: "explicit artifact failure", fluxStatus: map[string]any{"conditions": readyCondition("False", "ArtifactFailed")}},
+		{name: "retry after failed health check", fluxStatus: map[string]any{"history": []map[string]string{failed, succeeded}}},
+		{name: "progress without history", fluxStatus: map[string]any{"history": nil}},
+		{name: "unknown for another reason", fluxStatus: map[string]any{"conditions": readyCondition("Unknown", "ProgressingWithRetry")}},
+		{name: "changed routing rules", fluxStatus: map[string]any{"lastAppliedRevision": previous}},
+		{name: "different attempted revision", fluxStatus: map[string]any{"lastAttemptedRevision": previous}},
+		{name: "stale Flux generation", fluxStatus: map[string]any{"observedGeneration": 0}},
+		{name: "unhealthy ingress", deploymentStatus: map[string]int{"readyReplicas": 0}},
+		{name: "different ingress digest", ingressDigest: strings.Repeat("a", 64)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fluxStatus := map[string]any{
+				"observedGeneration":  1,
+				"lastAppliedRevision": current, "lastAttemptedRevision": current,
+				"conditions": readyCondition("Unknown", "Progressing"),
+				"history":    []map[string]string{succeeded},
+			}
+			maps.Copy(fluxStatus, tc.fluxStatus)
+			deploymentStatus := map[string]int{"observedGeneration": 1, "updatedReplicas": 1, "readyReplicas": 1}
+			maps.Copy(deploymentStatus, tc.deploymentStatus)
+			f.kube.reply = func(path string) any {
+				switch path {
+				case fluxPath + "livepeer-ingress":
+					return map[string]any{"metadata": map[string]int{"generation": 1}, "status": fluxStatus}
+				case "/apis/apps/v1/namespaces/livepeer/deployments/ingress-auth":
+					annotations := map[string]string{"livepeer.io/ingress-config-sha256": cmp.Or(tc.ingressDigest, m.IngressConfigDigest)}
+					return map[string]any{
+						"spec":     map[string]any{"template": map[string]any{"metadata": map[string]any{"annotations": annotations}}},
+						"metadata": map[string]int{"generation": 1},
+						"status":   deploymentStatus,
+					}
+				default:
+					return nil
+				}
+			}
+			f.mu.Lock()
+			f.reports = nil
+			f.mu.Unlock()
+			if err := f.source.Report(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if len(f.reports) != 1 {
+				t.Fatalf("got %d runtime reports, want 1", len(f.reports))
+			}
+			if got := f.reports[0]["ingress_ready"]; got != tc.wantReady {
+				t.Fatalf("ingress_ready = %v, want %v", got, tc.wantReady)
+			}
+		})
 	}
 }
 
@@ -575,7 +653,11 @@ func TestSoftwareObservations(t *testing.T) {
 		return nil
 	}
 	o := f.source.software(t.Context(), "host")
-	if n, i := find(o, "livepeer-node"), find(o, "gvisor"); n == nil || n.Commit != "abcdef123" || i == nil || i.Scope != "installed" || !i.RecordedAt.Equal(installed.RecordedAt) || len(o) != 9 {
+	nodeSoftware := find(o, "livepeer-node")
+	gvisor := find(o, "gvisor")
+	if nodeSoftware == nil || nodeSoftware.Commit != "abcdef123" ||
+		gvisor == nil || gvisor.Scope != "installed" || !gvisor.RecordedAt.Equal(installed.RecordedAt) ||
+		find(o, "host-components-missing") == nil {
 		t.Fatalf("lost observations: %+v", o)
 	}
 	if c := find(o, "livepeer/orchestrator/orchestrator"); c == nil || c.ImageID != "containerd://sha256:actual" || find(o, "kube-system/coredns/orchestrator") == nil || find(o, "system-upgrade/livepeer-k3s-upgrade/drain") == nil {
@@ -594,6 +676,49 @@ func TestSoftwareObservations(t *testing.T) {
 	o = f.source.software(t.Context(), "host")
 	if find(o, "gvisor") != nil || find(o, "livepeer-node") == nil {
 		t.Fatal("missing installation record contaminated live observations")
+	}
+}
+
+func TestHostReleaseReportsRepairAfterConfirmedDrift(t *testing.T) {
+	dir := t.TempDir()
+	source := Source{InstalledSoftwareFile: filepath.Join(dir, "software.json")}
+	release := strings.Repeat("a", 64)
+	recorded := time.Now().Add(-time.Hour).UTC()
+	receipt := map[string]any{"release": release, "recorded_at": recorded, "flux_cli": "v2.10.0", "gvisor": "release-installed"}
+	writeReceipt := func() {
+		t.Helper()
+		b, _ := json.Marshal(receipt)
+		if err := os.WriteFile(filepath.Join(dir, "host-release.json"), b, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeReceipt()
+	probed := recorded.Add(time.Minute)
+	for _, tc := range []struct {
+		installed installedRecord
+		component string
+	}{
+		{installedRecord{RecordedAt: probed}, "host-components"},
+		{installedRecord{RecordedAt: recorded.Add(-time.Second), GVisor: "older-probe"}, "host-components"},
+		{installedRecord{RecordedAt: probed, GVisor: "different-release"}, "host-components-repair"},
+	} {
+		got := source.hostRelease(tc.installed)
+		if got == nil || got.Component != tc.component || got.Version != release || !got.RecordedAt.Equal(recorded) {
+			t.Fatalf("unexpected receipt for %+v: %+v", tc.installed, got)
+		}
+	}
+	receipt["invalidated"] = true
+	writeReceipt()
+	if got := source.hostRelease(installedRecord{}); got == nil || got.Component != "host-components-repair" {
+		t.Fatalf("manual repair did not invalidate the receipt: %+v", got)
+	}
+	receipt["invalidated"] = false
+	for _, invalid := range []any{"invalid", time.Time{}, time.Now().Add(time.Hour)} {
+		receipt["recorded_at"] = invalid
+		writeReceipt()
+		if got := source.hostRelease(installedRecord{}); got == nil || got.Component != "host-components-missing" {
+			t.Fatalf("unusable timestamp %v did not request receipt recovery: %+v", invalid, got)
+		}
 	}
 }
 

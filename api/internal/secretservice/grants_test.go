@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"github.com/golang-jwt/jwt/v5"
@@ -162,5 +163,32 @@ func TestMetadataAvailabilityAndExplicitEligibility(t *testing.T) {
 		if !errors.Is(err, tc.want) {
 			t.Fatal(tc.status, tc.body, err)
 		}
+	}
+}
+
+// A session that Auth issued to another app is refused before Auth is asked.
+func TestSessionIssuedToAnotherAppIsRefused(t *testing.T) {
+	s := New(nil, Config{SigningKey: strings.Repeat("k", 32), SigningKeyID: "v1", SupabaseURL: "https://auth.example"})
+	asked := 0
+	s.HTTP.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
+		asked++
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"id":"11111111-1111-4111-8111-111111111111"}`)), Header: http.Header{}}, nil
+	})
+	s.Metadata = &testMetadata{machine: protocol.Machine{Owner: testOwner}}
+	encode := base64.RawURLEncoding.EncodeToString
+	post := func(token string) int {
+		req := httptest.NewRequest("POST", "/v1/enrollment-grants?orchestrator_address="+testOwner, nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		s.Handler().ServeHTTP(w, req)
+		return w.Code
+	}
+	own := encode([]byte(`{"alg":"ES256"}`)) + "." + encode([]byte(`{"sub":"u","role":"authenticated"}`)) + ".signature"
+	app := encode([]byte(`{"alg":"ES256"}`)) + "." + encode([]byte(`{"sub":"u","role":"authenticated","client_id":"another-app"}`)) + ".signature"
+	if code := post(own); code != 200 || asked != 1 {
+		t.Fatal("the console's own session", code, asked)
+	}
+	if code := post(app); code != 401 || asked != 1 {
+		t.Fatal("another app's session", code, asked)
 	}
 }

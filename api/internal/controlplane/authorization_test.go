@@ -637,3 +637,26 @@ func TestUnexpectedErrorDiagnosticsDoNotLeak(t *testing.T) {
 		}
 	}
 }
+
+// Auth vouches for a session it issued to another app exactly as it does for
+// the console's own, and that session is the person's. The console must still
+// not act on it: the other app, not the person, is holding it.
+func TestSessionsIssuedToOtherAppsAreRefused(t *testing.T) {
+	s := newTestServer(t)
+	for _, c := range []struct {
+		method, path string
+		body         any
+	}{
+		{"GET", "/api/orchestrators", nil},
+		{"GET", "/api/machines?orchestrator_address=" + orchA, nil},
+		{"GET", "/api/orchestrators/" + orchA + "/members", nil},
+		{"POST", "/api/bootstrap-token", map[string]string{"orchestrator_address": orchA}},
+	} {
+		requireStatus(t, request(t, s, c.method, c.path, "session-a", c.body), 200)
+		w := request(t, s, c.method, c.path, appSessionA, c.body)
+		requireStatus(t, w, 403)
+		if !strings.Contains(w.Body.String(), `"code":"app_session_refused"`) {
+			t.Fatal(c.path, w.Body.String())
+		}
+	}
+}

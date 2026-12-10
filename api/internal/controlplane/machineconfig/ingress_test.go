@@ -79,13 +79,17 @@ func TestIngressUsesOrchestratorService(t *testing.T) {
 // Exercise the generated rules and middleware with the actual pinned Traefik
 // process. Only Kubernetes resource discovery is replaced by the file provider.
 func TestTraefikIngressRoutingAndAuthentication(t *testing.T) {
+	tag, _, _ := strings.Cut(readTraefikBootstrapValues(t).Image.Tag, "@")
+	if tag == "" {
+		t.Fatal("missing Traefik image tag in bootstrap values")
+	}
 	binary := os.Getenv("TRAEFIK_BINARY")
 	if binary == "" {
-		t.Skip("set TRAEFIK_BINARY to Traefik 3.7.15 (bundled with K3s v1.37.2+k3s1)")
+		t.Skipf("set TRAEFIK_BINARY to Traefik %s", tag)
 	}
 	version, err := exec.CommandContext(t.Context(), binary, "version").CombinedOutput()
-	if err != nil || !strings.Contains(string(version), "3.7.15") {
-		t.Fatal("incorrect Traefik fixture", err)
+	if err != nil || !strings.Contains(string(version), strings.TrimPrefix(tag, "v")) {
+		t.Fatalf("expected Traefik %s, got %q (%v)", tag, version, err)
 	}
 	m, signer := ingressDesired()
 	handler, _ := ingressauth.Handler(signer.Keys, m.NodeID)
@@ -334,11 +338,11 @@ func TestManagementRepairPreservesIngressVersion(t *testing.T) {
 			return nil, errors.New("lifecycle observation unavailable")
 		}})
 	record := Record{State: m.State}
-	exposure, _, err := manager.planManagement(t.Context(), m.Machine, &record)
+	exposure, _, err := manager.planManagement(t.Context(), m.Machine, &record, manager.Observer())
 	if err != nil || exposure == nil || exposure.IngressVersion != m.Exposure.IngressVersion {
 		t.Fatal("repair lost applied ingress identity", exposure, err)
 	}
-	repair := manager.Desired(m.Machine, record.State, exposure)
+	repair := manager.Desired(t.Context(), m.Machine, record.State, exposure)
 	updated, _, err := Build(repair)
 	if err != nil {
 		t.Fatal("repair blocked by lifecycle observation failure", err)
@@ -351,12 +355,13 @@ func TestManagementRepairPreservesIngressVersion(t *testing.T) {
 	}
 	// An old, unversioned bundle must still require the explicit migration.
 	exposure.IngressVersion = 0
-	if _, _, err = Build(manager.Desired(m.Machine, record.State, exposure)); err == nil {
+	if _, _, err = Build(manager.Desired(t.Context(), m.Machine, record.State, exposure)); err == nil {
 		t.Fatal("repair bypassed the external migration prerequisite")
 	}
 }
 
 type traefikBootstrapValues struct {
+	Image   struct{ Tag string }
 	Service struct{ Spec struct{ Type string } }
 	Ports   map[string]struct {
 		Port        int

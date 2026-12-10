@@ -55,8 +55,15 @@ func TestTrustedIdentityAndAuthenticationFailures(t *testing.T) {
 				w := request(t, s, "GET", "/api/operator/config", "session", nil)
 				requireStatus(t, w, http.StatusOK)
 				var settings map[string]string
-				if err := json.Unmarshal(w.Body.Bytes(), &settings); err != nil || !maps.Equal(settings, map[string]string{"public_api_url": p.PublicAPIURL, "secrets_url": p.SecretsURL, "mode": "offchain"}) {
+				if err := json.Unmarshal(w.Body.Bytes(), &settings); err != nil || !maps.Equal(settings, map[string]string{"public_api_url": p.PublicAPIURL, "secrets_url": p.SecretsURL, "mode": "offchain", "assistant_client_id": ""}) {
 					t.Fatal("operator config", w.Body.String(), err)
+				}
+				// With assistant access on, the console learns the client ID people give their assistant.
+				p.AssistantClientID = assistantClient
+				w = request(t, New(nil, p, nil), "GET", "/api/operator/config", "session", nil)
+				requireStatus(t, w, http.StatusOK)
+				if err := json.Unmarshal(w.Body.Bytes(), &settings); err != nil || settings["assistant_client_id"] != assistantClient {
+					t.Fatal("operator config with assistant access", w.Body.String(), err)
 				}
 			} else {
 				for _, path := range []string{"/api/bootstrap-token", "/api/machines", "/api/me", "/api/operator/config", "/api/admin/machines"} {

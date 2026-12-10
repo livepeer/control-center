@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"uuid"
@@ -336,10 +337,9 @@ func TestConnectorRotationDuringForcedPublication(t *testing.T) {
 	adminA(t, s)
 	pending := forcePendingImageRollout(t, s, node)
 	build := s.build
-	rotated := false
+	var rotated atomic.Bool // Machines render on parallel workers.
 	s.build = func(desired machineconfig.Desired) ([]byte, string, error) {
-		if !rotated && desired.NodeID == node && desired.State.ApplyingConfigDigest == pending.PendingConfigDigest {
-			rotated = true
+		if desired.NodeID == node && desired.State.ApplyingConfigDigest == pending.PendingConfigDigest && rotated.CompareAndSwap(false, true) {
 			path := "/api/admin/machines/" + node + "/tunnel/rotate"
 			requireStatus(t, request(t, s, "POST", path, "session-a", map[string]string{"kind": "connector"}), 202)
 			requireNoError(t, s.tunnels.Reconcile(t.Context()))
@@ -356,7 +356,7 @@ func TestConnectorRotationDuringForcedPublication(t *testing.T) {
 	}
 	state, _, err := s.loadTunnel(t.Context(), node)
 	requireNoError(t, err)
-	if !rotated || state.Generation <= pending.Generation+1 || state.CredentialGeneration == initial.CredentialGeneration {
+	if !rotated.Load() || state.Generation <= pending.Generation+1 || state.CredentialGeneration == initial.CredentialGeneration {
 		t.Fatal("expected connector rotation to advance the generation")
 	}
 	if state.ForcedDrainTarget != "" || state.ApplyingConfigDigest != "" || state.HeldOrchestrator == "" {
@@ -769,7 +769,7 @@ func desiredConfiguration(s *Server, m Machine, routing *tunnel.Snapshot) machin
 		state = routing.State
 		e = routing.Exposure()
 	}
-	return s.configs.Desired(configurationMachine(m), state, e)
+	return s.configs.Desired(context.Background(), configurationMachine(m), state, e)
 }
 
 func priorMachineConfiguration(t *testing.T, s *Server, c map[string]string, routing *tunnel.Snapshot) (Machine, string) {
@@ -835,10 +835,9 @@ func TestCredentialRefreshFencesRolloutApproval(t *testing.T) {
 		t.Fatal(err)
 	}
 	reportRuntime(t, s, c, "runner", true)
-	refreshed := false
+	var refreshed atomic.Bool // Machines plan on parallel workers.
 	s.configs = machineconfig.New(machineconfig.Config{RuntimeImage: s.params.RuntimeImage, DrainTimeout: new(time.Minute), StatusTTL: time.Minute, APIURL: s.params.PublicAPIURL}, machineconfig.Dependencies{DB: s.db, Logger: s.logger, Exposure: func(json.RawMessage) (*machineconfig.Exposure, error) {
-		if !refreshed {
-			refreshed = true
+		if refreshed.CompareAndSwap(false, true) {
 			jwt, _, _ := s.params.signEnrollment(ownerA, testOrchestrator(ownerA), time.Now())
 			requireStatus(t, request(t, s, "POST", "/v1/nodes/"+m.NodeID+"/credentials/refresh", jwt, map[string]any{"management_proof": s.enrollmentToken(m), "fingerprint": m.Fingerprint, "install_dir": m.InstallDir, "operation_id": uuid.New().String(), "expected_credential_version": 1}), 200)
 		}
@@ -980,26 +979,25 @@ func TestConcurrentRemovalDoesNotAbortFleetPass(t *testing.T) {
 	if err := s.reconcile(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	removed := false
-	builtSecond := false
+	// Machines reconcile in parallel, so the hooks run on worker goroutines.
+	var removed, builtSecond atomic.Bool
 	s.configs = machineconfig.New(machineconfig.Config{RuntimeImage: s.params.RuntimeImage, DrainTimeout: new(time.Minute)}, machineconfig.Dependencies{DB: s.db, Logger: s.logger, Exposure: func(json.RawMessage) (*machineconfig.Exposure, error) {
-		if !removed {
-			removed = true
+		if removed.CompareAndSwap(false, true) {
 			if err := s.RetireMachine(t.Context(), one["node_id"]); err != nil {
-				t.Fatal(err)
+				t.Error(err)
 			}
 		}
 		return nil, nil
 	}, Build: func(d machineconfig.Desired) ([]byte, string, error) {
 		if d.NodeID == two["node_id"] {
-			builtSecond = true
+			builtSecond.Store(true)
 		}
 		return machineconfig.Build(d)
 	}})
 	if err := s.reconcile(t.Context()); err != nil {
 		t.Fatalf("one concurrent retirement aborted fleet pass: %v", err)
 	}
-	if !builtSecond {
+	if !builtSecond.Load() {
 		t.Fatal("remaining enrollment was not processed")
 	}
 }
@@ -1192,5 +1190,46 @@ func TestConfigurationFetchFencedAfterLockWait(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A claim loads the current revision, which a settings change fences. Settings
+// read before the claim must not be rendered under that revision.
+func TestClaimedReconciliationReadsSettingsAgain(t *testing.T) {
+	s := newTestServer(t)
+	var failNext atomic.Bool
+	var reads atomic.Int32
+	var stale atomic.Bool
+	s.configs = machineconfig.New(machineconfig.Config{RuntimeImage: s.params.RuntimeImage, APIURL: s.params.PublicAPIURL}, machineconfig.Dependencies{DB: s.db, Logger: s.logger,
+		Onchain: func(context.Context, machineconfig.Machine) (onchain.Config, error) {
+			reads.Add(1)
+			if failNext.CompareAndSwap(true, false) {
+				// What a reader sees just before a settings change commits.
+				return onchain.Offchain(), errors.New("settings changed during read")
+			}
+			return onchain.Offchain(), nil
+		},
+		Build: func(d machineconfig.Desired) ([]byte, string, error) {
+			if d.OnchainError != nil {
+				stale.Store(true)
+			}
+			return machineconfig.Build(d)
+		}})
+	c := enroll(t, s, ownerA, strings.Repeat("6", 64))
+	requireNoError(t, s.reconcile(t.Context()))
+	// The failed read holds the workload (lifecycle_observation_failed), which
+	// changes state and claims the lease. The replan must read again.
+	failNext.Store(true)
+	before := reads.Load()
+	requireNoError(t, s.reconcile(t.Context()))
+	if stale.Load() {
+		t.Fatal("rendered settings read before the claimed revision")
+	}
+	if reads.Load()-before < 2 {
+		t.Fatal("claimed reconciliation reused the earlier read", reads.Load()-before)
+	}
+	var appsError sql.NullString
+	if err := s.db.QueryRow(`SELECT apps_error FROM lpcc.machine_states WHERE node_id=$1`, c["node_id"]).Scan(&appsError); err != nil || appsError.String == "generation_failed" {
+		t.Fatal("reconciliation kept the stale read", appsError, err)
 	}
 }

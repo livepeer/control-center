@@ -320,7 +320,7 @@ func TestMachineTelemetryReadBoundaries(t *testing.T) {
 	}
 	for _, r := range requests {
 		if q := r.Query(); r.Path != "/api/v1/query_range" || len(q["extra_filters[]"]) != 1 || q.Get("extra_filters[]") != scopeA ||
-			q.Get("step") != "30s" || strings.Contains(q.Get("query"), "{window}") || len(q) != 5 {
+			q.Get("step") != "30s" || strings.Contains(q.Get("query"), "{window}") || strings.Contains(q.Get("query"), "{seconds}") || len(q) != 5 {
 			t.Fatalf("unscoped query %v", q)
 		}
 	}
@@ -493,7 +493,7 @@ func TestMachineTelemetryReadLimits(t *testing.T) {
 func TestMachineTelemetryReadsRealStorage(t *testing.T) {
 	vmBinary, vlBinary := os.Getenv("VICTORIAMETRICS_BINARY"), os.Getenv("VICTORIALOGS_BINARY")
 	if vmBinary == "" || vlBinary == "" {
-		t.Skip("set VICTORIAMETRICS_BINARY and VICTORIALOGS_BINARY to the pinned v1.155.0 and v1.53.0 releases")
+		t.Skip("set VICTORIAMETRICS_BINARY and VICTORIALOGS_BINARY to the pinned v1.158.0 and v1.55.0 releases")
 	}
 	metricsURL, logsURL := startVictoria(t, vmBinary), startVictoria(t, vlBinary)
 	p := testParams()
@@ -542,7 +542,7 @@ func TestMachineTelemetryReadsRealStorage(t *testing.T) {
 	if resp.StatusCode/100 != 2 {
 		t.Fatal("import", resp.Status)
 	}
-	get(t, metricsURL+"/internal/force_flush")
+	flushStore(t, metricsURL)
 
 	var logLinesBody strings.Builder
 	line := func(node, orchestrator, source, message string, ago time.Duration) {
@@ -563,6 +563,10 @@ func TestMachineTelemetryReadsRealStorage(t *testing.T) {
 	if resp.StatusCode/100 != 2 {
 		t.Fatal("insert", resp.Status)
 	}
+	// The store shows each stream's lines when it has flushed them, and not
+	// all streams at once. What follows waits for some lines and then reads
+	// others, so every line is made visible here.
+	flushStore(t, logsURL)
 
 	var view telemetryMetricsView
 	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(250 * time.Millisecond) {
@@ -678,6 +682,158 @@ func TestMachineTelemetryReadsRealStorage(t *testing.T) {
 	}
 	if v := read("q=" + url.QueryEscape(`" or *`)); len(v.Lines) != 0 {
 		t.Fatal("search text was not literal", v.Lines)
+	}
+}
+
+// TestStoresOnlyNarrowOnAddedFilters checks, on the pinned releases, that a
+// reader who adds filter arguments of its own cannot see past the filter that
+// whatever sits in front of the stores enforces. Readers who send their own
+// queries depend on this. VictoriaMetrics before v1.158.0 merged the arguments
+// with "or", so an added one widened the result.
+func TestStoresOnlyNarrowOnAddedFilters(t *testing.T) {
+	vmBinary, vlBinary := os.Getenv("VICTORIAMETRICS_BINARY"), os.Getenv("VICTORIALOGS_BINARY")
+	if vmBinary == "" || vlBinary == "" {
+		t.Skip("set VICTORIAMETRICS_BINARY and VICTORIALOGS_BINARY to the pinned v1.158.0 and v1.55.0 releases")
+	}
+	metricsURL, logsURL := startVictoria(t, vmBinary), startVictoria(t, vlBinary)
+	now := time.Now().Truncate(time.Second)
+	var samples, logLines strings.Builder
+	for _, orchestrator := range []string{orchA, orchB} {
+		for i := range 10 {
+			fmt.Fprintf(&samples, "up{job=\"node-exporter\",orchestrator=%q} 1 %d\n", orchestrator, now.Add(-2*time.Minute-time.Duration(i)*30*time.Second).UnixMilli())
+		}
+		json.NewEncoder(&logLines).Encode(map[string]string{"time": now.Add(-time.Minute).UTC().Format(time.RFC3339Nano), "message": "hello",
+			"node_id": "node-of-" + orchestrator, "orchestrator": orchestrator, "source": "app", "namespace": "ns", "pod": "web", "container": "c"})
+	}
+	for _, write := range []struct{ url, kind, body string }{
+		{metricsURL + "/api/v1/import/prometheus", "text/plain", samples.String()},
+		{logsURL + "/insert/jsonline?" + url.Values{"_stream_fields": {telemetryLogStreamFields}, "_msg_field": {"message"}, "_time_field": {"time"}}.Encode(), "application/json", logLines.String()},
+	} {
+		resp, err := http.Post(write.url, write.kind, strings.NewReader(write.body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode/100 != 2 {
+			t.Fatal("write", write.url, resp.Status)
+		}
+	}
+	flushStore(t, metricsURL)
+	flushStore(t, logsURL)
+
+	// orchestrators lists the orchestrators a response names, whatever its shape.
+	orchestrators := func(body []byte) string {
+		found := map[string]bool{}
+		for _, orchestrator := range []string{orchA, orchB} {
+			if bytes.Contains(body, []byte(orchestrator)) {
+				found[orchestrator] = true
+			}
+		}
+		switch {
+		case found[orchA] && found[orchB]:
+			return "both"
+		case found[orchA]:
+			return "A"
+		case found[orchB]:
+			return "B"
+		}
+		return "none"
+	}
+	// read sends the enforced filter in the URL, as a proxy does, and the
+	// reader's own arguments either beside it or in the request body.
+	read := func(base, path string, enforced url.Values, inBody bool, reader ...url.Values) string {
+		t.Helper()
+		query, own := url.Values{}, url.Values{}
+		for name, values := range enforced {
+			query[name] = values
+		}
+		for _, args := range reader {
+			for name, values := range args {
+				own[name] = values
+			}
+		}
+		var resp *http.Response
+		var err error
+		if inBody {
+			resp, err = http.Post(base+path+"?"+query.Encode(), "application/x-www-form-urlencoded", strings.NewReader(own.Encode()))
+		} else {
+			for name, values := range own {
+				query[name] = append(query[name], values...)
+			}
+			resp, err = http.Get(base + path + "?" + query.Encode())
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode/100 != 2 {
+			t.Fatal(path, resp.Status, string(body))
+		}
+		return orchestrators(body)
+	}
+	at := strconv.FormatInt(now.Unix(), 10)
+	start := strconv.FormatInt(now.Add(-time.Hour).Unix(), 10)
+
+	mine, theirs := `{orchestrator="`+orchA+`"}`, `{orchestrator="`+orchB+`"}`
+	for _, endpoint := range []struct {
+		path string
+		args url.Values
+	}{
+		{"/api/v1/query", url.Values{"query": {"last_over_time(up[10m])"}, "time": {at}}},
+		{"/api/v1/query_range", url.Values{"query": {"last_over_time(up[10m])"}, "start": {start}, "end": {at}, "step": {"60"}}},
+		{"/api/v1/series", url.Values{"match[]": {"up"}, "start": {start}, "end": {at}}},
+		{"/api/v1/label/orchestrator/values", url.Values{"start": {start}, "end": {at}}},
+	} {
+		if got := read(metricsURL, endpoint.path, nil, false, endpoint.args); got != "both" {
+			t.Fatal("metrics without a filter", endpoint.path, got)
+		}
+		for _, enforcedName := range []string{"extra_filters[]", "extra_filters"} {
+			enforced := url.Values{enforcedName: {mine}}
+			if got := read(metricsURL, endpoint.path, enforced, false, endpoint.args); got != "A" {
+				t.Fatal("metrics with the filter", endpoint.path, enforcedName, got)
+			}
+			for _, addedName := range []string{"extra_filters[]", "extra_filters"} {
+				for _, inBody := range []bool{false, true} {
+					// A filter in the body is ignored when the URL has one; either way nothing of the other orchestrator's shows.
+					if got := read(metricsURL, endpoint.path, enforced, inBody, endpoint.args, url.Values{addedName: {theirs}}); got == "B" || got == "both" {
+						t.Fatal("metrics: an added filter widened the result", endpoint.path, enforcedName, addedName, inBody, got)
+					}
+				}
+			}
+		}
+	}
+
+	enforced := url.Values{"extra_filters": {"orchestrator:=" + strconv.Quote(orchA)}}
+	theirLogs := "orchestrator:=" + strconv.Quote(orchB)
+	for _, endpoint := range []struct {
+		path string
+		args url.Values
+	}{
+		{"/select/logsql/query", url.Values{"query": {"*"}, "start": {start}, "end": {at}}},
+		{"/select/logsql/field_values", url.Values{"query": {"*"}, "field": {"orchestrator"}, "start": {start}, "end": {at}}},
+		{"/select/logsql/hits", url.Values{"query": {"*"}, "field": {"orchestrator"}, "step": {"1h"}, "start": {start}, "end": {at}}},
+	} {
+		if got := read(logsURL, endpoint.path, nil, false, endpoint.args); got != "both" {
+			t.Fatal("logs without a filter", endpoint.path, got)
+		}
+		if got := read(logsURL, endpoint.path, enforced, false, endpoint.args); got != "A" {
+			t.Fatal("logs with the filter", endpoint.path, got)
+		}
+		for _, added := range []url.Values{
+			{"extra_filters": {theirLogs}},
+			{"extra_filters": {"*"}},
+			{"extra_filters": {theirLogs + " or *"}},
+			{"extra_stream_filters": {`{node_id="node-of-` + orchB + `"}`}},
+			{"query": {theirLogs}},
+			{"query": {"* | union (" + theirLogs + ")"}},
+		} {
+			for _, inBody := range []bool{false, true} {
+				if got := read(logsURL, endpoint.path, enforced, inBody, endpoint.args, added); got == "B" || got == "both" {
+					t.Fatal("logs: an added argument widened the result", endpoint.path, added, inBody, got)
+				}
+			}
+		}
 	}
 }
 

@@ -14,6 +14,7 @@ export default defineConfig({
     url: uiOrigin,
     reuseExistingServer: false,
     timeout: 120_000,
-    env: { CONTROLCENTER_CONNECT_SRC: connect.join(' ') },
+    // The Grafana origin is a link target only, so the policy need not allow it.
+    env: { CONTROLCENTER_CONNECT_SRC: connect.join(' '), VITE_CONTROLCENTER_GRAFANA_URL: 'https://grafana.test/' },
   },
 })

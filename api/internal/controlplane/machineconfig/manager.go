@@ -10,7 +10,10 @@ import (
 	"github.com/livepeer/control-center/runtime/onchain"
 	"github.com/livepeer/control-center/schema"
 	"log/slog"
+	"strings"
 	"time"
+
+	"golang.org/x/sync/errgroup"
 )
 
 type Config struct {
@@ -20,8 +23,11 @@ type Config struct {
 	DrainTimeout      *time.Duration
 	StatusTTL         time.Duration
 	RuntimeImage      string
+	RuntimeDigest     string
 	NodeDrainTimeout  *time.Duration
 	NodeImage         string
+	K3sRelease        string
+	K3sUpgradeImage   string
 	StopSignals       bool
 	Telemetry         bool
 	TelemetryAppLogs  bool
@@ -57,29 +63,86 @@ func New(config Config, deps Dependencies) *Manager {
 	return &Manager{config: config, store: store, deps: deps}
 }
 
-func (s *Manager) Desired(m Machine, state State, exposure *Exposure) Desired {
+// Observation is what a machine's desired configuration reads beyond its
+// state: the onchain configuration and the latest runtime report.
+type Observation struct {
+	Onchain      onchain.Config
+	OnchainError error
+	Report       Report
+	ReportAt     time.Time
+	// ReportError is the report read's error; sql.ErrNoRows means no report.
+	ReportError error
+}
+
+// Observe reads a machine's Observation. The reads share the caller's
+// deadline: they used to have their own 2s limit, which waiting for a pooled
+// connection could use up before the query ran.
+func (s *Manager) Observe(ctx context.Context, m Machine) Observation {
+	o := Observation{Onchain: onchain.Offchain(), ReportError: sql.ErrNoRows}
+	if s.deps.Onchain != nil {
+		o.Onchain, o.OnchainError = s.deps.Onchain(ctx, m)
+	}
+	if s.store.DB != nil && (o.Onchain.Onchain() || (!m.Terminal && (s.config.Telemetry || s.config.K3sRelease != ""))) {
+		o.Report, o.ReportAt, o.ReportError = s.deps.Report(ctx, m, "runtime")
+	}
+	return o
+}
+
+// Desired observes a machine and renders its configuration.
+func (s *Manager) Desired(ctx context.Context, m Machine, state State, exposure *Exposure) Desired {
+	return s.Render(m, state, exposure, s.Observe(ctx, m))
+}
+
+// Observer reuses one Observation while the machine stays the same, so one
+// reconciliation reads the onchain configuration and report only once.
+type Observer struct {
+	manager     *Manager
+	machine     Machine
+	observation Observation
+	loaded      bool
+}
+
+func (s *Manager) Observer() *Observer { return &Observer{manager: s} }
+
+// Reset makes the next Desired read again. Call it after loading a newer
+// revision: a settings change fences the revision, so settings read before
+// that load must not be published under it.
+func (o *Observer) Reset() { o.loaded = false }
+
+func (o *Observer) Desired(ctx context.Context, m Machine, state State, exposure *Exposure) Desired {
+	if !o.loaded || o.machine != m {
+		o.machine, o.observation, o.loaded = m, o.manager.Observe(ctx, m), true
+	}
+	return o.manager.Render(m, state, exposure, o.observation)
+}
+
+// Render builds a machine's desired configuration from an Observation without
+// reading the database.
+func (s *Manager) Render(m Machine, state State, exposure *Exposure, o Observation) Desired {
 	connector := s.config.Connector
 	connector.Image = state.ConnectorImage
 	if s.config.Connector.Image != "" {
 		connector.Image = s.config.Connector.Image
 	}
-	p := onchain.Offchain()
-	var err error
-	if s.deps.Onchain != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		p, err = s.deps.Onchain(ctx, m)
-		cancel()
-	}
-
-	d := Desired{IngressPublicKeys: s.config.IngressPublicKeys, Onchain: p, OnchainError: err, Machine: m, State: state, Exposure: exposure, Connector: connector, ControlAPIURL: s.config.APIURL, RuntimeImage: s.config.RuntimeImage, NodeImage: s.config.NodeImage, NodeDrainTimeout: s.config.NodeDrainTimeout, StopSignals: s.config.StopSignals, DrainTimeout: s.drainTimeout(),
+	p := o.Onchain
+	d := Desired{IngressPublicKeys: s.config.IngressPublicKeys, Onchain: p, OnchainError: o.OnchainError, Machine: m, State: state, Exposure: exposure, Connector: connector, ControlAPIURL: s.config.APIURL, RuntimeImage: s.config.RuntimeImage, NodeImage: s.config.NodeImage, NodeDrainTimeout: s.config.NodeDrainTimeout, StopSignals: s.config.StopSignals, DrainTimeout: s.drainTimeout(),
 		TelemetryEnabled: s.config.Telemetry, TelemetryAppLogs: s.config.TelemetryAppLogs, TelemetryMaxBody: s.config.TelemetryMaxBody}
-	var r Report
-	var at time.Time
-	e := sql.ErrNoRows
-	if s.store.DB != nil && (p.Onchain() || (s.config.Telemetry && !m.Terminal)) {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		r, at, e = s.deps.Report(ctx, m, "runtime")
-		cancel()
+	r, at, e := o.Report, o.ReportAt, o.ReportError
+	if !m.Terminal && s.config.K3sRelease != "" {
+		d.HostUpgrade = ValidConnectorImage(d.RuntimeImage) && strings.HasSuffix(d.RuntimeImage, "@"+s.config.RuntimeDigest)
+		d.K3sUpgradeImage = s.config.K3sUpgradeImage
+		_, validK3sVersion := k3sVersionParts(r.K3sVersion)
+		if e == nil && validK3sVersion && !r.ClockUncertain &&
+			time.Since(ObservationTime(r, at)) <= s.config.StatusTTL {
+			d.K3sObserved = true
+			d.K3sVersion, d.K3sUpgrade = planK3sVersion(
+				r.K3sVersion, s.config.K3sRelease, state.K3sUpgradeTarget, d.HostUpgrade,
+			)
+		}
+		d.HostReceiptKey = acceptedHostReceipt(d, r.Software, state.HostReceiptKey)
+		if d.K3sObserved && d.HostUpgrade {
+			d.HostRepairKey = hostRepairKey(d, r)
+		}
 	}
 	// The latest report decides capability regardless of age: host features
 	// change only when bootstrap reruns, not when a machine goes offline.
@@ -120,7 +183,7 @@ func (s *Manager) Reconcile(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return reconcileEach(ctx, machines, machineReconcileTimeout, s.reconcile, s.deps.Logger)
+	return reconcileEach(ctx, machines, machineReconcileTimeout, machineReconcileWorkers, s.reconcile, s.deps.Logger)
 }
 
 // machineReconcileTimeout bounds one machine's reconciliation. A pass shares no
@@ -128,22 +191,46 @@ func (s *Manager) Reconcile(ctx context.Context) error {
 // keep the machines after it from ever being reconciled.
 const machineReconcileTimeout = 30 * time.Second
 
-func reconcileEach(ctx context.Context, machines []Machine, timeout time.Duration, reconcile func(context.Context, Machine) error, logger *slog.Logger) error {
+// machineReconcileWorkers bounds how many machines reconcile at once. A pass
+// over the fleet one machine at a time took 10-12 minutes on prod. Each worker
+// uses one database connection at a time, and the pool is shared with machine
+// reports and the tunnel workers.
+const machineReconcileWorkers = 4
+
+func reconcileEach(ctx context.Context, machines []Machine, timeout time.Duration, workers int, reconcile func(context.Context, Machine) error, logger *slog.Logger) error {
+	failures := make([]error, len(machines))
+	var group errgroup.Group
+	group.SetLimit(workers)
+	for i, m := range machines {
+		if ctx.Err() != nil {
+			break
+		}
+		group.Go(func() error {
+			if ctx.Err() != nil {
+				return nil // Shut down while queued for a worker.
+			}
+			machineCtx, cancel := context.WithTimeout(ctx, timeout)
+			err := reconcile(machineCtx, m)
+			cancel()
+			if err == nil || errors.Is(err, ErrFenced) || ctx.Err() != nil {
+				return nil
+			}
+			logger.Error("machine configuration reconciliation failed", "node_id", m.NodeID, "error", err)
+			failures[i] = err
+			return nil
+		})
+	}
+	_ = group.Wait()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	var failed int
 	var last error
-	for _, m := range machines {
-		machineCtx, cancel := context.WithTimeout(ctx, timeout)
-		err := reconcile(machineCtx, m)
-		cancel()
-		if err == nil || errors.Is(err, ErrFenced) {
-			continue
+	for _, err := range failures {
+		if err != nil {
+			failed++
+			last = err
 		}
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		failed++
-		last = err
-		logger.Error("machine configuration reconciliation failed", "node_id", m.NodeID, "error", err)
 	}
 	if failed > 0 {
 		return fmt.Errorf("%d of %d machines failed: %w", failed, len(machines), last)
@@ -153,6 +240,7 @@ func reconcileEach(ctx context.Context, machines []Machine, timeout time.Duratio
 
 func (s *Manager) reconcile(ctx context.Context, m Machine) error {
 	record, err := s.store.Load(ctx, m.NodeID)
+	observer := s.Observer()
 	var lease *Lease
 	defer func() {
 		if lease != nil {
@@ -165,19 +253,19 @@ func (s *Manager) reconcile(ctx context.Context, m Machine) error {
 			return nil
 		}
 		if err != nil {
-			return err
+			return step("claim", err)
 		}
 		record = lease.Record
 	} else if err != nil {
-		return err
+		return step("load", err)
 	}
 	m.CredentialVersion = record.CredentialVersion
 	m.Terminal = record.Terminal
 	before := record.State
 	s.connectorSettings(m, &record)
-	exposure, remove, err := s.planManagement(ctx, m, &record)
+	exposure, remove, err := s.planManagement(ctx, m, &record, observer)
 	if err != nil {
-		return err
+		return step("plan", err)
 	}
 	if lease == nil && (record.State != before || remove) {
 		lease, err = s.store.Claim(ctx, m, nil, false)
@@ -185,15 +273,16 @@ func (s *Manager) reconcile(ctx context.Context, m Machine) error {
 			return nil
 		}
 		if err != nil {
-			return err
+			return step("claim", err)
 		}
 		record = lease.Record
 		m = lease.Machine
+		observer.Reset() // The claim loaded the current revision; read under it.
 		before = record.State
 		s.connectorSettings(m, &record)
-		exposure, remove, err = s.planManagement(ctx, m, &record)
+		exposure, remove, err = s.planManagement(ctx, m, &record, observer)
 		if err != nil {
-			return err
+			return step("plan", err)
 		}
 	}
 	if lease != nil {
@@ -201,20 +290,20 @@ func (s *Manager) reconcile(ctx context.Context, m Machine) error {
 		if remove {
 			removed, e := s.finishRemoval(ctx, lease)
 			if e != nil {
-				return e
+				return step("remove", e)
 			}
 			if removed {
 				m.Terminal = true
 				lease.Record, e = s.store.Load(ctx, m.NodeID)
 				if e != nil {
-					return e
+					return step("load", e)
 				}
 				lease.State.Lifecycle = "removed"
 			}
 		}
 		if lease.State != before && !m.Terminal {
 			if err = lease.Save(ctx); err != nil {
-				return err
+				return step("save", err)
 			}
 		}
 		record = lease.Record
@@ -229,18 +318,16 @@ func (s *Manager) reconcile(ctx context.Context, m Machine) error {
 	if err == nil {
 		record.Revision = revision
 	} else if !errors.Is(err, sql.ErrNoRows) {
-		return err
+		return step("reserve apps generation", err)
 	}
-	desired := s.Desired(m, record.State, exposure)
-	if desired.ReportError != nil && desired.TelemetryEnabled && !m.Terminal {
-		// Without the report, telemetry capability is unknown; publishing
-		// would remove a running agent.
-		s.deps.Logger.Warn("keeping previous configuration", "node_id", m.NodeID, "reason", "report_unavailable")
+	desired := observer.Desired(ctx, m, record.State, exposure)
+	if desired.ReportError != nil && (desired.TelemetryEnabled || desired.HostUpgrade) && !m.Terminal {
+		s.deps.Logger.Warn("keeping previous configuration", "node_id", m.NodeID, "reason", "report_unavailable", "error", desired.ReportError)
 		return nil
 	}
 	err = s.store.DB.QueryRowContext(ctx, `SELECT managed,encryption_ready FROM lpcc.secret_machines WHERE node_id=$1`, m.NodeID).Scan(&desired.ManagedSecrets, &desired.SecretsEncryptionReady)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
+		return step("read secrets", err)
 	}
 	desired.Apps, err = machineapps.Snapshot(ctx, s.store.DB, m.NodeID)
 	s.prepareApps(ctx, &desired, err)
@@ -248,20 +335,29 @@ func (s *Manager) reconcile(ctx context.Context, m Machine) error {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
-		return err
+		return step("fence apps", err)
 	}
 	data, digest, err := s.deps.Build(desired)
 	if err != nil {
-		s.deps.Logger.Error("keeping previous configuration", "node_id", m.NodeID, "reason", "generation_failed")
+		s.deps.Logger.Error("keeping previous configuration", "node_id", m.NodeID, "reason", "generation_failed", "error", err)
 		_, _ = s.store.DB.ExecContext(ctx, `UPDATE lpcc.machine_states SET apps_error='generation_failed' WHERE node_id=$1 AND revision=$2`, m.NodeID, record.Revision)
 		return nil
 	}
-	return s.publish(ctx, m, record.Revision, data, digest, desired.Apps, desired.AppsError)
+	return step("publish", s.publish(ctx, m, record.Revision, data, digest, desired.Apps, desired.AppsError))
 }
 
-func (s *Manager) planManagement(ctx context.Context, m Machine, record *Record) (*Exposure, bool, error) {
+// step names the reconciliation step an error came from, so a deadline in the
+// logs says where the time went.
+func step(name string, err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("%s: %w", name, err)
+}
+
+func (s *Manager) planManagement(ctx context.Context, m Machine, record *Record, observer *Observer) (*Exposure, bool, error) {
 	before := record.State
-	exposure, remove, err := s.plan(ctx, m, record)
+	exposure, remove, err := s.plan(ctx, m, record, observer)
 	if err == nil {
 		return exposure, remove, err
 	}
@@ -283,7 +379,7 @@ func (s *Manager) planManagement(ctx context.Context, m Machine, record *Record)
 }
 
 // Plan from a snapshot first. Mutations are re-planned under a current lease.
-func (s *Manager) plan(ctx context.Context, m Machine, record *Record) (*Exposure, bool, error) {
+func (s *Manager) plan(ctx context.Context, m Machine, record *Record, observer *Observer) (*Exposure, bool, error) {
 	var exposure *Exposure
 	var err error
 	if s.deps.Exposure != nil {
@@ -307,7 +403,7 @@ func (s *Manager) plan(ctx context.Context, m Machine, record *Record) (*Exposur
 		return exposure, done, e
 	}
 	if record.Target == "" {
-		_, err = s.Gate(ctx, m, &record.State, s.Desired(m, record.State, exposure))
+		_, err = s.Gate(ctx, m, &record.State, observer.Desired(ctx, m, record.State, exposure))
 	}
 	return exposure, false, err
 }

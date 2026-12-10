@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 	"uuid"
+
+	"github.com/livepeer/control-center/api/internal/sessiontoken"
 )
 
 func bearer(r *http.Request) string {
@@ -40,6 +42,9 @@ func normalizeEmail(raw string) (string, error) {
 func (s *Server) user(ctx context.Context, token string) (UserIdentity, error) {
 	if token == "" {
 		return UserIdentity{}, problem(401, "authentication_required", "Sign in to continue.")
+	}
+	if sessiontoken.ForOutsideApp(token) {
+		return UserIdentity{}, problem(403, "app_session_refused", "This sign-in belongs to another app and cannot be used here.")
 	}
 	var raw struct {
 		ID               string     `json:"id"`

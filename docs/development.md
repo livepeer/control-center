@@ -4,7 +4,7 @@ Run commands from the repository root. The Go API, web UI, and host bootstrap li
 
 ## Run locally
 
-Use Go 1.27.4+, Node.js 22.12+, and TLS-enabled PostgreSQL 15+. Configure Supabase using [the API config example](../api/config.example.toml) and [initial setup](operations.md#initial-setup).
+Use Go 1.27.5+, Node.js 22.12+, and TLS-enabled PostgreSQL 15+. Configure Supabase using [the API config example](../api/config.example.toml) and [initial setup](operations.md#initial-setup).
 
 ```sh
 go mod download

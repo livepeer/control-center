@@ -10,6 +10,12 @@ For production Compose, registry, UI, and bootstrap releases, see [production de
 
 Authentication and the database must use the same trusted Supabase project. `make api` loads `api/config.toml`.
 
+If the project's OAuth server lets other apps sign people in with their console account, Supabase issues those apps a session of the person's, marked with the app's client ID. The API and the secrets service refuse such sessions (`403` `app_session_refused`, and `401` from the secrets service), so another app can never act in the console for the person.
+
+Once other apps sign people in, set `lpcc.app_session_claims` as the project's Custom Access Token hook (**Authentication → Hooks**, a Postgres function in schema `lpcc`). It leaves the console's own sessions untouched. To a session issued to another app it adds the person's Grafana role (`grafana_role`) and what they may read from the telemetry stores (`vm_access`): administrators read everything, members read their orchestrators, and anyone else reads nothing. Switch the hook off before rolling its migration back: while the hook names a function that does not exist, nobody can sign in.
+
+The console is where a person agrees to such a sign-in: set the OAuth server's authorization path to `/oauth/consent`. The page names the app and where the person will be sent, and it follows the sign-in service only to an HTTPS address or to a helper on the person's own computer. A console built with `VITE_CONTROLCENTER_GRAFANA_URL` links each orchestrator and machine to its Grafana dashboards.
+
 ## Manage orchestrators and members
 
 An orchestrator's canonical owner is its lowercase recipient Ethereum address, independent of network or payment settings. Members share machines, secrets, and app policies. Administration is global.
@@ -109,6 +115,8 @@ Grant requests need a fresh signature from the enrolled runtime key after Pod ch
 ### Monitoring, backups, and removal
 
 Inspect config, local admission, and handoff health separately in **Runtime status** ([machine status](machine-status.md)). Redeemer confirms tickets.
+
+The API's `/metrics` also reports the database connection pool (`control_db_*`) and the latest per-machine configuration pass (`control_config_reconcile_last_pass_seconds`, `control_config_reconcile_last_pass_end_timestamp_seconds`). Rising `control_db_wait_duration_seconds_total` means queries wait for a connection, which shows up as `keeping previous configuration` warnings and slow rollouts.
 
 Machine removal can leave pending tickets unredeemed, and forced removal revokes submission grants and stops Node early. Keep consistent backups of `/data/onchain.sqlite` with sidecars, plus separate redeemer DB and wallet backups. Recipient, chain, and controller stay immutable across re-enrollment.
 

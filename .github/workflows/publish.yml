@@ -41,9 +41,6 @@ jobs:
       fail-fast: false
       matrix:
         image:
-          - name: api
-            file: deploy/Dockerfile
-            target: api
           - name: runtime
             file: runtime/Dockerfile
             target: ''
@@ -105,6 +102,43 @@ jobs:
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ env.COMMIT }}
           cache-from: type=gha,scope=docker-${{ matrix.image.name }}-amd64
+      - name: Resolve API and Runtime pair
+        if: matrix.image.name == 'runtime'
+        id: pair
+        env:
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ github.token }}
+          GHCR_SCOPE: pull,push
+        run: |
+          runtime=$(.github/scripts/image-ref.sh runtime "$COMMIT")
+          digest=${runtime##*@}
+          [[ $digest =~ ^sha256:[a-f0-9]{64}$ ]]
+          api=$(.github/scripts/image-ref.sh api "$COMMIT")
+          {
+            printf 'runtime_digest=%s\n' "$digest"
+            printf 'runtime=%s\n' "$runtime"
+            printf 'api=%s\n' "$api"
+          } >> "$GITHUB_OUTPUT"
+      - name: Build and push API
+        if: matrix.image.name == 'runtime' && steps.pair.outputs.api == ''
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: deploy/Dockerfile
+          target: api
+          platforms: linux/amd64
+          push: true
+          provenance: false
+          sbom: false
+          tags: ${{ env.REGISTRY }}/controlcenter-api:sha-${{ env.COMMIT }}
+          build-args: |
+            COMMIT=${{ env.COMMIT }}
+            RUNTIME_DIGEST=${{ steps.pair.outputs.runtime_digest }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ env.COMMIT }}
+            io.livepeer.runtime.image=${{ steps.pair.outputs.runtime }}
+          cache-from: type=gha,scope=docker-api-amd64
 
   managed:
     name: Publish connector and node
@@ -264,11 +298,12 @@ jobs:
             docker buildx imagetools inspect "$1" --format '{{json .Image}}' | jq -c '.config.Labels'
           }
           runtime=$(jq -r .runtime <<<"$images")
+          api_labels=$(labels "$(jq -r .api <<<"$images")")
           connector_labels=$(labels "$(jq -r .connector <<<"$images")")
           node_labels=$(labels "$(jq -r .node <<<"$images")")
-          for value in "$connector_labels" "$node_labels"; do
+          for value in "$api_labels" "$connector_labels" "$node_labels"; do
             if [[ $(jq -r '."io.livepeer.runtime.image"' <<<"$value") != "$runtime" ]]; then
-              echo "::error::The connector and node images must be built on this release's runtime image."
+              echo "::error::The API, connector, and node images must match this release's runtime image."
               exit 1
             fi
           done

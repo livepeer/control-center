@@ -8,46 +8,22 @@ import (
 )
 
 func (s *Server) Reconcile(ctx context.Context) {
-	run := func() {
-		// Telemetry revocation follows enrollment changes on every pass. A failed
-		// read keeps the previous identities instead of rejecting the fleet.
-		telemetryCtx, stopTelemetry := context.WithTimeout(ctx, 10*time.Second)
-		if err := s.refreshTelemetry(telemetryCtx); err != nil && ctx.Err() == nil {
-			s.logger.Error("telemetry enrollment refresh failed", "error", err)
-		}
-		stopTelemetry()
-		if s.discovery != nil {
-			sourceCtx, stop := context.WithTimeout(ctx, 30*time.Second)
-			err := s.discovery.Reconcile(sourceCtx)
-			stop()
-			if err != nil && ctx.Err() == nil {
-				s.logger.Error("fleet discovery reconciliation failed", "reason", "reconcile_failed")
-			}
-		}
+	runEvery(ctx, s.params.ConfigReconcileInterval, s.reconcileWake, func(ctx context.Context) {
 		passCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		err := s.reconcilePolicy(passCtx)
 		cancel()
 		if err == nil {
 			// Each machine has its own deadline, so the pass has none.
+			started := time.Now()
 			err = s.configs.Reconcile(ctx)
+			s.configPass.record(started, time.Now())
+			// Removals finished during the pass leave fleet membership now.
+			s.requestFleetRefresh()
 		}
 		if err != nil && ctx.Err() == nil {
 			s.logger.Error("configuration reconciliation failed", "error", err)
 		}
-	}
-	run()
-	ticker := time.NewTicker(s.params.ConfigReconcileInterval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			run()
-		case <-s.reconcileWake:
-			run()
-		}
-	}
+	})
 }
 
 func (s *Server) reconcile(ctx context.Context) error {

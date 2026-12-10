@@ -65,11 +65,15 @@ func (s *Server) discoveryHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	s.discovery.ServeHTTP(w, r)
 }
+
+// requestReconcile follows a committed change: it wakes the per-machine
+// configuration pass and the fleet membership refresh.
 func (s *Server) requestReconcile() {
 	select {
 	case s.reconcileWake <- struct{}{}:
 	default:
 	}
+	s.requestFleetRefresh()
 }
 
 // Adapt the tunnel ledger and protected resolver. The discovery subsystem never

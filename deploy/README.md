@@ -18,7 +18,7 @@ PostgreSQL and authentication use the Supabase project selected in the private
 | `controlcenter-api.livepeer.live` | `http://localhost:43811` | API public listener: `/api/*` (CORS for `AllowedOrigins`), `/v1/*`, `/discovery`, `POST /redemption/tickets` |
 | `controlcenter-registry.livepeer.live` | `http://localhost:53812` | Read-only OCI registry `/v2/*` |
 | `controlcenter-secrets.livepeer.live` | `http://localhost:23812` | Operator secrets API |
-| `controlcenter-grafana.livepeer.live` | `http://localhost:13812` | Telemetry dashboards; Cloudflare Access required |
+| `controlcenter-grafana.livepeer.live` | `http://localhost:13812` | Telemetry dashboards; sign-in with a console account |
 
 The application ports and the registry upload port `63812` bind only to
 `127.0.0.1`. The cloudflared container uses host networking so the configured
@@ -132,7 +132,8 @@ Follow the [machine tunnel runbook](../docs/machine-tunnels.md) for setup and cu
 Machines push metrics and logs to the API, which checks each machine's
 telemetry token and stamps its identity before writing to VictoriaMetrics and
 VictoriaLogs. Both stores are on the internal `telemetry` network and are not
-published. See [machine telemetry](../docs/telemetry.md).
+published. Grafana is not on that network: it reads the stores only through
+vmauth. See [machine telemetry](../docs/telemetry.md).
 
 Create the data directories, owned by UID 65532, before the first start:
 
@@ -150,22 +151,78 @@ metrics per machine per day; log volume depends mostly on app output. Back up
 `/opt/controlcenter-telemetry/grafana` with the deployment; the stores can be
 rebuilt from new data if lost.
 
-Grafana accepts only Cloudflare Access logins:
+Each store stops a query after 30 seconds and runs at most 8 at a time; further
+queries wait up to 10 seconds for a turn. VictoriaMetrics also refuses a query
+that it estimates would need more than 512 MiB.
+
+Do not move VictoriaMetrics back to a release before v1.158.0: an older release
+cannot search the metrics that v1.158.0 or later has written.
+
+People sign in to Grafana with their Control Center account, and in no other
+way. Administrators get the Admin role and see everything. Members of an
+orchestrator get the Editor role and see that orchestrator's metrics and logs.
+Anyone else can sign in but sees nothing. Grafana does not decide this: it
+sends each person's own token with every query to vmauth (`vmauth.yaml`), which
+checks the token and adds the filters it carries, written by
+`lpcc.app_session_claims` ([operations](../docs/operations.md#initial-setup)).
 
 1. Add the `controlcenter-grafana.livepeer.live` public hostname to the
-   deployment tunnel with origin `http://localhost:13812`.
-2. Create a self-hosted Cloudflare Access application for that hostname. Allow
-   only the administrator emails; this list is separate from Control Center's
-   administrator grants, so update both when administrators change.
-3. Set `CF_ACCESS_TEAM_DOMAIN` (the `<team>` in `<team>.cloudflareaccess.com`),
-   `CF_ACCESS_AUD` (the application's audience tag) and, for another hostname,
-   `GRAFANA_ROOT_URL` in `compose.env`.
+   deployment tunnel with origin `http://localhost:13812`. Put no Cloudflare
+   Access application in front of it: people have to reach Grafana to sign in.
+2. In Supabase, switch on the OAuth server with authorization path
+   `/oauth/consent`, register Grafana as a confidential client with redirect
+   address `<GRAFANA_ROOT_URL>/login/generic_oauth`, and set
+   `lpcc.app_session_claims` as the Custom Access Token hook.
+3. Set `TELEMETRY_TOKEN_ISSUER` (`https://<project>.supabase.co/auth/v1`),
+   `GRAFANA_OAUTH_CLIENT_ID`, `GRAFANA_SIGNOUT_URL` (the console's address)
+   and, for another hostname, `GRAFANA_ROOT_URL` in `compose.env`.
+4. Put the client secret in `secrets/grafana-oauth-client-secret`.
 
-Grafana verifies each Access assertion against the team's signing keys and the
-audience tag. Without these settings the container exits instead of starting.
-Signed-in administrators get the Editor role. Dashboards come from
-`deploy/grafana/dashboards` and cannot be changed in the UI. Set
-`TelemetryEnabled = false` in `config.toml` to stop telemetry fleet-wide.
+Without these settings the Grafana container exits instead of starting.
+
+Alerting, snapshots and public dashboards are off, because people who are not
+administrators can edit, and Grafana's own proxy goes only to vmauth.
+The dashboards in the Telemetry folder come from `deploy/grafana/dashboards`
+and cannot be changed in the UI; administrators and members can add their own
+beside them. Set `TelemetryEnabled = false` in `config.toml` to stop telemetry
+fleet-wide.
+
+Grafana once signed administrators in through Cloudflare Access instead. That
+mode is gone, and `GRAFANA_SIGN_IN`, `CF_ACCESS_TEAM_DOMAIN` and
+`CF_ACCESS_AUD` are no longer read. An account that mode created cannot sign
+in with the console: start Grafana on an empty
+`/opt/controlcenter-telemetry/grafana` when moving over.
+
+### Assistant access
+
+A person can connect an AI assistant, such as Claude, and ask it about their
+machines' metrics and logs. The assistant speaks the Model Context Protocol
+(MCP) to the API at `/mcp/metrics` and `/mcp/logs`, signs the person in the way
+Grafana does, and reads what that person may read. The API lets in only a token
+that Auth issued to the assistants. Behind it, the MCP servers `mcp-metrics`
+and `mcp-logs` turn the assistant's tool calls into queries and send each to
+vmauth with that same token, so the filters are the ones Grafana gets. The
+servers' tools that ask for anything vmauth does not allow are switched off.
+
+It is off until the assistants have a client ID:
+
+1. In Supabase, with the OAuth server and the token hook set up as for
+   Grafana, register a public client, one without a secret. People see its
+   name when they agree, so name it for what it is, such as `AI assistant`.
+   Give it the redirect address of each assistant to allow:
+   `https://claude.ai/api/mcp/auth_callback` for Claude's connectors and
+   `http://localhost:3118/callback` for Claude Code.
+2. Set `ASSISTANT_OAUTH_CLIENT_ID` to its client ID in `compose.env`.
+
+People then add `<PublicAPIURL>/mcp/metrics` and `<PublicAPIURL>/mcp/logs` to
+their assistant with that client ID; see
+[AI assistants](../docs/telemetry.md#ai-assistants). Leave dynamic client
+registration off in Supabase. Nothing here needs it, and a client that
+registers itself is refused here.
+
+Each person's assistant may send 2 requests a second, in bursts of up to 60,
+and vmauth runs at most 4 assistant queries at a time. The API counts each
+request once in `control_assistant_requests_total`, by what became of it.
 
 Deployment mode and chain identity are fixed at first startup. Local development
 opts out with `Mode = "offchain"`; see [API configuration](../api/config.example.toml).
