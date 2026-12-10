@@ -4,6 +4,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import re
 import shutil
 import tempfile
 import unittest
@@ -163,67 +164,82 @@ class PinTests(unittest.TestCase):
         self.assertFalse([f for f in result.findings if f.pin.component.name == 'Traefik'])
 
 
-    def test_the_traefik_pin_is_read_in_any_layout_or_refused(self):
+    def test_the_traefik_pin_is_read_as_helm_reads_it(self):
         values = TRAEFIK_PIN.split('    image:\n')[1].split('    service:\n')[0]
-        layouts = {
+        image = '    image:\n' + values
+        unpinned = TRAEFIK_PIN.replace(image, '')
+        read = {
             'a registry line between': TRAEFIK_PIN.replace('      tag:', '      registry: docker.io\n      tag:'),
             'the tag first': TRAEFIK_PIN.replace(values, '      tag: "v3.7.21"\n      repository: docker.io/library/traefik\n'),
-            'flow style': TRAEFIK_PIN.replace(values, '').replace(
-                '    image:\n', '    image: {repository: library/traefik, tag: v3.7.21}\n'),
+            'flow style': TRAEFIK_PIN.replace(image, '    image: {repository: library/traefik, tag: v3.7.21}\n'),
             'Rancher\'s mirror': TRAEFIK_PIN.replace('library/traefik', 'rancher/mirrored-library-traefik'),
             'a tag only': TRAEFIK_PIN.replace('      repository: library/traefik\n', ''),
-            'quoted keys': TRAEFIK_PIN.replace(values, '').replace(
-                '    image:\n', '    "image": {"repository": "library/traefik", "tag": "v3.7.21"}\n'),
+            'quoted keys': TRAEFIK_PIN.replace(image, '    "image": {"repository": "library/traefik", "tag": "v3.7.21"}\n'),
             'quoted keys in block style': TRAEFIK_PIN.replace('      repository:', "      'repository':").replace(
                 '      tag:', '      "tag":'),
-            'spaces before the colons': TRAEFIK_PIN.replace('image:', 'image :').replace(
-                'repository:', 'repository\t:').replace('tag:', 'tag  :'),
+            'spaces before the colons': TRAEFIK_PIN.replace('image:', 'image :').replace('tag:', 'tag  :'),
+            'an escaped key': TRAEFIK_PIN.replace('      tag:', '      "t\\x61g":'),
+            'a tagged value': TRAEFIK_PIN.replace(values, '      tag: !!str v3.7.21\n'),
+            'a complex key': TRAEFIK_PIN.replace(values, '      ? tag\n      : v3.7.21\n'),
+            'the repository on the next line': TRAEFIK_PIN.replace('repository: library', 'repository:\n        library'),
+            'an alias': TRAEFIK_PIN.replace(image, '    pinned: &traefik {repository: library/traefik, tag: v3.7.21}\n'
+                                                   '    image: *traefik\n'),
+            'a merge key': TRAEFIK_PIN.replace(image, '    replicas: 1\n    pinned: &traefik {tag: v3.7.21}\n'
+                                                      '    image: {<<: *traefik, repository: library/traefik}\n'),
         }
         refused = {
-            'a digest only': (TRAEFIK_PIN.replace(values, '      digest: sha256:' + 'a' * 64 + '\n'), 'expected one Traefik version'),
+            'a digest only': (TRAEFIK_PIN.replace(values, '      digest: sha256:' + 'a' * 64 + '\n'),
+                              'expected a Traefik version in image.tag, found none'),
             'another image': (TRAEFIK_PIN.replace('library/traefik', 'example/proxy'), 'example/proxy is not a Traefik image'),
-            'another image under a quoted key': (TRAEFIK_PIN.replace('      repository: library/traefik',
-                                                                     '      "repository": "example/proxy"'),
+            'another image on the next line': (TRAEFIK_PIN.replace('repository: library/traefik', 'repository:\n        example/proxy'),
+                                               'example/proxy is not a Traefik image'),
+            'another image under a quoted key': (TRAEFIK_PIN.replace('repository: library/traefik', '"repository": "example/proxy"'),
                                                  'example/proxy is not a Traefik image'),
-            'two tags': (TRAEFIK_PIN + '    tag: v3.7.20\n', 'expected one Traefik version'),
-            # Any layout that names an image key but cannot be read is refused, not taken for no pin.
-            'a tagged value': (TRAEFIK_PIN.replace(values, '      tag: !!str v3.7.21\n'), 'expected one Traefik version'),
-            'a complex key': (TRAEFIK_PIN.replace(values, '      ? tag\n      : v3.7.21\n'), 'expected one Traefik version'),
-            'a dotted key': (TRAEFIK_PIN.replace('    image:\n' + values, '    image.tag: v3.7.21\n'),
-                             'expected one Traefik version'),
+            'a key given twice': (TRAEFIK_PIN.replace('      tag:', '      tag: v3.7.15\n      tag:'), "found the key 'tag' twice"),
+            'an image that is not a mapping': (TRAEFIK_PIN.replace(image, '    image: traefik:v3.7.21\n'), 'image must be a mapping'),
+            'an empty image': (TRAEFIK_PIN.replace(image, '    image:\n'), 'image must be a mapping'),
+            'a key the chart does not have': (TRAEFIK_PIN.replace('      tag:', '      name: traefik\n      tag:'),
+                                              'keys this check does not read: name'),
+            'a tag that is not a string': (TRAEFIK_PIN.replace(values, '      tag: 3.7\n'), 'image.tag must be a string'),
+            'a tag that is not a version': (TRAEFIK_PIN.replace(values, '      tag: latest\n'), 'found "latest"'),
+            'a tag with a line break': (TRAEFIK_PIN.replace(values, '      tag: |\n        v3.7.21\n'), 'found "v3.7.21\\n"'),
+            'invalid YAML': (TRAEFIK_PIN.replace('      tag:', '      tag\t:'), 'is not valid YAML'),
+            'no HelmChartConfig': (TRAEFIK_PIN.replace('kind: HelmChartConfig', 'kind: ConfigMap'), 'found 0'),
+            'two HelmChartConfigs': (TRAEFIK_PIN + '---\n' + TRAEFIK_PIN, 'found 2'),
+            'values that are not a string': (TRAEFIK_PIN.replace('valuesContent: |-', 'valuesContent:'),
+                                             'valuesContent must be a string'),
+        }
+        not_pinned = {
+            'no image values': unpinned,
+            'a commented-out line': unpinned + '    # image: {repository: library/traefik, tag: v3.7.21}\n',
+            'a trailing comment': unpinned + '    extra: {} # was {tag: v3.7.21}\n',
+            'commented-out block lines': unpinned + '    #image:\n    #  tag: v3.7.21\n',
+            # Helm reads these as keys of their own, not as the image's.
+            'a dotted key': unpinned + '    image.tag: v3.7.21\n',
+            'a tag outside image': unpinned + '    tag: v3.7.21\n',
         }
         with tempfile.TemporaryDirectory() as directory:
             root = pinned_tree(Path(directory))
             path = root / 'runtime/config/traefik.yaml'
-            for label, text in layouts.items():
-                with self.subTest(label):
-                    path.write_text(text)
-                    self.assertEqual([pin.version.removeprefix('v') for pin in upstream_check.read_pins(root)
-                                      if pin.component.name == 'Traefik'], ['3.7.21'])
-            for label, (text, message) in refused.items():
-                with self.subTest(label), self.assertRaisesRegex(CheckError, message):
-                    path.write_text(text)
-                    upstream_check.read_pins(root)
-            # Without any image value, Traefik is the one K3s bundles.
-            unpinned = TRAEFIK_PIN.replace('    image:\n' + values, '')
-            path.write_text(unpinned)
-            self.assertFalse([pin for pin in upstream_check.read_pins(root) if pin.component.name == 'Traefik'])
-            # So it is when the image values are only in comments.
-            for label, comment in [('a commented-out line', '    # image: {repository: library/traefik, tag: v3.7.21}\n'),
-                                   ('a trailing comment', '    service: {} # was {tag: v3.7.21}\n'),
-                                   ('commented-out block lines', '    #image:\n    #  tag: v3.7.21\n')]:
-                with self.subTest(label):
-                    path.write_text(unpinned + comment)
-                    self.assertFalse([pin for pin in upstream_check.read_pins(root) if pin.component.name == 'Traefik'])
-            # A comment does not move the pin's line, and a # inside quotes is no comment.
-            path.write_text(TRAEFIK_PIN.replace('    image:\n', '    # The pinned Traefik.\n    image: # see below\n')
-                            .replace('    service:', '    note: "a # b, {tag: v3.7.20}"\n    service:'))
-            with self.assertRaisesRegex(CheckError, 'found v3.7.21, v3.7.20'):
-                upstream_check.read_pins(root)
-            path.write_text(TRAEFIK_PIN.replace('    image:\n', '    # The pinned Traefik.\n    image: # see below\n'))
-            self.assertEqual([(pin.version.split('@')[0], pin.line) for pin in upstream_check.read_pins(root)
-                              if pin.component.name == 'Traefik'], [('v3.7.21', 9)])
 
+            def traefik(text):
+                path.write_text(text)
+                return [(pin.version, pin.line) for pin in upstream_check.read_pins(root) if pin.component.name == 'Traefik']
+            for label, text in read.items():
+                with self.subTest(label):
+                    self.assertEqual([version for version, _ in traefik(text)], ['v3.7.21'])
+            for label, (text, message) in refused.items():
+                with self.subTest(label), self.assertRaisesRegex(CheckError, re.escape(message)):
+                    traefik(text)
+            for label, text in not_pinned.items():
+                with self.subTest(label):
+                    self.assertEqual(traefik(text), [])
+            # The line is the tag's, also where a merge key brings it.
+            self.assertEqual(traefik(read['a merge key']), [('v3.7.21', 7)])
+            # Comments do not move it, and a # inside quotes is no comment.
+            self.assertEqual(traefik(TRAEFIK_PIN.replace('    image:\n', '    # The pinned Traefik.\n    image: # see below\n')
+                                     .replace('    service:', '    note: "a # b, {tag: v3.7.20}"\n    service:')),
+                             [('v3.7.21', 9)])
 
 class VersionTests(unittest.TestCase):
     def test_order(self):
@@ -516,7 +532,9 @@ class MatchingTests(unittest.TestCase):
         coredns = upstream_check.BUNDLED['mirrored-coredns-coredns']
         pin = self.pin(coredns, '1.14.2')
         for package in ('https://github.com/coredns/coredns', 'github.com/coredns/coredns/', 'coredns/coredns',
-                        'github.com/coredns/coredns/plugin/forward', 'CoreDNS', 'docker.io/coredns/coredns', ''):
+                        'github.com/coredns/coredns/plugin/forward', 'CoreDNS', 'docker.io/coredns/coredns',
+                        'docker.io/coredns/coredns:1.14.2', 'coredns/coredns@sha256:' + 'a' * 64,
+                        'docker.io/coredns/coredns:1.14.2@sha256:' + 'a' * 64, ''):
             with self.subTest(package=package):
                 self.assertEqual(self.findings(pin, [advisory('GHSA-own', 'high', [(package, '< 1.14.3', '1.14.3')])]),
                                  {('GHSA-own', True)})

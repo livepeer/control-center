@@ -48,6 +48,12 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
+try:
+    import yaml
+except ImportError:
+    print('upstream check failed: it needs PyYAML (python3 -m pip install -r tools/requirements.txt)', file=sys.stderr)
+    sys.exit(2)
+
 
 ROOT = Path(__file__).resolve().parents[1]
 API = 'https://api.github.com'
@@ -81,16 +87,12 @@ FAILURES = (CheckError, OSError, ValueError, KeyError)
 @dataclass(frozen=True)
 class Location:
     path: str
-    # Matched against the whole file in multiline mode; group 1 is the version.
-    pattern: str
-    # When set, the file pins this component only if this matches anywhere
-    # outside comments, and pattern must then find exactly one version or the
-    # check stops. Traefik comes with K3s unless runtime/config/traefik.yaml
-    # names any of its image's keys, so a layout that pattern cannot read is
-    # refused, never taken for no pin.
-    present: str = ''
-    # When set, every image repository the file names must match this.
-    repository: str = ''
+    # Matched against the whole file, without comments, in multiline mode; it
+    # must match once, and group 1 is the version.
+    pattern: str = ''
+    # Instead of pattern: reads the file's text and returns the version and its
+    # line, or None when the file pins nothing.
+    reader: object = None
 
 
 @dataclass(frozen=True)
@@ -110,16 +112,113 @@ class Component:
     major_suffix: bool = False
 
 
-# A YAML key in block or flow style, quoted or not, and its value.
-def _key(name, value):
-    return r'(?:^[ \t]+|[{,][ \t]*)["\']?' + name + r'["\']?[ \t]*:[ \t]*["\']?' + value
+# The Traefik pin -----------------------------------------------------------
+#
+# Traefik comes with K3s unless runtime/config/traefik.yaml sets its image.
+# The file is read with a YAML parser, as Helm reads it, because a value that
+# a pattern misses would silently leave the bundled Traefik checked instead.
+
+TRAEFIK_CONFIG = 'runtime/config/traefik.yaml'
+TRAEFIK_REPOSITORY = re.compile(r'(?:docker\.io/)?(?:library/|rancher/mirrored-library-)?traefik')
+# The chart's image values; any other key under image stops the check.
+IMAGE_KEYS = {'registry', 'repository', 'tag', 'digest', 'pullPolicy'}
+MERGE = 'tag:yaml.org,2002:merge'
+
+
+class StrictLoader(yaml.SafeLoader):
+    """A safe loader that refuses a key given twice in one mapping.
+
+    YAML forbids it, and PyYAML would otherwise keep the last value without a
+    word, where another parser may keep the first.
+    """
+
+    def construct_mapping(self, node, deep=False):
+        seen = set()
+        for key_node, _ in node.value:
+            if key_node.tag == MERGE:
+                continue
+            key = self.construct_object(key_node, deep=True)
+            try:
+                duplicate = key in seen
+                seen.add(key)
+            except TypeError:
+                continue  # an unhashable key, which SafeLoader refuses itself
+            if duplicate:
+                raise yaml.constructor.ConstructorError(None, None, f'found the key {key!r} twice', key_node.start_mark)
+        return super().construct_mapping(node, deep)
+
+
+def _child(node, key):
+    """The value node for key in a mapping node, following merge keys."""
+    if not isinstance(node, yaml.MappingNode):
+        return None
+    merged = []
+    for key_node, value_node in node.value:
+        if key_node.tag == MERGE:
+            merged += value_node.value if isinstance(value_node, yaml.SequenceNode) else [value_node]
+        elif isinstance(key_node, yaml.ScalarNode) and key_node.value == key:
+            return value_node
+    return next((found for found in (_child(other, key) for other in merged) if found is not None), None)
+
+
+def _load(text, what):
+    try:
+        return list(yaml.load_all(text, Loader=StrictLoader)), list(yaml.compose_all(text, Loader=StrictLoader))
+    except yaml.YAMLError as error:
+        raise CheckError(f'{what} is not valid YAML: ' + ' '.join(str(error).split())) from error
+
+
+def read_traefik(text):
+    """The Traefik tag that runtime/config/traefik.yaml sets and its line, or
+    None when it sets no image, so K3s's bundled Traefik runs.
+
+    Anything else that the file does to the image stops the check: an image that
+    is not a mapping, a key the chart does not have, a repository that is not
+    Traefik, or a tag that is missing or not a version.
+    """
+    documents, nodes = _load(text, TRAEFIK_CONFIG)
+    configs = [(document, node) for document, node in zip(documents, nodes)
+               if isinstance(document, dict) and document.get('kind') == 'HelmChartConfig'
+               and isinstance(document.get('metadata'), dict) and document['metadata'].get('name') == 'traefik']
+    if len(configs) != 1:
+        raise CheckError(f'{TRAEFIK_CONFIG}: expected one HelmChartConfig named traefik, found {len(configs)}')
+    document, node = configs[0]
+    spec = document.get('spec')
+    content = spec.get('valuesContent') if isinstance(spec, dict) else None
+    if not isinstance(content, str):
+        raise CheckError(f'{TRAEFIK_CONFIG}: spec.valuesContent must be a string of Helm values')
+    content_node = _child(_child(node, 'spec'), 'valuesContent')
+    # A literal block keeps its lines, so a line in it is a line of the file.
+    first = content_node.start_mark.line + (1 if content_node.style == '|' else 0)
+    loaded, value_nodes = _load(content, f'{TRAEFIK_CONFIG} valuesContent')
+    if len(loaded) > 1 or not isinstance(loaded[0] if loaded else {}, (dict, type(None))):
+        raise CheckError(f'{TRAEFIK_CONFIG}: valuesContent must be one mapping of Helm values')
+    values = (loaded[0] if loaded else None) or {}
+    if 'image' not in values:
+        return None
+    image = values['image']
+    if not isinstance(image, dict):
+        raise CheckError(f'{TRAEFIK_CONFIG}: image must be a mapping of the chart\'s image values')
+    unknown = sorted(map(str, set(image) - IMAGE_KEYS))
+    if unknown:
+        raise CheckError(f'{TRAEFIK_CONFIG}: image has keys this check does not read: ' + ', '.join(unknown))
+    for key in sorted(set(image) - {'pullPolicy'}):
+        if not isinstance(image[key], str):
+            raise CheckError(f'{TRAEFIK_CONFIG}: image.{key} must be a string')
+    if 'repository' in image and not TRAEFIK_REPOSITORY.fullmatch(image['repository']):
+        raise CheckError(f'{TRAEFIK_CONFIG}: {image["repository"]} is not a Traefik image')
+    tag = image.get('tag', '')
+    version = tag.split('@')[0]
+    if version != version.strip() or not parse_version(version):
+        raise CheckError(f'{TRAEFIK_CONFIG}: expected a Traefik version in image.tag, found '
+                         + (json.dumps(tag) if tag else 'none'))
+    tag_node = _child(_child(value_nodes[0], 'image'), 'tag')
+    return version, first + (tag_node.start_mark.line if tag_node else 0) + 1
 
 
 TRAEFIK = Component(
     'Traefik', 'traefik/traefik', ('github.com/traefik/traefik',),
-    (Location('runtime/config/traefik.yaml', _key('tag', r'(v?\d[^\s"\',}@]*)'),
-              present=r'(?<![\w-])(?:image|registry|repository|tag|digest)(?![\w-])',
-              repository=r'(?:docker\.io/)?(?:library/|rancher/mirrored-library-)?traefik'),),
+    (Location(TRAEFIK_CONFIG, reader=read_traefik),),
     together=('.github/workflows/ci.yml', 'api/internal/controlplane/machineconfig/ingress_test.go'),
     major_suffix=True)
 
@@ -420,13 +519,12 @@ def read_pins(root=ROOT):
     pins = []
     for component in COMPONENTS:
         for location in component.locations:
-            text = _uncomment((root / location.path).read_text())
-            if location.present and not re.search(location.present, text, re.M):
+            if location.reader:
+                found = location.reader((root / location.path).read_text())
+                if found:
+                    pins.append(Pin(component, found[0], location.path, found[1]))
                 continue
-            if location.repository:
-                for match in re.finditer(_key('repository', r'([^\s"\',}]+)'), text, re.M):
-                    if not re.fullmatch(location.repository, match[1]):
-                        raise CheckError(f'{location.path}: {match[1]} is not a {component.name} image')
+            text = _uncomment((root / location.path).read_text())
             matches = list(re.finditer(location.pattern, text, re.M))
             if len(matches) != 1 or not parse_version(matches[0][1]):
                 raise CheckError(f'{location.path}: expected one {component.name} version, found '
@@ -537,8 +635,11 @@ def advisories(upstream, pins):
 
 
 def _package(name):
-    """A package name in lower case, without URL scheme, trailing slash or .git."""
+    """A package name in lower case, without URL scheme, trailing slash, .git,
+    or an image reference's tag and digest."""
     name = re.sub(r'^[a-z][a-z0-9+.-]*://', '', name.strip().lower())
+    # A Go module path has no colon, so one in the last segment starts a tag.
+    name = re.sub(r'(?::[\w][\w.-]*)?(?:@sha256:[0-9a-f]+)?$', '', name)
     return name.strip('/').removesuffix('.git')
 
 
