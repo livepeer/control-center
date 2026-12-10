@@ -73,7 +73,13 @@ func TestK3sUpdaterUsesEnrolledService(t *testing.T) {
 get_k3s_process_info() { K3S_PID=42; K3S_BIN_PATH=$TEST_BINARY; }
 grep() { printf '%s\n' "$TEST_CGROUP" | command grep -Eq "$2"; }
 fatal() { echo "$*" >&2; exit 1; }
-replace_binary() { echo replaced; }
+replace_binary() {
+  case "$TEST_REPLACEMENT" in
+    matched) exit 0 ;;
+    failed) fatal 'binary replacement failed' ;;
+  esac
+  echo replaced
+}
 kill_k3s_process() { echo restarted; }
 `
 	updaterPath := filepath.Join(t.TempDir(), "upgrade.sh")
@@ -82,23 +88,22 @@ kill_k3s_process() { echo restarted; }
 	}
 	script := strings.Replace(k3sUpgradeCommand, ". /bin/upgrade.sh", `. "$TEST_UPDATER"`, 1)
 	for _, tc := range []struct {
-		name, selected, cgroup string
-		allowed                bool
+		name, selected, cgroup, replacement, wantOutput string
+		wantError                                       bool
 	}{
-		{"enrolled service", binary, "0::/system.slice/livepeer-k3s.service", true},
-		{"different selected path", "/srv/legacy/bin/k3s", "0::/system.slice/livepeer-k3s.service", false},
-		{"different service", binary, "0::/system.slice/k3s.service", false},
+		{"enrolled service", binary, "0::/system.slice/livepeer-k3s.service", "", "replaced\nrestarted\n", false},
+		{"already copied", binary, "0::/system.slice/livepeer-k3s.service", "matched", "restarted\n", false},
+		{"replacement failed", binary, "0::/system.slice/livepeer-k3s.service", "failed", "binary replacement failed\n", true},
+		{"different selected path", "/srv/legacy/bin/k3s", "0::/system.slice/livepeer-k3s.service", "", "unexpected K3s service or binary\n", true},
+		{"different service", binary, "0::/system.slice/k3s.service", "", "unexpected K3s service or binary\n", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cmd := exec.Command("/bin/sh", "-ec", script, "livepeer-k3s", install)
-			cmd.Env = append(os.Environ(), "TEST_UPDATER="+updaterPath, "TEST_BINARY="+tc.selected, "TEST_CGROUP="+tc.cgroup)
+			cmd.Env = append(os.Environ(), "TEST_UPDATER="+updaterPath, "TEST_BINARY="+tc.selected,
+				"TEST_CGROUP="+tc.cgroup, "TEST_REPLACEMENT="+tc.replacement)
 			output, err := cmd.CombinedOutput()
-			if tc.allowed {
-				if err != nil || string(output) != "replaced\nrestarted\n" {
-					t.Fatalf("enrolled upgrade failed: %v\n%s", err, output)
-				}
-			} else if err == nil || string(output) != "unexpected K3s service or binary\n" {
-				t.Fatalf("updater reached a different service or binary: %v\n%s", err, output)
+			if (err != nil) != tc.wantError || string(output) != tc.wantOutput {
+				t.Fatalf("updater returned %q, %v; want %q, error=%t", output, err, tc.wantOutput, tc.wantError)
 			}
 		})
 	}

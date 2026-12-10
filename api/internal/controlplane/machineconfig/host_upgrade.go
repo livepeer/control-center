@@ -15,7 +15,7 @@ const k3sUpgradeCommand = `expected=$1/bin/k3s; shift
 get_k3s_process_info
 [ "$K3S_BIN_PATH" = "$expected" ] &&
   grep -Eq '/livepeer-k3s\.service(/|$)' "/host/proc/$K3S_PID/cgroup" || fatal 'unexpected K3s service or binary'
-replace_binary
+(replace_binary) # A matching binary exits the upstream replacement early.
 kill_k3s_process`
 const hostReceiptTimeLayout = "2006-01-02T15:04:05.000000000Z"
 
