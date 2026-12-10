@@ -2,6 +2,18 @@ name: Vulnerability scan
 
 # Pull requests already run govulncheck in ci.yml. This weekly run on main
 # also catches advisories published while no pull request is open.
+#
+# The upstream job checks what Dependabot cannot see: the K3s, Flux and gVisor
+# releases that machines install, cloudflared, the System Upgrade Controller,
+# and what K3s bundles, such as Traefik (tools/upstream-check.py). It fails
+# when a published advisory covers a pinned version and sends those advisories
+# to code scanning.
+#
+# GitHub tells only a scheduled workflow's author that it failed, so the
+# report job keeps one open "security" issue while a weekly job fails, adds a
+# comment for each failing run, and closes the issue when both pass. Set the
+# repository variable SECURITY_ISSUE_ASSIGNEES (comma-separated logins) to
+# assign it. Newer upstream releases are listed in one "dependencies" issue.
 
 on:
   schedule:
@@ -31,3 +43,110 @@ jobs:
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@v1.8.0
           govulncheck ./...
+
+  upstream:
+    name: Check upstream components
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      security-events: write
+    outputs:
+      checked: ${{ steps.check.outputs.checked }}
+      updates: ${{ steps.check.outputs.updates }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Check pinned upstream components
+        id: check
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          status=0
+          python3 tools/upstream-check.py --summary "$GITHUB_STEP_SUMMARY" \
+            --sarif "$RUNNER_TEMP/upstream.sarif" --updates "$RUNNER_TEMP/updates.md" || status=$?
+          # Status 2 means the check did not finish and wrote neither file.
+          if [[ -f $RUNNER_TEMP/updates.md ]]; then
+            delimiter="updates_$(openssl rand -hex 16)"
+            {
+              echo checked=true
+              echo "updates<<$delimiter"
+              cat "$RUNNER_TEMP/updates.md"
+              echo "$delimiter"
+            } >> "$GITHUB_OUTPUT"
+          fi
+          exit "$status"
+      - name: Send advisories to code scanning
+        if: ${{ !cancelled() && steps.check.outputs.checked == 'true' }}
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          sarif_file: ${{ runner.temp }}/upstream.sarif
+          category: upstream-components
+
+  report:
+    name: Report to issues
+    needs: [govulncheck, upstream]
+    # Only main's results open and close issues.
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Track scan failures
+        env:
+          GOVULNCHECK: ${{ needs.govulncheck.result }}
+          UPSTREAM: ${{ needs.upstream.result }}
+          ASSIGNEES: ${{ vars.SECURITY_ISSUE_ASSIGNEES }}
+        run: |
+          title='Weekly vulnerability scan failed'
+          failed=()
+          [[ $GOVULNCHECK == success ]] || failed+=("Check Go vulnerabilities: $GOVULNCHECK")
+          [[ $UPSTREAM == success ]] || failed+=("Check upstream components: $UPSTREAM")
+          number=$(gh issue list --state open --label security --limit 100 --json number,title \
+            --jq "map(select(.title == \"$title\")) | first | .number // empty")
+          if (( ${#failed[@]} )); then
+            body=$(
+              echo "The weekly vulnerability scan of \`main\` did not pass:"
+              echo
+              printf -- '- %s\n' "${failed[@]}"
+              echo
+              echo "Run: $RUN_URL"
+              echo
+              echo 'Upstream advisories are in Security > Code scanning (category upstream-components).'
+            )
+            if [[ -n $number ]]; then
+              gh issue comment "$number" --body "$body"
+            else
+              gh label create security --color B60205 --description 'Vulnerability scan findings' 2>/dev/null || true
+              gh issue create --title "$title" --label security ${ASSIGNEES:+--assignee "$ASSIGNEES"} --body "$body"
+            fi
+          elif [[ -n $number ]]; then
+            gh issue close "$number" --comment "The weekly vulnerability scan passed: $RUN_URL"
+          fi
+      - name: Track upstream updates
+        if: needs.upstream.outputs.checked == 'true'
+        env:
+          UPDATES: ${{ needs.upstream.outputs.updates }}
+        run: |
+          title='Upstream component updates available'
+          number=$(gh issue list --state open --label dependencies --limit 100 --json number,title \
+            --jq "map(select(.title == \"$title\")) | first | .number // empty")
+          if [[ -n $UPDATES ]]; then
+            body=$(printf '%s\nLast checked: %s\n' "$UPDATES" "$RUN_URL")
+            if [[ -n $number ]]; then
+              gh issue edit "$number" --body "$body"
+            else
+              gh issue create --title "$title" --label dependencies --body "$body"
+            fi
+          elif [[ -n $number ]]; then
+            gh issue close "$number" --comment "Every pinned upstream component is on its newest release: $RUN_URL"
+          fi
