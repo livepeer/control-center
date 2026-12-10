@@ -265,7 +265,7 @@ upgrade_http_source() {
 
 upgrade_host_components() {
   local K3S_TARGET="$3" REPAIR_AFTER="$5" node plan running release checkpoint
-  INSTALL_DIR=$1 NODE_ID=$2 RUNTIME_IMAGE=$4 CONFIG_URL=''
+  INSTALL_DIR=$1 NODE_ID=$2 RUNTIME_IMAGE=$4
   checkpoint="$INSTALL_DIR/state/host-source-template.json"
   [[ "$NODE_ID" =~ ^[a-z2-7]{26}$ && "$RUNTIME_IMAGE" =~ ^[a-zA-Z0-9./:_-]+@sha256:[a-f0-9]{64}$ ]] ||
     die 'invalid host upgrade identity'
@@ -302,9 +302,9 @@ upgrade_host_components() {
   invalidate_host_release
   install_gvisor
   install_flux
-  copy_templates "$SCRIPT_DIR/manifests/flux" "$INSTALL_DIR/manifests/flux"
+  CONFIG_URL='' copy_templates "$SCRIPT_DIR/manifests/flux" "$INSTALL_DIR/manifests/flux"
   apply_flux
-  render_template "$SCRIPT_DIR/config/traefik.yaml" "$INSTALL_DIR/k3s/server/manifests/livepeer-traefik-config.yaml"
+  CONFIG_URL='' render_template "$SCRIPT_DIR/config/traefik.yaml" "$INSTALL_DIR/k3s/server/manifests/livepeer-traefik-config.yaml"
   wait_traefik_release
   gvisor_smoke_test
   require_current_host_plan

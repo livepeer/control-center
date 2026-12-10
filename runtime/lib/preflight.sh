@@ -11,8 +11,8 @@ require_host_path() {
   local path="$1" ownership
   [[ ! -L "$path" ]] || die "installation path is a symlink: $path"
   ownership=$(stat -c '%u %a' -- "$path")
-  [[ $ownership =~ ^0\ ([0-7]{3,4})$ ]] && (( (8#${BASH_REMATCH[1]} & 022) == 0 )) ||
-    die "installation path must be controlled by root: $path"
+  [[ $ownership =~ ^0\ ([0-7]{3,4})$ ]] && (( (8#${BASH_REMATCH[1]} & 022) == 0 )) && return
+  die "installation path must be controlled by root: $path"
 }
 
 check_install_ancestors() {
