@@ -81,26 +81,15 @@ func addSystemWorkloads(files map[string][]byte, m Desired) error {
 	image, _, quoted := strings.Cut(imageField, "'\n")
 	if quoted && ValidConnectorImage(image) {
 		const controller = "system/upgrade-controller/kustomization.yaml"
-		files[controller] = append(files[controller], fmt.Sprintf(`- target:
-    kind: Deployment
-    name: system-upgrade-controller
-    namespace: system-upgrade
+		files[controller] = append(files[controller], fmt.Sprintf(`- target: {kind: Deployment, name: system-upgrade-controller, namespace: system-upgrade}
   patch: |
     - op: add
       path: /spec/template/spec/containers/-
-      value:
-        name: retry-upgrades
-        image: %q
-        args: [retry-upgrades]
-        securityContext:
-          runAsNonRoot: true
-          allowPrivilegeEscalation: false
-          readOnlyRootFilesystem: true
-          capabilities: {drop: [ALL]}
-          seccompProfile: {type: RuntimeDefault}
-    - op: add
-      path: /spec/template/spec/tolerations/-
-      value: {key: node.kubernetes.io/unschedulable, effect: NoSchedule, operator: Exists}
+      value: {name: retry-upgrades, image: %q, args: [retry-upgrades],
+        securityContext: {runAsNonRoot: true, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true,
+          capabilities: {drop: [ALL]}, seccompProfile: {type: RuntimeDefault}}}
+    - {op: add, path: /spec/template/spec/tolerations/-,
+        value: {key: node.kubernetes.io/unschedulable, effect: NoSchedule, operator: Exists}}
 `, image)...)
 	}
 	for _, prefix := range []string{"", "terminal-cleanup/"} {

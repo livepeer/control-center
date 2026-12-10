@@ -36,14 +36,13 @@ func templateValues(m Desired) *strings.Replacer {
 	}
 	upgradeSelector := "livepeer.io/allow-upgrade: 'true'"
 	upgradeImage, upgradeGuard := "rancher/k3s-upgrade", ""
-	if m.K3sUpgrade {
+	if m.K3sUpgrade || m.K3sUpgradeImage != "" {
 		upgradeSelector = fmt.Sprintf("livepeer.io/node-id: '%s'", m.NodeID)
-		if m.K3sUpgradeImage != "" {
+		if !m.K3sUpgrade {
+			upgradeGuard = "\n    - {key: livepeer.io/node-id, operator: DoesNotExist}"
+		} else if m.K3sUpgradeImage != "" {
 			upgradeImage = m.K3sUpgradeImage
 		}
-	} else if m.K3sUpgradeImage != "" {
-		upgradeSelector = fmt.Sprintf("livepeer.io/node-id: '%s'", m.NodeID)
-		upgradeGuard = "\n    - {key: livepeer.io/node-id, operator: DoesNotExist}"
 	}
 	return strings.NewReplacer("@RUNTIME_IMAGE@", m.RuntimeImage, "@CONTROL_TRANSPORT@", mode, "@NODE_ID@", m.NodeID, "@MANAGEMENT_CREDENTIAL_VERSION@", fmt.Sprint(m.CredentialVersion), "@INSTALL_DIR@", m.InstallDir, "@K3S_VERSION@", m.K3sVersion, "@K3S_UPGRADE_SELECTOR@", upgradeSelector, "@K3S_UPGRADE_IMAGE@", upgradeImage, "@K3S_UPGRADE_GUARD@", upgradeGuard, "@SERVICE_URL@", service, "@PROXY_URL_TEMPLATE@", proxy)
 }

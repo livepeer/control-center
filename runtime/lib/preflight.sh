@@ -7,15 +7,16 @@ managed_installation() {
   [[ -f "$INSTALL_DIR/state/install-dir" && "$(cat "$INSTALL_DIR/state/install-dir")" == "$INSTALL_DIR" ]]
 }
 
-require_host_path() {
-  local path="$1" ownership
-  [[ ! -L "$path" ]] || die "installation path is a symlink: $path"
-  ownership=$(stat -c '%u %a' -- "$path")
-  [[ $ownership =~ ^0\ ([0-7]{3,4})$ ]] && (( (8#${BASH_REMATCH[1]} & 022) == 0 )) && return
-  die "installation path must be controlled by root: $path"
+root_controlled() {
+  local unsafe
+  unsafe=$(find "$@" \( -type l -o ! -uid 0 -o -perm -020 -o -perm -002 \) -print -quit) && [[ -z "$unsafe" ]]
 }
 
-check_install_ancestors() {
+require_host_path() {
+  root_controlled "$1" -maxdepth 0 || die "installation path must be controlled by root: $1"
+}
+
+check_host_paths() {
   local directory=/ part
   local -a parts
   [[ $INSTALL_DIR =~ ^/[A-Za-z0-9_./-]+$ && $INSTALL_DIR != / && $(realpath -m -- "$INSTALL_DIR") == "$INSTALL_DIR" ]] ||
@@ -24,6 +25,9 @@ check_install_ancestors() {
   for part in "${parts[@]}"; do
     directory=${directory%/}/$part
     [[ ! -e "$directory" && ! -L "$directory" ]] || require_host_path "$directory"
+  done
+  for part; do
+    [[ ! -e "$INSTALL_DIR/$part" && ! -L "$INSTALL_DIR/$part" ]] || require_host_path "$INSTALL_DIR/$part"
   done
 }
 
@@ -178,12 +182,13 @@ preflight() {
   [[ "$ID" == debian || "$ID" == ubuntu ]] || die 'only Debian and Ubuntu are supported'
   for tool in openssl base64 tail cut date jq hostname curl tar bzip2 gzip sha256sum sha512sum install systemctl ip ss modprobe \
     flock realpath chown tee cmp ln readlink awk head chmod cat mv sleep sysctl sed timeout \
-    cp nproc df grep tr od sort wc ls dirname uname mktemp sync rm rmdir diff find nft stat; do
+    cp nproc df grep tr od sort wc ls dirname uname mktemp sync rm rmdir diff find nft; do
     command -v "$tool" >/dev/null || die "missing command: $tool; install the README prerequisites"
   done
   if [[ ! -d /run/systemd/system ]] || ! systemctl show-environment >/dev/null; then die 'systemd must be running on the host'; fi
   [[ ! -e "$INSTALL_DIR" || -d "$INSTALL_DIR" ]] || die 'installation root must be a directory'
-  check_install_ancestors
+  check_host_paths bin bin/k3s runtimes runtimes/gvisor download download/k3s \
+    download/gvisor "download/gvisor/$GVISOR_VERSION" download/flux "download/flux/$FLUX_VERSION"
   check_resources
   check_kernel
   check_existing_installation

@@ -643,7 +643,32 @@ check_ports
 
 
 class RecoveryTests(TempTest):
-    shell = ShellTests.shell
+    def setUp(self):
+        super().setUp()
+        self.env['BOOTSTRAP_TEST_ROOT'] = str(self.root)
+
+    def shell(self, commands, *args):
+        # Fixtures run without root. Treat their owner as root, while still
+        # checking permissions and symlink handling with find.
+        fixture_ownership = '''
+find() {
+  if [[ " $* " != *' ! -uid 0 '* ]]; then command find "$@"; return; fi
+  [[ $1 == "$BOOTSTRAP_TEST_ROOT" || $1 == "$BOOTSTRAP_TEST_ROOT/"* ]] || return 0
+  if [[ -n ${unowned_path:-} &&
+    ( $1 == "$unowned_path" || ( $unowned_path == "$1/"* && " $* " != *' -maxdepth 0 '* ) ) ]]; then
+    printf '%s\n' "$unowned_path"
+    return
+  fi
+  local index arguments=("$@")
+  for (( index=1; index < $#; index++ )); do
+    if [[ ${arguments[index]} == -uid ]]; then
+      command find "${arguments[@]:0:index+2}" ! -uid "$(id -u)" "${arguments[@]:index+2}"
+      return
+    fi
+  done
+}
+'''
+        return ShellTests.shell(self, fixture_ownership + commands, *args)
 
     def test_interrupted_publication_resumes_for_absent_and_empty_root(self):
         for existing in (False, True):
@@ -762,6 +787,34 @@ install_k3s
                         self.assertEqual((path.read_bytes(), path.stat().st_ino, path.stat().st_mtime_ns), original)
                     self.assertFalse((target / 'state/k3s-restart-required').exists())
 
+    def test_identical_executables_and_assets_replace_untrusted_matches(self):
+        upstream = self.root / 'upstream'
+        upstream.write_text('verified content')
+        sums = self.root / 'checksums'
+        sums.write_text(hashlib.sha256(upstream.read_bytes()).hexdigest() + '  asset\n')
+        for mode in ('symlink', 'writable', 'unowned'):
+            with self.subTest(mode=mode):
+                directory = self.root / mode
+                directory.mkdir()
+                for name in ('asset', 'binary'):
+                    installed = directory / name
+                    if mode == 'symlink':
+                        installed.symlink_to(upstream)
+                    else:
+                        installed.write_bytes(upstream.read_bytes())
+                        installed.chmod(0o775 if mode == 'writable' else 0o755)
+                    inode = installed.lstat().st_ino
+                    result = self.shell('''directory=$1
+if [[ $4 == unowned ]]; then unowned_path="$directory/$5"; fi
+download() { cp "$1" "$2"; }
+if [[ $5 == binary ]]; then atomic_binary "$2" "$directory/binary"
+else verified_asset "$2" "$directory/asset" 256 "$3"; fi
+''', str(directory), str(upstream), str(sums), mode, name)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertFalse(installed.is_symlink())
+                    self.assertNotEqual(installed.stat().st_ino, inode)
+                    self.assertEqual(installed.read_bytes(), upstream.read_bytes())
+
     def test_gvisor_installer_replaces_partial_tree_and_reuses_complete_generation(self):
         upstream = self.root / 'upstream'
         upstream.mkdir()
@@ -777,27 +830,32 @@ install_k3s
                 tar.add(path, arcname=path.name)
         (upstream / 'SHA512SUMS').write_text(hashlib.sha512(archive.read_bytes()).hexdigest() + '  ' + archive.name + '\n')
         (self.root / 'bin').mkdir()
+        gvisor_parent = self.root / 'runtimes/gvisor'
+        gvisor_parent.mkdir(parents=True)
         generations = []
-        for fault in ('missing-helper', 'not-executable'):
+        for fault in ('missing-helper', 'not-executable', 'writable-helper', 'unowned-generation', 'external-generation'):
             with self.subTest(fault=fault):
-                damaged = self.root / fault
+                damaged = (self.root if fault == 'external-generation' else gvisor_parent) / fault
                 shutil.copytree(tree, damaged)
                 helper = damaged / 'gvisor-bin/helper'
                 if fault == 'missing-helper':
                     helper.unlink()
-                else:
+                elif fault == 'not-executable':
                     helper.chmod(0o644)
+                elif fault == 'writable-helper':
+                    helper.chmod(0o775)
                 for name in ('runsc', 'containerd-shim-runsc-v1'):
                     link = self.root / 'bin' / name
                     link.unlink(missing_ok=True)
                     link.symlink_to(damaged / name)
                 result = self.shell('''INSTALL_DIR="$1"
+unowned_path=$2
 download() { cp "$INSTALL_DIR/upstream/${1##*/}" "$2"; }
 install_gvisor
 first=$(readlink -f "$INSTALL_DIR/bin/runsc")
 install_gvisor
 [[ "$first" == "$(readlink -f "$INSTALL_DIR/bin/runsc")" ]]
-''', str(self.root))
+''', str(self.root), str(damaged) if fault == 'unowned-generation' else '')
                 self.assertEqual(result.returncode, 0, result.stderr)
                 installed = (self.root / 'bin/runsc').resolve().parent
                 self.assertNotEqual(installed, damaged)
@@ -811,26 +869,72 @@ install_gvisor
         binary = install / 'bin/k3s'
         binary.parent.mkdir(parents=True)
         binary.touch()
-        task = '''unsafe_path=$2 unsafe_permissions=$3
-stat() {
-  if [[ "${@: -1}" == "$unsafe_path" ]]; then printf '%s\n' "$unsafe_permissions"
-  else printf '0 755\n'; fi
-}
+        task = '''unowned_path=$2 fixture_startup=${3:-}
+systemctl() { printf '%s\n' "$fixture_startup"; }
 INSTALL_DIR=$1 check_host_upgrade_paths
 '''
-        result = self.shell(task, str(install), '', '')
+        result = self.shell(task, str(install), '')
         self.assertEqual(result.returncode, 0, result.stderr)
-        for path, permissions in ((ancestor, '0 775'), (binary.parent, '0 777'), (binary, '1000 755')):
-            with self.subTest(path=path, permissions=permissions):
-                result = self.shell(task, str(install), str(path), permissions)
+        for writable in (ancestor, binary.parent, binary):
+            with self.subTest(writable=writable):
+                writable.chmod(0o775)
+                result = self.shell(task, str(install), '')
+                writable.chmod(0o755)
                 self.assertNotEqual(result.returncode, 0)
-                self.assertIn(f'installation path must be controlled by root: {path}', result.stderr)
+                self.assertIn(f'installation path must be controlled by root: {writable}', result.stderr)
+        result = self.shell(task, str(install), str(binary))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f'installation path must be controlled by root: {binary}', result.stderr)
         target = binary.with_name('other-k3s')
         binary.rename(target)
         binary.symlink_to(target)
-        result = self.shell(task, str(install), '', '')
+        result = self.shell(task, str(install), '')
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn(f'installation path is a symlink: {binary}', result.stderr)
+        self.assertIn(f'installation path must be controlled by root: {binary}', result.stderr)
+        (install / 'config').mkdir()
+        (install / 'config/kubeconfig.yaml').touch()
+        target.chmod(0o755)
+        result = self.shell('''INSTALL_DIR=$1
+kube() { echo unexpected-kube-invocation; }
+diagnostics
+''', str(install))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('unexpected-kube-invocation', result.stdout + result.stderr)
+        self.assertIn(f'installation path must be controlled by root: {binary}', result.stderr)
+        binary.unlink()
+        target.rename(binary)
+
+        lookup = binary.parent / 'awk'
+        lookup.symlink_to(binary)
+        result = self.shell(task, str(install), '')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f'installation path must be controlled by root: {lookup}', result.stderr)
+        lookup.unlink()
+
+        recorder = binary.parent / 'livepeer-record-version'
+        recovery = install / 'lib/recovery.sh'
+        for missing in (recorder, recovery):
+            result = self.shell(task, str(install), '', str(recorder))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('K3s restart helpers are missing', result.stderr)
+            missing.parent.mkdir(parents=True, exist_ok=True)
+            missing.touch()
+            missing.chmod(0o755 if missing == recorder else 0o644)
+        result = self.shell(task, str(install), '', str(recorder))
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        generation = install / 'runtimes/gvisor/generation'
+        generation.mkdir(parents=True)
+        for name in ('runsc', 'containerd-shim-runsc-v1'):
+            executable = generation / name
+            executable.touch()
+            (binary.parent / name).symlink_to(executable)
+        result = self.shell(task, str(install), '')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        (generation / 'runsc').chmod(0o775)
+        result = self.shell(task, str(install), '')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('uncontrolled gVisor executable:', result.stderr)
 
     def test_host_components_wait_for_sandboxes_and_record_after_rollout(self):
         node = 'a' * 26
@@ -1121,6 +1225,7 @@ smoke_test
         result = self.shell('''INSTALL_DIR="$1"
 authenticate_node
 atomic_symlink() { :; }
+check_host_upgrade_paths() { :; }
 systemctl() {
   case "$*" in
     'start livepeer-firewall.service') return 1 ;;

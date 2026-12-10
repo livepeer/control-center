@@ -23,7 +23,8 @@ verify_sum() {
 
 verified_asset() {
   local url="$1" target="$2" algorithm="$3" sums="$4" temporary
-  if [[ -f "$target" ]] && verify_sum "$algorithm" "$sums" "${target##*/}" "${target%/*}"; then return; fi
+  if [[ -f "$target" ]] && root_controlled "$target" -maxdepth 0 &&
+     verify_sum "$algorithm" "$sums" "${target##*/}" "${target%/*}"; then return; fi
   temporary=$(mktemp -d "${target}.verify.XXXXXX")
   download "$url" "$temporary/${target##*/}"
   verify_sum "$algorithm" "$sums" "${target##*/}" "$temporary" || die "upstream checksum mismatch for ${target##*/}; existing state preserved"
@@ -50,6 +51,7 @@ install_k3s() {
     die 'existing K3s is older than the minimum supported release or unrecognized; upgrade explicitly'
   fi
   cache="$INSTALL_DIR/download/k3s/$version"
+  [[ ! -e "$cache" && ! -L "$cache" ]] || require_host_path "$cache"
   install -d -m 0700 "$cache"
   release="https://github.com/k3s-io/k3s/releases/download/${version//+/%2B}"
   download "$release/sha256sum-amd64.txt" "$cache/checksums.txt" --refresh
@@ -65,7 +67,8 @@ install_k3s() {
 
 gvisor_matches() {
   local expected="$1" installed="$2" executable
-  diff -qr --no-dereference "$expected" "$installed" >/dev/null || return 1
+  [[ ${installed%/*} == "$INSTALL_DIR/runtimes/gvisor" ]] && root_controlled "$installed" &&
+    diff -qr --no-dereference "$expected" "$installed" >/dev/null || return 1
   while IFS= read -r -d '' executable; do
     [[ -x "$installed/${executable#"$expected/"}" ]] || return 1
   done < <(find "$expected" -type f \( -perm -100 -o -perm -010 -o -perm -001 \) -print0)
@@ -83,8 +86,7 @@ install_gvisor() {
   tar -xjf "$cache/gvisor-x86_64.tar.bz2" -C "$staged" --no-same-owner
   [[ -x "$staged/runsc" && -x "$staged/containerd-shim-runsc-v1" ]] || die 'gVisor release lacks executable runtime or shim'
   if [[ -L "$INSTALL_DIR/bin/runsc" ]]; then installed=$(dirname "$(readlink -f "$INSTALL_DIR/bin/runsc")"); fi
-  if [[ -n "$installed" && -x "$installed/runsc" && -x "$installed/containerd-shim-runsc-v1" ]] &&
-      gvisor_matches "$staged" "$installed"; then
+  if [[ -n "$installed" ]] && gvisor_matches "$staged" "$installed"; then
     rm -rf -- "$staged"
     staged="$installed"
   fi
@@ -166,14 +168,23 @@ wait_traefik_release() {
 }
 
 check_host_upgrade_paths() {
-  local part
-  check_install_ancestors
-  for part in state state/install-dir bin bin/k3s credentials credentials/node-id config config/kubeconfig.yaml \
+  local path part target startup recorder="$INSTALL_DIR/bin/livepeer-record-version" recovery="$INSTALL_DIR/lib/recovery.sh"
+  check_host_paths state state/install-dir bin lib lib/recovery.sh \
+    credentials credentials/node-id config config/kubeconfig.yaml config/k3s.yaml \
     download download/gvisor "download/gvisor/$GVISOR_VERSION" download/flux "download/flux/$FLUX_VERSION" \
-    runtimes runtimes/gvisor manifests manifests/flux logs k3s k3s/server k3s/server/manifests volumes volumes/installed-software; do
-    [[ ! -e "$INSTALL_DIR/$part" && ! -L "$INSTALL_DIR/$part" ]] || require_host_path "$INSTALL_DIR/$part"
+    runtimes runtimes/gvisor manifests manifests/flux logs k3s k3s/server k3s/server/manifests volumes volumes/installed-software
+  for path in "$INSTALL_DIR/bin/"*; do
+    [[ -e "$path" || -L "$path" ]] || continue
+    part=${path##*/}
+    if [[ $part != runsc && $part != containerd-shim-runsc-v1 ]]; then require_host_path "$path"; continue; fi
+    target=$(readlink -- "$path") || die "invalid gVisor link: $part"
+    if [[ ${target##*/} != "$part" || ${target%/*/*} != "$INSTALL_DIR/runtimes/gvisor" || ! -f "$target" ]] ||
+      ! root_controlled "${target%/*}"; then die "uncontrolled gVisor executable: $part"; fi
   done
   [[ -f "$INSTALL_DIR/bin/k3s" ]] || die 'K3s binary is missing'
+  startup=$(systemctl show --property=ExecStartPre --value "$UNIT")
+  [[ $startup != *"$recorder"* || ( -f "$recorder" && -x "$recorder" && -f "$recovery" && -r "$recovery" ) ]] ||
+    die 'K3s restart helpers are missing'
 }
 
 require_current_host_plan() {
@@ -203,9 +214,8 @@ restore_http_source() {
   saved=$(jq -ec 'select((.uid | type) == "string" and (.previous | type) == "object" and (.attempted | type) == "object")' "$checkpoint") ||
     die 'cannot validate the saved HTTP source rollback template'
   live=$(kube -n flux-system get deployment livepeer-http-source -o json)
-  if jq -e --argjson saved "$saved" '
-    .metadata.uid == $saved.uid and .spec.template == $saved.attempted
-  ' <<< "$live" >/dev/null; then
+  if jq -e --argjson saved "$saved" \
+    '.metadata.uid == $saved.uid and .spec.template == $saved.attempted' <<< "$live" >/dev/null; then
     rollback=$(jq -c '[
       {op:"test",path:"/metadata/uid",value:.uid},
       {op:"test",path:"/spec/template",value:.attempted},
@@ -230,9 +240,8 @@ upgrade_http_source() {
     }}}
   }' <<< "$before")
   preview=$(kube -n flux-system patch deployment livepeer-http-source --type=strategic --patch "$update" --dry-run=server -o json)
-  rollback=$(jq -ec --argjson before "$before" '
-    {uid:$before.metadata.uid,previous:$before.spec.template,attempted:.spec.template}
-  ' <<< "$preview")
+  rollback=$(jq -ec --argjson before "$before" \
+    '{uid:$before.metadata.uid,previous:$before.spec.template,attempted:.spec.template}' <<< "$preview")
   atomic_write "$checkpoint" <<< "$rollback"
   deadline=$(( SECONDS + 300 ))
   kube -n flux-system patch deployment livepeer-http-source --type=strategic --patch "$update"

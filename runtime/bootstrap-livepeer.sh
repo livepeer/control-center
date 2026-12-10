@@ -248,6 +248,7 @@ write_host_configuration() {
   atomic_symlink "$INSTALL_DIR/systemd/$UNIT" "/etc/systemd/system/$UNIT"
   atomic_symlink "$INSTALL_DIR/systemd/livepeer-firewall.service" /etc/systemd/system/livepeer-firewall.service
   systemctl daemon-reload
+  check_host_upgrade_paths
   systemctl enable livepeer-firewall.service
   if ! systemctl start livepeer-firewall.service || ! systemctl reload livepeer-firewall.service; then
     systemctl stop "$UNIT" || true
@@ -317,7 +318,8 @@ gvisor_smoke_test() {
 
 diagnostics() {
   log "Bootstrap failed. State is preserved under $INSTALL_DIR."
-  if [[ -f "$INSTALL_DIR/config/kubeconfig.yaml" && -x "$INSTALL_DIR/bin/k3s" ]]; then
+  if [[ -f "$INSTALL_DIR/config/kubeconfig.yaml" && -x "$INSTALL_DIR/bin/k3s" ]] &&
+    (check_host_paths bin bin/k3s config config/kubeconfig.yaml); then
     kube get pods -A -o wide >&2 || true
     kube -n flux-system get externalartifact,kustomization >&2 || true
     kube get events -A --field-selector type=Warning --sort-by=.lastTimestamp >&2 || true

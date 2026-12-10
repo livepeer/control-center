@@ -92,8 +92,7 @@ func upgradePlan(m Desired) string {
 	if !m.HostUpgrade {
 		return plan
 	}
-	// SUC uses spec.version in the Job's labels and hashes it to select
-	// nodes once per release. The job and receipt use the full image digest.
+	// SUC hashes the version label. The job and receipt use the full image digest.
 	k3sDependency := ""
 	if m.K3sUpgrade {
 		k3sDependency = fmt.Sprintf("\n      plan.upgrade.cattle.io/livepeer-k3s: '%s'", upgradeCompletionHash(m.K3sVersion))
@@ -115,17 +114,13 @@ spec:
   nodeSelector:
     matchLabels:
       livepeer.io/node-id: '%s'%s
-    matchExpressions:
-    - {key: node-role.kubernetes.io/control-plane, operator: Exists}
+    matchExpressions: [{key: node-role.kubernetes.io/control-plane, operator: Exists}]
   upgrade:
     image: '%s'
     command: [/usr/local/bin/livepeer-runtime, host-upgrade]
     args: ['%s', '%s', '%s', '%s', '%s']
     envs:
-    - name: LIVEPEER_UPGRADE_JOB
-      valueFrom:
-        fieldRef:
-          fieldPath: "metadata.labels['batch.kubernetes.io/job-name']"
+    - {name: LIVEPEER_UPGRADE_JOB, valueFrom: {fieldRef: {fieldPath: "metadata.labels['batch.kubernetes.io/job-name']"}}}
     securityContext: {privileged: true, runAsUser: 0}
 `, hostJobVersion(m), m.NodeID, k3sDependency, m.RuntimeImage, m.InstallDir, m.NodeID, m.K3sVersion, m.RuntimeImage, hostRepairAfter(m))
 }

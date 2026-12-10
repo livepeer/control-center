@@ -17,17 +17,16 @@ import (
 )
 
 type Config struct {
+	RuntimeDigest, K3sRelease, K3sUpgradeImage string
+
 	IngressPublicKeys []byte
 	APIURL            string
 	Connector         ConnectorConfig
 	DrainTimeout      *time.Duration
 	StatusTTL         time.Duration
 	RuntimeImage      string
-	RuntimeDigest     string
 	NodeDrainTimeout  *time.Duration
 	NodeImage         string
-	K3sRelease        string
-	K3sUpgradeImage   string
 	StopSignals       bool
 	Telemetry         bool
 	TelemetryAppLogs  bool

@@ -9,10 +9,7 @@ import (
 )
 
 func hostUpgrade(ctx context.Context, args []string) error {
-	action := `INSTALL_DIR=$1 check_host_upgrade_paths`
-	if len(args) == 5 {
-		action = `upgrade_host_components "$@"`
-	} else if len(args) != 1 {
+	if len(args) != 1 && len(args) != 5 {
 		return errors.New("host-upgrade requires an installation path or the full host upgrade arguments")
 	}
 	bundle, err := os.Open("/usr/local/share/livepeer/host-components.tar")
@@ -26,7 +23,9 @@ stage=$(mktemp -d /run/livepeer-host-components.XXXXXX)
 trap 'rm -rf -- "$stage"' EXIT
 tar -xf - --no-same-owner -C "$stage"
 source "$stage/bootstrap-livepeer.sh"
-` + action, "livepeer-host-upgrade"}, args...)...)
+if (( $# == 1 )); then INSTALL_DIR=$1 check_host_upgrade_paths; exit; fi
+upgrade_host_components "$@"
+`, "livepeer-host-upgrade"}, args...)...)
 	// System Upgrade Controller mounts the selected node's root at /host.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Chroot: "/host"}
 	cmd.Dir = "/"
