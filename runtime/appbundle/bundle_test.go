@@ -19,7 +19,7 @@ func TestRenderedGroupsAndIncarnations(t *testing.T) {
 	set := fixture(t)
 	entry := &set.Entries[0]
 	d := &entry.Revision.Definition
-	d.Apps = []schema.App{{Name: "example", Path: "/jobs/$run", Capacity: 1, Price: d.Price}}
+	d.Apps = []schema.App{{Name: "example", Path: "/jobs/run", Capacity: 1, Price: d.Price}}
 	testutil.Refresh(entry)
 	p, err := Render(set, Options{})
 	if err != nil {
@@ -58,8 +58,8 @@ func TestRenderedGroupsAndIncarnations(t *testing.T) {
 	if container["image"] != set.Entries[0].Revision.Definition.Container.Image || container["securityContext"].(map[string]any)["readOnlyRootFilesystem"] != true {
 		t.Fatal("container mapping")
 	}
-	if !strings.Contains(string(a["instances/"+name+"/pod.json"]), "/jobs/$$run") {
-		t.Fatal("app environment JSON must escape dollars for Kubernetes expansion")
+	if env := container["env"].([]any); len(env) != len(d.Container.Environment)+len(d.Container.Secrets) {
+		t.Fatalf("expected only configured environment entries, got %v", env)
 	}
 	var svc map[string]any
 	json.Unmarshal(a["instances/"+name+"/service.json"], &svc)

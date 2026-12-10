@@ -85,20 +85,7 @@ func TestSecretPreparationIsDirectCollisionFreeAndRetryable(t *testing.T) {
 	set := testutil.Assignment(t)
 	a := &set.Entries[0]
 	a.Replicas = 1
-	d := &a.Revision.Definition
-	d.Container.Secrets = []schema.SecretEnvironment{{Name: "TOKEN_A", Secret: "lp-app-a", Key: "token"}, {Name: "TOKEN_B", Secret: "lp-app-b", Key: "token"}}
-	// Fill the runtime apps environment entry to the process limit after kubelet unescapes it.
-	d.Apps = make([]schema.App, 40)
-	for n := range d.Apps {
-		name := fmt.Sprintf("app-%02d", n)
-		d.Apps[n] = schema.App{Name: name, Path: "/" + name + "$", Capacity: 1, Price: d.Price}
-	}
-	encoded, _ := json.Marshal(d.Apps)
-	padding := (128 << 10) - len(schema.AppsEnvVar+"=") - len(encoded) - 1
-	for n := range d.Apps {
-		d.Apps[n].Path += strings.Repeat("x", padding/len(d.Apps))
-	}
-	d.Apps[0].Path += strings.Repeat("x", padding%len(d.Apps))
+	a.Revision.Definition.Container.Secrets = []schema.SecretEnvironment{{Name: "TOKEN_A", Secret: "lp-app-a", Key: "token"}, {Name: "TOKEN_B", Secret: "lp-app-b", Key: "token"}}
 	testutil.Refresh(a)
 	payload, e := appbundle.Render(set, appbundle.Options{})
 	if e != nil {

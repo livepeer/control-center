@@ -151,11 +151,6 @@ func renderGroup(g Group, set schema.AppAssignmentSetV1, d schema.DefinitionV1) 
 	for _, s := range d.Container.Secrets {
 		env = append(env, object{"name": s.Name, "valueFrom": object{"secretKeyRef": object{"name": s.Secret, "key": s.Key}}})
 	}
-	if len(d.Apps) > 0 {
-		apps, _ := json.Marshal(d.Apps)
-		// Kubernetes expands dollar references in container environment values.
-		env = append(env, object{"name": schema.AppsEnvVar, "value": strings.ReplaceAll(string(apps), "$", "$$")}, object{"name": "LIVEPEER_RUNTIME_CAPACITY", "value": strconv.Itoa(d.Instances.CapacityPerInstance)})
-	}
 	container["env"] = env
 	volumes := []object{{"name": "shm", "emptyDir": object{"medium": "Memory", "sizeLimit": strings.TrimSuffix(d.Filesystem.ShmSize, "B")}}}
 	mounts := []object{{"name": "shm", "mountPath": "/dev/shm"}}
@@ -302,7 +297,6 @@ func (p Payload) Instantiate(g Group, incarnation string) (map[string][]byte, st
 					return nil, "", errors.New("instance_pod")
 				}
 			}
-			container["env"] = append(env, object{"name": "LIVEPEER_RUNTIME_INSTANCE_ID", "value": incarnation})
 		}
 		if resource["kind"] == "Service" {
 			spec, ok := resource["spec"].(map[string]any)

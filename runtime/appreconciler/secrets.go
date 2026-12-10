@@ -10,7 +10,6 @@ import (
 	"github.com/livepeer/control-center/schema"
 	protocol "github.com/livepeer/control-center/secrets"
 	"net/url"
-	"strings"
 	"time"
 )
 
@@ -301,9 +300,6 @@ func (d *SecretDelivery) Prepare(ctx context.Context, a schema.AppAssignment, i 
 			variable, _ := item["name"].(string)
 			value, _ := item["value"].(string)
 			valueBytes := len(value)
-			if variable == schema.AppsEnvVar {
-				valueBytes -= strings.Count(value, "$$") // Kubelet unescapes dollar pairs.
-			}
 			from, _ := item["valueFrom"].(map[string]any)
 			ref, _ := from["secretKeyRef"].(map[string]any)
 			if ref != nil {
