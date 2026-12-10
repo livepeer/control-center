@@ -22,7 +22,9 @@ one code scanning result per advisory that covers a pin, at the pin's line.
 are none.
 
 Exit status: 0 when no advisory covers a pin, 1 when one does or an advisory's
-version range cannot be read, 2 when the check could not finish. An advisory
+version range cannot be read, 2 when the check could not finish. When only the
+newer releases cannot be read, the report and --sarif are still written, but
+not --updates, and the status is 2. An advisory
 that was checked by hand and does not apply can be listed in IGNORED, below.
 Set GITHUB_TOKEN or GH_TOKEN for GitHub's authenticated rate limit; the token
 needs no scopes.
@@ -67,6 +69,10 @@ class CheckError(Exception):
     pass
 
 
+# What an unreachable or changed upstream raises.
+FAILURES = (CheckError, OSError, ValueError, KeyError)
+
+
 @dataclass(frozen=True)
 class Location:
     path: str
@@ -97,9 +103,9 @@ class Component:
     major_suffix: bool = False
 
 
-# A YAML key in block or flow style, and its value.
+# A YAML key in block or flow style, quoted or not, and its value.
 def _key(name, value):
-    return r'(?:^[ \t]+|[{,][ \t]*)' + name + r':[ \t]*["\']?' + value
+    return r'(?:^[ \t]+|[{,][ \t]*)["\']?' + name + r'["\']?:[ \t]*["\']?' + value
 
 
 TRAEFIK = Component(
@@ -370,6 +376,8 @@ class Result:
     pins: list
     findings: list = field(default_factory=list)
     updates: list = field(default_factory=list)
+    # Why the newer releases could not be read; the advisories still stand.
+    updates_error: str = ''
 
 
 def read_pins(root=ROOT):
@@ -462,7 +470,16 @@ def advisories(upstream, pins):
                                   + urlencode({'state': 'published', 'per_page': 100})):
             if not data.get('withdrawn_at'):
                 _merge(found, _advisory(data, repository))
-    modules = sorted({module for pin in pins for module in pin.modules if '/' in module})
+    modules = set()
+    for pin in pins:
+        modules.update(pin.modules)
+        if pin.component.major_suffix:
+            # Reviewers sometimes file a later major's range under an earlier
+            # major's module path; _applies keeps only the entries on the pin's.
+            major = parse_version(pin.version).numbers[0]
+            modules.update(module + (f'/v{number}' if number >= 2 else '')
+                           for module in pin.component.modules for number in range(1, major))
+    modules = sorted(module for module in modules if '/' in module)
     for start in range(0, len(modules), 20):
         query = urlencode({'type': 'reviewed', 'ecosystem': 'go', 'affects': ','.join(modules[start:start + 20]),
                            'per_page': 100})
@@ -495,9 +512,10 @@ def _applies(entry, pin):
     if pin.component.major_suffix and any(package == module or package.startswith(module + '/') for module in family):
         # Another major version's module path: github.com/traefik/traefik alone
         # is Traefik v1. Reviewers sometimes file a later major's range under
-        # it, so the entry counts when a bound is on the pin's major version.
+        # it, so the entry counts when a version it names is on the pin's major
+        # version, whatever operators or words come with it.
         major = parse_version(pin.version).numbers[0]
-        bounds = [parse_version(bound) for _, bound in CONSTRAINT.findall(entry.vulnerable)]
+        bounds = [parse_version(bound) for bound in BARE_VERSION.findall(entry.vulnerable)]
         return any(bound and bound.numbers[0] == major for bound in bounds)
     if entry.repository != pin.component.upstream:
         return False
@@ -602,7 +620,10 @@ def check(upstream, root=ROOT):
     pins += controller_pins(upstream, by_name['Flux'], flux_controllers(root))
     result = Result(pins)
     result.findings = evaluate(pins, advisories(upstream, pins))
-    result.updates = updates(upstream, pins)
+    try:
+        result.updates = updates(upstream, pins)
+    except FAILURES as error:
+        result.updates_error = str(error)
     return result
 
 
@@ -632,8 +653,9 @@ def markdown(result):
             covered = f'{len(severities)} (' + ', '.join(f'{severities.count(s)} {s}' for s in order) + ')'
         newer = [f'`{u.version}`' + (' (review)' if u.review else '') for u in result.updates
                  if u.component is pin.component and u.current == pin.version]
+        unknown = 'unknown' if result.updates_error else 'none'
         lines.append(f'| {pin.component.name} | `{pin.version}` | {_where(pin)} | {covered} '
-                     f'| {", ".join(newer) or ("-" if pin.via else "none")} |')
+                     f'| {", ".join(newer) or ("-" if pin.via else unknown)} |')
     covered = [f for f in result.findings if f.readable and not f.ignored]
     if covered:
         lines += ['', '### Advisories that cover a pinned version', '']
@@ -652,6 +674,8 @@ def markdown(result):
         lines += ['', '### Advisories checked by hand and ignored', '']
         lines += [f'- **{f.pin.label}**: [{f.advisory.ghsa}]({f.advisory.url}): {f.ignored}' for f in ignored]
     notes = sorted({f'{pin.component.name}: {pin.component.note}' for pin in result.pins if pin.component.note})
+    if result.updates_error:
+        notes.append(f'Newer releases could not be read: {result.updates_error}')
     if notes:
         lines += ['', *[f'> {note}' for note in notes]]
     return '\n'.join(lines) + '\n'
@@ -714,7 +738,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         result = check(Upstream(default_token()))
-    except (CheckError, OSError, ValueError, KeyError) as error:
+    except FAILURES as error:
         print(f'upstream check failed: {error}', file=sys.stderr)
         return 2
     report = markdown(result)
@@ -725,12 +749,16 @@ def main(argv=None):
         sys.stdout.write(report)
     if args.sarif:
         args.sarif.write_text(json.dumps(sarif(result), indent=2) + '\n')
-    if args.updates:
+    # Without the releases, no file: an empty one would say there are no updates.
+    if args.updates and not result.updates_error:
         args.updates.write_text(updates_markdown(result))
     for finding in result.findings:
         state = 'covered by' if finding.readable else 'unreadable range in'
         state = f'ignored ({finding.ignored}):' if finding.ignored else state
         print(f'{finding.pin.label}: {state} {finding.advisory.ghsa}', file=sys.stderr)
+    if result.updates_error:
+        print(f'upstream check failed: newer releases could not be read: {result.updates_error}', file=sys.stderr)
+        return 2
     return 1 if any(not finding.ignored for finding in result.findings) else 0
 
 

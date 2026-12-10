@@ -167,10 +167,17 @@ class PinTests(unittest.TestCase):
                 '    image:\n', '    image: {repository: library/traefik, tag: v3.7.21}\n'),
             'Rancher\'s mirror': TRAEFIK_PIN.replace('library/traefik', 'rancher/mirrored-library-traefik'),
             'a tag only': TRAEFIK_PIN.replace('      repository: library/traefik\n', ''),
+            'quoted keys': TRAEFIK_PIN.replace(values, '').replace(
+                '    image:\n', '    "image": {"repository": "library/traefik", "tag": "v3.7.21"}\n'),
+            'quoted keys in block style': TRAEFIK_PIN.replace('      repository:', "      'repository':").replace(
+                '      tag:', '      "tag":'),
         }
         refused = {
             'a digest only': (TRAEFIK_PIN.replace(values, '      digest: sha256:' + 'a' * 64 + '\n'), 'expected one Traefik version'),
             'another image': (TRAEFIK_PIN.replace('library/traefik', 'example/proxy'), 'example/proxy is not a Traefik image'),
+            'another image under a quoted key': (TRAEFIK_PIN.replace('      repository: library/traefik',
+                                                                     '      "repository": "example/proxy"'),
+                                                 'example/proxy is not a Traefik image'),
             'two tags': (TRAEFIK_PIN + '    tag: v3.7.20\n', 'expected one Traefik version'),
         }
         with tempfile.TemporaryDirectory() as directory:
@@ -251,6 +258,21 @@ class CheckTests(unittest.TestCase):
         self.assertEqual([entry[:3] for entry in finding.ranges],
                          [('github.com/traefik/traefik/v3', '>= v3.7.0, <= v3.7.20', 'v3.7.21')])
 
+    def test_advisories_filed_under_an_earlier_majors_module_are_read(self):
+        # As GHSA-6mxq-jr92-3h2r: a v3 range only under the path without /v3.
+        self.fake.database.append(advisory('GHSA-hhhh-traefik', 'medium', [
+            ('github.com/traefik/traefik', '>= 3.7.0, < 3.7.16', '3.7.16')]))
+        self.fake.database.append(advisory('GHSA-iiii-traefik', 'medium', [
+            ('github.com/traefik/traefik/v2', '>= 2.0.0, < 2.11.99', '2.11.99')]))
+        found = {(f.pin.label, f.advisory.ghsa, f.readable) for f in upstream_check.check(self.fake).findings}
+        self.assertIn(('Traefik 3.7.15', 'GHSA-hhhh-traefik', True), found)
+        self.assertNotIn('GHSA-iiii-traefik', {ghsa for _, ghsa, _ in found})
+        affects = {module for url in self.fake.requests if urlsplit(url).path == '/advisories'
+                   for module in parse_qs(urlsplit(url).query)['affects'][0].split(',')}
+        self.assertLessEqual({'github.com/traefik/traefik', 'github.com/traefik/traefik/v2',
+                              'github.com/traefik/traefik/v3'}, affects)
+        self.assertNotIn('github.com/traefik/traefik/v4', affects)
+
     def test_an_unreadable_range_is_reported_not_skipped(self):
         unreadable = [(f.pin.label, f.advisory.ghsa) for f in self.result.findings if not f.readable]
         self.assertEqual(unreadable, [('CoreDNS 1.14.7', 'GHSA-ffff-coredns')])
@@ -314,6 +336,30 @@ class CheckTests(unittest.TestCase):
                 self.assertEqual(upstream_check.main(['--sarif', str(directory / 'none.sarif')]), 2)
             self.assertIn('HTTP 403', stderr.getvalue())
             self.assertFalse((directory / 'none.sarif').exists())
+
+            # When only the releases cannot be read, the advisories are still written.
+            class NoReleases(FakeUpstream):
+                def json(self, url, pages=upstream_check.MAX_PAGES):
+                    if url == upstream_check.K3S_CHANNELS:
+                        raise CheckError(url + ': timed out')
+                    return super().json(url, pages)
+            stderr = io.StringIO()
+            with unittest.mock.patch.object(upstream_check, 'Upstream', return_value=NoReleases()), \
+                    unittest.mock.patch.object(upstream_check, 'default_token', return_value=None), \
+                    contextlib.redirect_stderr(stderr):
+                status = upstream_check.main(['--summary', str(directory / 'partial.md'),
+                                              '--sarif', str(directory / 'partial.sarif'),
+                                              '--updates', str(directory / 'partial-updates.md')])
+            self.assertEqual(status, 2)
+            self.assertIn('Traefik 3.7.15: covered by GHSA-aaaa-traefik', stderr.getvalue())
+            self.assertIn('newer releases could not be read: ' + upstream_check.K3S_CHANNELS, stderr.getvalue())
+            self.assertIn('GHSA-aaaa-traefik', {result['ruleId'] for result in json.loads(
+                (directory / 'partial.sarif').read_text())['runs'][0]['results']})
+            self.assertFalse((directory / 'partial-updates.md').exists())
+            summary = (directory / 'partial.md').read_text()
+            self.assertIn('| K3s | ', summary)
+            self.assertIn('| unknown |', summary.split('| K3s | ')[1].splitlines()[0])
+            self.assertIn('> Newer releases could not be read: ', summary)
 
 
 class MatchingTests(unittest.TestCase):
@@ -385,10 +431,14 @@ class MatchingTests(unittest.TestCase):
                 # As GHSA-8fcf-v89g-xpg6: that path's own range, which is v1.
                 ('github.com/traefik/traefik', '> 0', False),
                 ('github.com/traefik/traefik/v2', '>= 2.0.0, < 2.11.30', False),
-                ('github.com/traefik/traefik/v2/pkg/server', '< 3.7.16', True)]:
+                ('github.com/traefik/traefik/v2/pkg/server', '< 3.7.16', True),
+                ('github.com/traefik/traefik', '\u2265 v3.0.0, \u2264 v3.7.20', True),
+                ('github.com/traefik/traefik', '\u2265 v2.0.0, \u2264 v2.11.20', False),
+                # Words are not read, but a v3 range is reported to be checked by hand.
+                ('github.com/traefik/traefik', 'v3.0.0 through v3.7.20', None)]:
             with self.subTest(package=package, range=range_):
                 self.assertEqual(self.findings(pin, database=[advisory('GHSA-t', 'high', [(package, range_, '')])]),
-                                 {('GHSA-t', True)} if expected else set())
+                                 {True: {('GHSA-t', True)}, None: {('GHSA-t', False)}, False: set()}[expected])
 
     def test_an_advisory_checked_by_hand_can_be_ignored(self):
         fake = FakeUpstream()

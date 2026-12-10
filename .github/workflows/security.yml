@@ -75,7 +75,10 @@ jobs:
           status=0
           python3 tools/upstream-check.py --summary "$GITHUB_STEP_SUMMARY" \
             --sarif "$RUNNER_TEMP/upstream.sarif" --updates "$RUNNER_TEMP/updates.md" || status=$?
-          # Status 2 means the check did not finish and wrote neither file.
+          # Status 2 without the SARIF file means the check did not finish. With
+          # it, only the newer releases could not be read: the advisories are
+          # still uploaded, and the updates issue is left as it is.
+          [[ ! -f $RUNNER_TEMP/upstream.sarif ]] || echo scanned=true >> "$GITHUB_OUTPUT"
           if [[ -f $RUNNER_TEMP/updates.md ]]; then
             delimiter="updates_$(openssl rand -hex 16)"
             {
@@ -87,7 +90,7 @@ jobs:
           fi
           exit "$status"
       - name: Send advisories to code scanning
-        if: ${{ !cancelled() && steps.check.outputs.checked == 'true' }}
+        if: ${{ !cancelled() && steps.check.outputs.scanned == 'true' }}
         uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           sarif_file: ${{ runner.temp }}/upstream.sarif
