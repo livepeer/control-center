@@ -186,6 +186,11 @@ class PinTests(unittest.TestCase):
                                                                      '      "repository": "example/proxy"'),
                                                  'example/proxy is not a Traefik image'),
             'two tags': (TRAEFIK_PIN + '    tag: v3.7.20\n', 'expected one Traefik version'),
+            # Any layout that names an image key but cannot be read is refused, not taken for no pin.
+            'a tagged value': (TRAEFIK_PIN.replace(values, '      tag: !!str v3.7.21\n'), 'expected one Traefik version'),
+            'a complex key': (TRAEFIK_PIN.replace(values, '      ? tag\n      : v3.7.21\n'), 'expected one Traefik version'),
+            'a dotted key': (TRAEFIK_PIN.replace('    image:\n' + values, '    image.tag: v3.7.21\n'),
+                             'expected one Traefik version'),
         }
         with tempfile.TemporaryDirectory() as directory:
             root = pinned_tree(Path(directory))
@@ -345,6 +350,16 @@ class CheckTests(unittest.TestCase):
         self.assertLessEqual({'github.com/traefik/traefik', 'github.com/traefik/traefik/v2',
                               'github.com/traefik/traefik/v3'}, affects)
         self.assertNotIn('github.com/traefik/traefik/v4', affects)
+
+    def test_a_missing_k3s_release_channel_is_not_taken_for_no_patch(self):
+        class NoChannel(FakeUpstream):
+            def json(self, url, pages=upstream_check.MAX_PAGES):
+                if url == upstream_check.K3S_CHANNELS:
+                    return {'data': [{'name': 'stable', 'latest': 'v99.1.0+k3s1'}]}
+                return super().json(url, pages)
+        result = upstream_check.check(NoChannel())
+        self.assertIn('has no v%d.%d release channel' % parse_version(self.k3s.version).numbers[:2], result.updates_error)
+        self.assertEqual(result.findings and {f.advisory.ghsa for f in result.findings if f.readable}, {'GHSA-aaaa-traefik'})
 
     def test_an_unreadable_range_is_reported_not_skipped(self):
         unreadable = [(f.pin.label, f.advisory.ghsa) for f in self.result.findings if not f.readable]
@@ -508,7 +523,10 @@ class MatchingTests(unittest.TestCase):
                 ('github.com/traefik/traefik', '\u2265 v3.0.0, \u2264 v3.7.20', True),
                 ('github.com/traefik/traefik', '\u2265 v2.0.0, \u2264 v2.11.20', False),
                 # Words are not read, but a v3 range is reported to be checked by hand.
-                ('github.com/traefik/traefik', 'v3.0.0 through v3.7.20', None)]:
+                ('github.com/traefik/traefik', 'v3.0.0 through v3.7.20', None),
+                # So is a range that names no version it can read.
+                ('github.com/traefik/traefik', 'all versions', None),
+                ('github.com/traefik/traefik', 'v3.x', None)]:
             with self.subTest(package=package, range=range_):
                 self.assertEqual(self.findings(pin, database=[advisory('GHSA-t', 'high', [(package, range_, '')])]),
                                  {True: {('GHSA-t', True)}, None: {('GHSA-t', False)}, False: set()}[expected])

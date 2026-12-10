@@ -26,6 +26,11 @@ version range cannot be read, 2 when the check could not finish. When only the
 newer releases cannot be read, the report and --sarif are still written, but
 not --updates, and the status is 2. An advisory
 that was checked by hand and does not apply can be listed in IGNORED, below.
+
+Everything is read strictly. A pin, a bundled image, a Flux controller release
+or a K3s release channel that cannot be read stops the check; an advisory range
+that cannot be read is reported, to be checked by hand. Neither is taken to
+mean "not affected" or "no update".
 Set GITHUB_TOKEN or GH_TOKEN for GitHub's authenticated rate limit; the token
 needs no scopes.
 """
@@ -78,9 +83,11 @@ class Location:
     path: str
     # Matched against the whole file in multiline mode; group 1 is the version.
     pattern: str
-    # When set, the file pins this component only if this matches, and pattern
-    # must then match too. Traefik comes with K3s unless
-    # runtime/config/traefik.yaml sets any of its image's values.
+    # When set, the file pins this component only if this matches anywhere
+    # outside comments, and pattern must then find exactly one version or the
+    # check stops. Traefik comes with K3s unless runtime/config/traefik.yaml
+    # names any of its image's keys, so a layout that pattern cannot read is
+    # refused, never taken for no pin.
     present: str = ''
     # When set, every image repository the file names must match this.
     repository: str = ''
@@ -111,7 +118,7 @@ def _key(name, value):
 TRAEFIK = Component(
     'Traefik', 'traefik/traefik', ('github.com/traefik/traefik',),
     (Location('runtime/config/traefik.yaml', _key('tag', r'(v?\d[^\s"\',}@]*)'),
-              present=_key('(?:image|registry|repository|tag|digest)', ''),
+              present=r'(?<![\w-])(?:image|registry|repository|tag|digest)(?![\w-])',
               repository=r'(?:docker\.io/)?(?:library/|rancher/mirrored-library-)?traefik'),),
     together=('.github/workflows/ci.yml', 'api/internal/controlplane/machineconfig/ingress_test.go'),
     major_suffix=True)
@@ -553,10 +560,11 @@ def _applies(entry, pin):
         # Another major version's module path: github.com/traefik/traefik alone
         # is Traefik v1. Reviewers sometimes file a later major's range under
         # it, so the entry counts when a version it names is on the pin's major
-        # version, whatever operators or words come with it.
+        # version, whatever operators or words come with it. One that names no
+        # version it can read counts too, and in_range reports it unreadable.
         major = parse_version(pin.version).numbers[0]
-        bounds = [parse_version(bound) for bound in BARE_VERSION.findall(entry.vulnerable)]
-        return any(bound and bound.numbers[0] == major for bound in bounds)
+        bounds = [bound for bound in map(parse_version, BARE_VERSION.findall(entry.vulnerable)) if bound]
+        return not bounds or any(bound.numbers[0] == major for bound in bounds)
     if entry.repository != pin.component.upstream:
         return False
     # In the repository's own advisory, an entry that names no package, a non-Go
@@ -631,6 +639,8 @@ def updates(upstream, pins):
         if component.name == 'K3s':
             channels = channels or {channel['name']: channel.get('latest')
                                     for channel in upstream.json(K3S_CHANNELS)['data']}
+            if not parse_version(channels.get('v%d.%d' % line) or ''):
+                raise CheckError(f'{K3S_CHANNELS} has no v%d.%d release channel with a version' % line)
             tags = {channels.get('v%d.%d' % line), channels.get('stable')}
             candidates = [(parse_version(tag), tag, '') for tag in tags if tag and parse_version(tag)]
         else:
