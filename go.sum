@@ -133,8 +133,8 @@ github.com/influxdata/influxdb1-client v0.0.0-20220302092344-a9ab5670611c h1:qSH
 github.com/influxdata/influxdb1-client v0.0.0-20220302092344-a9ab5670611c/go.mod h1:qj24IKcXYK6Iy9ceXlo3Tc+vtHo9lIhSX5JddghvEPo=
 github.com/influxdata/line-protocol v0.0.0-20200327222509-2487e7298839 h1:W9WBk7wlPfJLvMCdtV4zPulc4uCPrlywQOmbFOhgQNU=
 github.com/influxdata/line-protocol v0.0.0-20200327222509-2487e7298839/go.mod h1:xaLFMmpvUxqXtVkUJfg9QmT88cDaCJ3ZKgdZ78oO8Qo=
-github.com/j0sh/boa v1.0.5 h1:Z4WHS9jxLvTkDvqnp46sGAJn0ap1UUrXcCZQaA9GijM=
-github.com/j0sh/boa v1.0.5/go.mod h1:GtCtrCPWheFkawgSUm9iMa/j2i3QKa6U1kllDx2Kizw=
+github.com/j0sh/boa v1.0.6 h1:wao8slydLuaJaDR2pokbkkJl4vUyPN6Qg2N0Oj56agA=
+github.com/j0sh/boa v1.0.6/go.mod h1:GtCtrCPWheFkawgSUm9iMa/j2i3QKa6U1kllDx2Kizw=
 github.com/jackc/pgpassfile v1.0.0 h1:/6Hmqy13Ss2zCq62VdNG8tM1wchn8zjSGOBJ6icpsIM=
 github.com/jackc/pgpassfile v1.0.0/go.mod h1:CEx0iS5ambNFdcRtxPj5JhEz+xB6uRky5eyVu/W2HEg=
 github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 h1:iCEnooe7UlwOQYpKFhBabPMi4aNAfoODPEFNiAnClxo=
@@ -159,8 +159,8 @@ github.com/leanovate/gopter v0.2.11 h1:vRjThO1EKPb/1NsDXuDrzldR28RLkBflWYcU9CvzW
 github.com/leanovate/gopter v0.2.11/go.mod h1:aK3tzZP/C+p1m3SPRE4SYZFGP7jjkuSI4f7Xvpt0S9c=
 github.com/livepeer/golang-runner v0.0.0-20261205002510-af210a24d099 h1:O1EkCT8XFzIdDJJPEEHeULHYd/XqXHblYhW518YggoQ=
 github.com/livepeer/golang-runner v0.0.0-20261205002510-af210a24d099/go.mod h1:7Eao2+wi/GhTZbCFspOShfFe69DLWv1CabfUCqQaTgc=
-github.com/livepeer/node v1.0.10 h1:6HTMgbuErTSLJ//YNq1CsC/o03dD0GzQdw8DqS4rNBs=
-github.com/livepeer/node v1.0.10/go.mod h1:wmK1BmldQEKlxs3HVm2IcTNkxrbr36fUwY4hfsr8YlE=
+github.com/livepeer/node v1.0.12 h1:tDbbBEqs5nxcP7W+HUm3v45C0k0Nu0XYtobvRSqDGyc=
+github.com/livepeer/node v1.0.12/go.mod h1:Gh/pO5k0YFEI0gbKxv6VyV66U9NbwXtFhn1CiCXbUcg=
 github.com/mattn/go-colorable v0.1.14 h1:9A9LHSqF/7dyVVX6g0U9cwm9pG3kP9gSzcuIPHPsaIE=
 github.com/mattn/go-colorable v0.1.14/go.mod h1:6LmQG8QLFO4G5z1gPvYEzlUgJ2wF+stgPZH1UqBm1s8=
 github.com/mattn/go-isatty v0.0.24 h1:tGZZoVgT/KiqK1c8ocVLeDS8BSWMRd47J3Lbz7vsReI=

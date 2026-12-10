@@ -7,10 +7,10 @@ require (
 	github.com/distribution/reference v0.6.0
 	github.com/ethereum/go-ethereum v1.17.10
 	github.com/golang-jwt/jwt/v5 v5.3.1
-	github.com/j0sh/boa v1.0.5
+	github.com/j0sh/boa v1.0.6
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/livepeer/golang-runner v0.0.0-20261205002510-af210a24d099
-	github.com/livepeer/node v1.0.10
+	github.com/livepeer/node v1.0.12
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/common v0.74.0
 	github.com/prometheus/procfs v0.23.0
