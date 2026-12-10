@@ -149,11 +149,9 @@ func (s *Source) hostRelease(installed installedRecord) *contract.SoftwareIdenti
 		return nil
 	}
 	if len(b) > 1024 || transport.Decode(b, &receipt) != nil || !hostReleasePattern.MatchString(receipt.Release) ||
-		receipt.RecordedAt.IsZero() || receipt.FluxCLI == "" || receipt.GVisor == "" {
+		receipt.RecordedAt.IsZero() || receipt.RecordedAt.After(time.Now().Add(5*time.Second)) ||
+		receipt.FluxCLI == "" || receipt.GVisor == "" {
 		return &contract.SoftwareIdentity{Component: "host-components-missing", Scope: "installed"}
-	}
-	if receipt.RecordedAt.After(time.Now().Add(5 * time.Second)) {
-		return nil
 	}
 	component := "host-components"
 	if receipt.Invalidated || installed.RecordedAt.After(receipt.RecordedAt) &&

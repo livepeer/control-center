@@ -708,6 +708,14 @@ func TestHostReleaseReportsRepairAfterConfirmedDrift(t *testing.T) {
 	if got := source.hostRelease(installedRecord{}); got == nil || got.Component != "host-components-repair" {
 		t.Fatalf("manual repair did not invalidate the receipt: %+v", got)
 	}
+	receipt["invalidated"] = false
+	for _, invalid := range []any{"invalid", time.Time{}, time.Now().Add(time.Hour)} {
+		receipt["recorded_at"] = invalid
+		writeReceipt()
+		if got := source.hostRelease(installedRecord{}); got == nil || got.Component != "host-components-missing" {
+			t.Fatalf("unusable timestamp %v did not request receipt recovery: %+v", invalid, got)
+		}
+	}
 }
 
 func TestHostFeaturesGateTelemetryObservationAndCleanup(t *testing.T) {

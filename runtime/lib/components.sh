@@ -287,7 +287,10 @@ upgrade_host_components() {
   restore_http_source "$checkpoint"
   release=${RUNTIME_IMAGE##*@sha256:}
   if jq -e --arg release "$release" --arg repair "$REPAIR_AFTER" --slurpfile installed "$INSTALL_DIR/volumes/installed-software/software.json" '
-    .release == $release and .recorded_at > $repair and .invalidated != true and
+    (.recorded_at | capture("\\A(?<whole>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})\\.(?<fraction>[0-9]{9})Z\\z")) as $at |
+    ($at.whole + "Z" | fromdateiso8601) as $epoch |
+    ($epoch | strftime("%Y-%m-%dT%H:%M:%S")) == $at.whole and ($epoch + ("0." + $at.fraction | tonumber)) <= now + 5 and
+    .release == $release and .recorded_at > ([$repair, "0001-01-01T00:00:00.000000000Z"] | max) and .invalidated != true and
     .flux_cli == $installed[0].flux_cli and .gvisor == $installed[0].gvisor
   ' "$INSTALL_DIR/volumes/installed-software/host-release.json" >/dev/null 2>&1; then
     return

@@ -95,7 +95,7 @@ func upgradePlan(m Desired) string {
 	// SUC hashes the version label. The job and receipt use the full image digest.
 	k3sDependency := ""
 	if m.K3sUpgrade {
-		k3sDependency = fmt.Sprintf("\n      plan.upgrade.cattle.io/livepeer-k3s: '%s'", upgradeCompletionHash(m.K3sVersion))
+		k3sDependency = fmt.Sprintf(", plan.upgrade.cattle.io/livepeer-k3s: '%s'", upgradeCompletionHash(m.K3sVersion))
 		plan += fmt.Sprintf(`    command: [/bin/sh, -ec]
     args: [%q, livepeer-k3s, %q]
   prepare: {image: %q, securityContext: {privileged: true, runAsUser: 0},
@@ -112,8 +112,7 @@ spec:
   version: '%s'
   serviceAccountName: system-upgrade
   nodeSelector:
-    matchLabels:
-      livepeer.io/node-id: '%s'%s
+    matchLabels: {livepeer.io/node-id: '%s'%s}
     matchExpressions: [{key: node-role.kubernetes.io/control-plane, operator: Exists}]
   upgrade:
     image: '%s'

@@ -944,7 +944,7 @@ diagnostics
         (self.root / 'state/install-dir').write_text(str(self.root) + '\n')
         (self.root / 'credentials/node-id').write_text(node + '\n')
         receipt = self.root / 'volumes/installed-software/host-release.json'
-        task = '''root="$1" fixture_node="$2" image="$3" pods="$4" task_id="$5" publication="$6"
+        task = '''root="$1" fixture_node="$2" image="$3" pods="$4" task_id="$5" publication="$6" repair_cutoff="${7:-}"
 deployment="$root/source.json"
 checkpoint="$root/state/host-source-template.json"
 fixture_template='{"metadata":{"uid":"fixture","resourceVersion":"1","generation":1},"spec":{"template":{"image":"previous"}},"status":{"observedGeneration":1,"replicas":1,"updatedReplicas":1,"readyReplicas":1}}'
@@ -980,7 +980,7 @@ atomic_binary() { :; }
 atomic_write() { cat > "$1"; }
 kube() {
   case "$*" in
-    "-n system-upgrade get plan livepeer-host-components "*) jq -nc --args '{spec:{upgrade:{args:$ARGS.positional,image:$ARGS.positional[3]}}}' "$root" "$fixture_node" v1.37.2+k3s1 "$image" '';;
+    "-n system-upgrade get plan livepeer-host-components "*) jq -nc --args '{spec:{upgrade:{args:$ARGS.positional,image:$ARGS.positional[3]}}}' "$root" "$fixture_node" v1.37.2+k3s1 "$image" "$repair_cutoff";;
     "-n system-upgrade get plan livepeer-k3s -o json") printf '%s' '{"spec":{"nodeSelector":{}}}';;
     "-n system-upgrade get job upgrade-fixture -o json") jq -nc '{status:{startTime:(now|todateiso8601)},spec:{activeDeadlineSeconds:3600}}';;
     "get nodes "*) printf '%s' '{"items":[{"status":{"nodeInfo":{"kubeletVersion":"v1.37.2+k3s1"},"conditions":[{"type":"Ready","status":"True"}]}}]}';;
@@ -1004,7 +1004,7 @@ kube() {
     *) echo "unexpected kube call: $*" >&2; return 1;;
   esac
 }
-upgrade_host_components "$root" "$fixture_node" v1.37.2+k3s1 "$image" ''
+upgrade_host_components "$root" "$fixture_node" v1.37.2+k3s1 "$image" "$repair_cutoff"
 '''
         active = json.dumps({'items': [{'spec': {'runtimeClassName': 'gvisor'}, 'status': {'phase': 'Running'}}]})
         result = self.shell(task, str(self.root), node, image, active, '', 'ready')
@@ -1031,6 +1031,25 @@ upgrade_host_components "$root" "$fixture_node" v1.37.2+k3s1 "$image" ''
             'gvisor', 'flux', 'controllers', 'traefik', 'smoke', 'runtime', 'receipt',
         ])
         self.assertTrue(receipt.exists())
+
+        versions = {'flux_cli': 'v2.10.0', 'gvisor': 'release-fixture'}
+        (receipt.parent / 'software.json').write_text(json.dumps(versions))
+        for recorded_at, cutoff, reusable in (
+            ('2000-01-02T00:00:00.000000000Z', '2000-01-01T00:00:00.000000000Z', True),
+            ('2000-01-01T00:00:00.000000000Z', '2000-01-01T00:00:00.000000000Z', False),
+            ('2000-01-01T00:00:00.000000000Z\n', '2000-01-01T00:00:00.000000000Z', False),
+            ('invalid', '', False),
+            ('2000-02-30T00:00:00.000000000Z', '', False),
+            ('0001-01-01T00:00:00.000000000Z', '', False),
+            ('2999-01-01T00:00:00.000000000Z', '', False),
+        ):
+            with self.subTest(recorded_at=recorded_at, cutoff=cutoff):
+                receipt.write_text(json.dumps({'release': image.split('@sha256:')[1],
+                                               'recorded_at': recorded_at, **versions}))
+                result = self.shell(task, str(self.root), node, image, active, '', 'ready', cutoff)
+                self.assertEqual(result.returncode == 0, reusable, result.stderr)
+                if not reusable:
+                    self.assertIn('waiting for gVisor pods to drain', result.stderr)
 
     def test_http_source_recovers_only_the_attempt_recorded_in_its_checkpoint(self):
         previous, attempted = {'image': 'previous'}, {'image': 'attempted'}
