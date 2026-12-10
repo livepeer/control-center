@@ -808,15 +808,24 @@ install_gvisor
     def test_host_components_wait_for_sandboxes_and_record_after_rollout(self):
         node = 'a' * 26
         image = 'registry.invalid/livepeer/runtime@sha256:' + 'f' * 64
-        for directory in ('state', 'credentials'):
-            (self.root / directory).mkdir()
+        for directory in ('state', 'credentials', 'volumes/installed-software'):
+            (self.root / directory).mkdir(parents=True)
         (self.root / 'state/install-dir').write_text(str(self.root) + '\n')
         (self.root / 'credentials/node-id').write_text(node + '\n')
-        task = '''root="$1" fixture_node="$2" image="$3" pods="$4" task_id="$5"
-fixture_template='{"metadata":{"uid":"fixture","resourceVersion":"1","generation":1},"spec":{"template":{}},"status":{"observedGeneration":1,"replicas":1,"updatedReplicas":1,"readyReplicas":1}}'
+        receipt = self.root / 'volumes/installed-software/host-release.json'
+        task = '''root="$1" fixture_node="$2" image="$3" pods="$4" task_id="$5" publication="$6"
+deployment="$root/source.json"
+checkpoint="$root/state/host-source-template.json"
+fixture_template='{"metadata":{"uid":"fixture","resourceVersion":"1","generation":1},"spec":{"template":{"image":"previous"}},"status":{"observedGeneration":1,"replicas":1,"updatedReplicas":1,"readyReplicas":1}}'
+if [[ -f "$checkpoint" ]]; then
+  jq --arg image "$image" '.spec.template.image = $image' <<< "$fixture_template" > "$deployment"
+else
+  printf '%s' "$fixture_template" > "$deployment"
+fi
 LIVEPEER_UPGRADE_JOB=upgrade-fixture
 lock_installation() { :; }
 check_host_upgrade_paths() { :; }
+sleep() { SECONDS=$((SECONDS + 300)); }
 timeout() {
   case "$*" in
     *"containers list") printf 'CONTAINER IMAGE RUNTIME\nsandbox example.io/smoke io.containerd.runsc.v1\n';;
@@ -824,14 +833,17 @@ timeout() {
     *) return 1;;
   esac
 }
-install_gvisor() { echo gvisor; }
+install_gvisor() {
+  jq -e '.spec.template.image == "previous"' "$deployment" >/dev/null
+  echo gvisor
+}
 install_flux() { echo flux; }
 copy_templates() { :; }
 apply_flux() { echo controllers; }
 render_template() { :; }
 wait_traefik_release() { echo traefik; }
 gvisor_smoke_test() { echo smoke; }
-record_host_release() { echo receipt; }
+record_host_release() { echo receipt; echo verified > "$root/volumes/installed-software/host-release.json"; }
 install() { :; }
 atomic_binary() { :; }
 atomic_write() { cat > "$1"; }
@@ -843,30 +855,81 @@ kube() {
     "get nodes "*) printf '%s' '{"items":[{"status":{"nodeInfo":{"kubeletVersion":"v1.37.2+k3s1"},"conditions":[{"type":"Ready","status":"True"}]}}]}';;
     "get pods -A -o json") printf '%s' "$pods";;
     "-n livepeer delete pod/livepeer-gvisor-smoke "*) :;;
-    *"-n flux-system get deployment livepeer-http-source -o json") printf '%s' "$fixture_template";;
+    *"-n flux-system get deployment livepeer-http-source -o json") cat "$deployment";;
     *"-n flux-system get pods -l app=livepeer-http-source -o json") jq -nc --arg image "$image" '{items:[{metadata:{name:"source"},spec:{containers:[{image:$image}]},status:{conditions:[{type:"Ready",status:"True"}]}}]}';;
-    "-n flux-system patch deployment livepeer-http-source "*"--dry-run=server -o json") printf '%s' "$fixture_template";;
-    "-n flux-system patch deployment livepeer-http-source "*) echo runtime;;
-    *"get --raw="*"/proxy/published") :;;
+    "-n flux-system patch deployment livepeer-http-source "*"--dry-run=server -o json")
+      jq --arg image "$image" '.spec.template.image = $image' "$deployment";;
+    "-n flux-system patch deployment livepeer-http-source --type=strategic "*)
+      jq --arg image "$image" '.spec.template.image = $image' <<< "$fixture_template" > "$deployment"
+      echo runtime;;
+    "-n flux-system patch deployment livepeer-http-source --type=json "*)
+      jq -e --argjson patch "$8" '
+        select($patch[0].value == .metadata.uid and $patch[1].value == .spec.template) |
+        .spec.template = $patch[2].value
+      ' "$deployment" > "$deployment.rollback"
+      mv "$deployment.rollback" "$deployment";;
+    "-n flux-system rollout status deployment/livepeer-http-source "*) :;;
+    *"get --raw="*"/proxy/published") [[ "$publication" == ready ]];;
     *) echo "unexpected kube call: $*" >&2; return 1;;
   esac
 }
 upgrade_host_components "$root" "$fixture_node" v1.37.2+k3s1 "$image" ''
 '''
         active = json.dumps({'items': [{'spec': {'runtimeClassName': 'gvisor'}, 'status': {'phase': 'Running'}}]})
-        result = self.shell(task, str(self.root), node, image, active, '')
+        result = self.shell(task, str(self.root), node, image, active, '', 'ready')
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('waiting for gVisor pods to drain', result.stderr)
         self.assertEqual(result.stdout, '')
-        result = self.shell(task, str(self.root), node, image, '{"items":[]}', 'sandbox')
+        result = self.shell(task, str(self.root), node, image, '{"items":[]}', 'sandbox', 'ready')
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('waiting for host runsc tasks to stop', result.stderr)
         self.assertEqual(result.stdout, '')
-        result = self.shell(task, str(self.root), node, image, '{"items":[]}', '')
+        result = self.shell(task, str(self.root), node, image, '{"items":[]}', '', 'failed')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('replacement HTTP source failed to publish', result.stderr)
+        self.assertEqual(json.loads((self.root / 'source.json').read_text())['spec']['template'], {'image': 'previous'})
+        self.assertFalse((self.root / 'state/host-source-template.json').exists())
+        self.assertFalse(receipt.exists())
+
+        (self.root / 'state/host-source-template.json').write_text(json.dumps({
+            'uid': 'fixture', 'previous': {'image': 'previous'}, 'attempted': {'image': image},
+        }))
+        result = self.shell(task, str(self.root), node, image, '{"items":[]}', '', 'ready')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines(), [
             'gvisor', 'flux', 'controllers', 'traefik', 'smoke', 'runtime', 'receipt',
         ])
+        self.assertTrue(receipt.exists())
+
+    def test_http_source_recovers_only_the_attempt_recorded_in_its_checkpoint(self):
+        previous, attempted = {'image': 'previous'}, {'image': 'attempted'}
+        checkpoint = self.root / 'host-source-template.json'
+        task = '''checkpoint="$1" fixture="$2"
+kube() {
+  case "$*" in
+    "-n flux-system get deployment livepeer-http-source -o json") printf '%s' "$fixture";;
+    "-n flux-system patch deployment livepeer-http-source --type=json "*) printf '%s' "$8";;
+    "-n flux-system rollout status deployment/livepeer-http-source "*) :;;
+    *) return 1;;
+  esac
+}
+restore_http_source "$checkpoint"
+'''
+        for uid, template in [('original', attempted), ('new-uid', attempted), ('original', {'image': 'edited'})]:
+            with self.subTest(uid=uid, template=template):
+                checkpoint.write_text(json.dumps({'uid': 'original', 'previous': previous, 'attempted': attempted}))
+                deployment = json.dumps({'metadata': {'uid': uid}, 'spec': {'template': template}})
+                result = self.shell(task, str(checkpoint), deployment)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse(checkpoint.exists())
+                if uid == 'original' and template == attempted:
+                    self.assertEqual(json.loads(result.stdout), [
+                        {'op': 'test', 'path': '/metadata/uid', 'value': 'original'},
+                        {'op': 'test', 'path': '/spec/template', 'value': attempted},
+                        {'op': 'replace', 'path': '/spec/template', 'value': previous},
+                    ])
+                else:
+                    self.assertEqual(result.stdout, '')
 
     def test_repair_receipt_requires_a_timestamp_later_than_cutoff(self):
         (self.root / 'bin').mkdir()

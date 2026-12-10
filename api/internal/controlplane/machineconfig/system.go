@@ -75,7 +75,11 @@ func kustomize(resources ...string) []byte {
 
 // addSystemWorkloads defines independent inventories for management workloads.
 func addSystemWorkloads(files map[string][]byte, m Desired) error {
-	if m.HostUpgrade {
+	// Keep the retry sidecar paired with the emitted Plan, including a held Plan.
+	_, hostPlan, _ := strings.Cut(string(files["upgrade-plan/plan.yaml"]), "\nmetadata: {name: livepeer-host-components, namespace: system-upgrade}\n")
+	_, imageField, _ := strings.Cut(hostPlan, "\n    image: '")
+	image, _, quoted := strings.Cut(imageField, "'\n")
+	if quoted && ValidConnectorImage(image) {
 		const controller = "system/upgrade-controller/kustomization.yaml"
 		files[controller] = append(files[controller], fmt.Sprintf(`- target:
     kind: Deployment
@@ -97,7 +101,7 @@ func addSystemWorkloads(files map[string][]byte, m Desired) error {
     - op: add
       path: /spec/template/spec/tolerations/-
       value: {key: node.kubernetes.io/unschedulable, effect: NoSchedule, operator: Exists}
-`, m.RuntimeImage)...)
+`, image)...)
 	}
 	for _, prefix := range []string{"", "terminal-cleanup/"} {
 		if files[prefix+"runtime.json"] == nil {

@@ -54,3 +54,48 @@ func TestPublishedK3sPlan(t *testing.T) {
 		})
 	}
 }
+
+func TestUnpairedRuntimeDoesNotIssueAutomaticK3sPlan(t *testing.T) {
+	current := "v1.37.2+k3s1"
+	manager := New(Config{
+		K3sRelease:      "v1.37.3+k3s1",
+		K3sUpgradeImage: "rancher/k3s-upgrade@sha256:" + strings.Repeat("c", 64),
+		RuntimeImage:    "registry.invalid/runtime@sha256:" + strings.Repeat("a", 64),
+		RuntimeDigest:   "sha256:" + strings.Repeat("b", 64),
+	}, Dependencies{})
+	machine := Machine{NodeID: strings.Repeat("a", 26), K3sVersion: current}
+	now := time.Now()
+	desired := manager.Render(machine, InitialState(false), nil, Observation{
+		Report: Report{K3sVersion: current, ObservedAt: now}, ReportAt: now,
+	})
+	if !desired.K3sObserved || desired.K3sVersion != current || desired.K3sUpgrade || desired.HostUpgrade ||
+		!strings.Contains(upgradePlan(desired), "operator: DoesNotExist") {
+		t.Fatal("an unpaired Runtime must keep the observed version and disable the automatic plan")
+	}
+
+	pairedConfig := manager.config
+	pairedConfig.RuntimeDigest = "sha256:" + strings.Repeat("a", 64)
+	paired := New(pairedConfig, Dependencies{}).Render(machine, InitialState(false), nil, Observation{
+		Report: Report{K3sVersion: current, ObservedAt: now}, ReportAt: now,
+	})
+	if !paired.K3sUpgrade {
+		t.Fatal("the paired release must issue the automatic plan")
+	}
+	state := InitialState(false)
+	state.HeldUpgradePlan = upgradePlan(paired)
+	unpairedConfig := manager.config
+	unpairedConfig.RuntimeImage = "registry.invalid/runtime@sha256:" + strings.Repeat("c", 64)
+	held := New(unpairedConfig, Dependencies{}).Render(machine, state, nil, Observation{})
+	data, _, err := Build(held)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := archiveFiles(t, data)
+	controller := files["system/upgrade-controller/kustomization.yaml"]
+	if files["upgrade-plan/plan.yaml"] != state.HeldUpgradePlan ||
+		!strings.Contains(controller, "image: '"+paired.RuntimeImage+"'") ||
+		!strings.Contains(controller, "node.kubernetes.io/unschedulable") ||
+		strings.Contains(controller, held.RuntimeImage) {
+		t.Fatal("a held plan must retain the verified retry image and cordon toleration")
+	}
+}

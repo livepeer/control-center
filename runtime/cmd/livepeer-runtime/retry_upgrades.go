@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -61,14 +62,9 @@ func retryUpgradePlan(ctx context.Context, kube *transport.Kube, name string) er
 		hash == "" || plan.Metadata.ResourceVersion == "" || plan.Status.LatestVersion != strings.ReplaceAll(plan.Spec.Version, "+", "-") {
 		return nil
 	}
-	failed := false
-	for _, c := range plan.Status.Conditions {
-		if c.Type == "Complete" && c.Status == "False" && c.Reason == "JobFailed" {
-			failed = true
-			break
-		}
-	}
-	if !failed {
+	if !slices.ContainsFunc(plan.Status.Conditions, func(c transport.Condition) bool {
+		return c.Type == "Complete" && c.Status == "False" && c.Reason == "JobFailed"
+	}) {
 		return nil
 	}
 

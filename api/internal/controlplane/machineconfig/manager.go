@@ -129,12 +129,12 @@ func (s *Manager) Render(m Machine, state State, exposure *Exposure, o Observati
 		TelemetryEnabled: s.config.Telemetry, TelemetryAppLogs: s.config.TelemetryAppLogs, TelemetryMaxBody: s.config.TelemetryMaxBody}
 	r, at, e := o.Report, o.ReportAt, o.ReportError
 	if !m.Terminal && s.config.K3sRelease != "" {
+		d.HostUpgrade = ValidConnectorImage(d.RuntimeImage) && strings.HasSuffix(d.RuntimeImage, "@"+s.config.RuntimeDigest)
 		d.K3sUpgradeImage = s.config.K3sUpgradeImage
 		if _, valid := k3sVersionParts(r.K3sVersion); e == nil && valid && !r.ClockUncertain && time.Since(ObservationTime(r, at)) <= s.config.StatusTTL {
 			d.K3sObserved = true
-			d.K3sVersion, d.K3sUpgrade = planK3sVersion(r.K3sVersion, s.config.K3sRelease, state.K3sUpgradeTarget)
+			d.K3sVersion, d.K3sUpgrade = planK3sVersion(r.K3sVersion, s.config.K3sRelease, state.K3sUpgradeTarget, d.HostUpgrade)
 		}
-		d.HostUpgrade = ValidConnectorImage(d.RuntimeImage) && strings.HasSuffix(d.RuntimeImage, "@"+s.config.RuntimeDigest)
 		d.HostReceiptKey = acceptedHostReceipt(d, r.Software)
 		d.HostUpgraded = d.HostReceiptKey != ""
 		if d.K3sObserved {
