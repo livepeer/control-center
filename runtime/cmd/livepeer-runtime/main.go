@@ -274,9 +274,7 @@ func httpSource(ctx context.Context, args []string) error {
 	handler.HandleFunc("/published", func(w http.ResponseWriter, _ *http.Request) {
 		if _, published := source.Desired(); !published {
 			w.WriteHeader(http.StatusServiceUnavailable)
-			return
 		}
-		w.WriteHeader(http.StatusOK)
 	})
 	err = serve(ctx, *listen, handler, func(ctx context.Context) {
 		ticker := time.NewTicker(*interval)

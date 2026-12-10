@@ -23,9 +23,7 @@ check_install_ancestors() {
   IFS=/ read -r -a parts <<< "${INSTALL_DIR#/}"
   for part in "${parts[@]}"; do
     directory=${directory%/}/$part
-    if [[ -e "$directory" || -L "$directory" ]]; then
-      require_host_path "$directory"
-    fi
+    [[ ! -e "$directory" && ! -L "$directory" ]] || require_host_path "$directory"
   done
 }
 

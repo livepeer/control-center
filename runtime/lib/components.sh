@@ -129,14 +129,13 @@ apply_flux() {
 
 invalidate_host_release() {
   local receipt="$INSTALL_DIR/volumes/installed-software/host-release.json" previous updated
-  if [[ -f "$receipt" ]]; then
-    previous=$(cat -- "$receipt")
-    if updated=$(jq -ec 'select(type == "object") | .invalidated = true' <<< "$previous"); then
-      atomic_write "$receipt" 0644 <<< "$updated"
-    else
-      rm -- "$receipt"
-      sync -- "${receipt%/*}"
-    fi
+  [[ -f "$receipt" ]] || return 0
+  previous=$(cat -- "$receipt")
+  if updated=$(jq -ec 'select(type == "object") | .invalidated = true' <<< "$previous"); then
+    atomic_write "$receipt" 0644 <<< "$updated"
+  else
+    rm -- "$receipt"
+    sync -- "${receipt%/*}"
   fi
 }
 
@@ -172,10 +171,9 @@ check_host_upgrade_paths() {
   for part in state state/install-dir bin bin/k3s credentials credentials/node-id config config/kubeconfig.yaml \
     download download/gvisor "download/gvisor/$GVISOR_VERSION" download/flux "download/flux/$FLUX_VERSION" \
     runtimes runtimes/gvisor manifests manifests/flux logs k3s k3s/server k3s/server/manifests volumes volumes/installed-software; do
-    if [[ -e "$INSTALL_DIR/$part" || -L "$INSTALL_DIR/$part" ]]; then
-      require_host_path "$INSTALL_DIR/$part"
-    fi
+    [[ ! -e "$INSTALL_DIR/$part" && ! -L "$INSTALL_DIR/$part" ]] || require_host_path "$INSTALL_DIR/$part"
   done
+  [[ -f "$INSTALL_DIR/bin/k3s" ]] || die 'K3s binary is missing'
 }
 
 require_current_host_plan() {

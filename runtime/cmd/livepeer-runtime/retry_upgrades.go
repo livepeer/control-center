@@ -72,11 +72,8 @@ func retryUpgradePlan(ctx context.Context, kube *transport.Kube, name string) er
 		Items []json.RawMessage `json:"items"`
 	}
 	selector := "upgrade.cattle.io/plan=" + name + ",plan.upgrade.cattle.io/" + name + "=" + hash
-	if err := kube.Request(ctx, http.MethodGet, upgradeJobAPI+"?labelSelector="+url.QueryEscape(selector), nil, &jobs); err != nil {
+	if err := kube.Request(ctx, http.MethodGet, upgradeJobAPI+"?labelSelector="+url.QueryEscape(selector), nil, &jobs); err != nil || len(jobs.Items) != 0 {
 		return err
-	}
-	if len(jobs.Items) != 0 {
-		return nil
 	}
 	// SUC deduplicates reconciliation by resource version. Advance it only
 	// while the failed Plan has no Job, leaving the release hash unchanged.

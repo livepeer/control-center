@@ -805,6 +805,33 @@ install_gvisor
                 generations.extend((damaged, installed))
         self.assertTrue(all(path.exists() for path in generations))
 
+    def test_k3s_prepare_requires_root_control_of_installation_path(self):
+        ancestor = self.root / 'parent'
+        install = ancestor / 'installation'
+        binary = install / 'bin/k3s'
+        binary.parent.mkdir(parents=True)
+        binary.touch()
+        task = '''unsafe_path=$2 unsafe_permissions=$3
+stat() {
+  if [[ "${@: -1}" == "$unsafe_path" ]]; then printf '%s\n' "$unsafe_permissions"
+  else printf '0 755\n'; fi
+}
+INSTALL_DIR=$1 check_host_upgrade_paths
+'''
+        result = self.shell(task, str(install), '', '')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for path, permissions in ((ancestor, '0 775'), (binary.parent, '0 777'), (binary, '1000 755')):
+            with self.subTest(path=path, permissions=permissions):
+                result = self.shell(task, str(install), str(path), permissions)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f'installation path must be controlled by root: {path}', result.stderr)
+        target = binary.with_name('other-k3s')
+        binary.rename(target)
+        binary.symlink_to(target)
+        result = self.shell(task, str(install), '', '')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f'installation path is a symlink: {binary}', result.stderr)
+
     def test_host_components_wait_for_sandboxes_and_record_after_rollout(self):
         node = 'a' * 26
         image = 'registry.invalid/livepeer/runtime@sha256:' + 'f' * 64

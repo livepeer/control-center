@@ -1,6 +1,9 @@
 package machineconfig
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -43,6 +46,14 @@ func TestPublishedK3sPlan(t *testing.T) {
 				(strings.Contains(plan, "plan.upgrade.cattle.io/livepeer-k3s: '"+upgradeCompletionHash(release)+"'") != tc.automatic) {
 				t.Fatal("plan must use the pinned image and require K3s completion only for automatic upgrades")
 			}
+			if strings.Contains(k3sPlan, "  prepare:") != tc.automatic ||
+				tc.automatic && (!strings.Contains(k3sPlan, "prepare: {image: \""+desired.RuntimeImage+"\",") ||
+					!strings.Contains(k3sPlan, "command: [/usr/local/bin/livepeer-runtime, host-upgrade], args: [\""+machine.InstallDir+"\"]")) {
+				t.Fatal("only a paired automatic K3s plan should check the installation in its prepare container")
+			}
+			if strings.Contains(k3sPlan, "command: [/bin/sh, -ec]") != tc.automatic {
+				t.Fatal("automatic K3s upgrades must verify the selected process before replacing its binary")
+			}
 			if tc.automatic && tc.observed != release {
 				observation.Report.K3sVersion = release
 				state.K3sUpgradeTarget = release
@@ -50,6 +61,44 @@ func TestPublishedK3sPlan(t *testing.T) {
 				if Digest(finished) != Digest(desired) {
 					t.Fatal("observing the completed upgrade changed the workload digest")
 				}
+			}
+		})
+	}
+}
+
+func TestK3sUpdaterUsesEnrolledService(t *testing.T) {
+	const install = "/opt/livepeer"
+	const binary = install + "/bin/k3s"
+	const updater = `
+get_k3s_process_info() { K3S_PID=42; K3S_BIN_PATH=$TEST_BINARY; }
+grep() { printf '%s\n' "$TEST_CGROUP" | command grep -Eq "$2"; }
+fatal() { echo "$*" >&2; exit 1; }
+replace_binary() { echo replaced; }
+kill_k3s_process() { echo restarted; }
+`
+	updaterPath := filepath.Join(t.TempDir(), "upgrade.sh")
+	if err := os.WriteFile(updaterPath, []byte(updater), 0600); err != nil {
+		t.Fatal(err)
+	}
+	script := strings.Replace(k3sUpgradeCommand, ". /bin/upgrade.sh", `. "$TEST_UPDATER"`, 1)
+	for _, tc := range []struct {
+		name, selected, cgroup string
+		allowed                bool
+	}{
+		{"enrolled service", binary, "0::/system.slice/livepeer-k3s.service", true},
+		{"different selected path", "/srv/legacy/bin/k3s", "0::/system.slice/livepeer-k3s.service", false},
+		{"different service", binary, "0::/system.slice/k3s.service", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := exec.Command("/bin/sh", "-ec", script, "livepeer-k3s", install)
+			cmd.Env = append(os.Environ(), "TEST_UPDATER="+updaterPath, "TEST_BINARY="+tc.selected, "TEST_CGROUP="+tc.cgroup)
+			output, err := cmd.CombinedOutput()
+			if tc.allowed {
+				if err != nil || string(output) != "replaced\nrestarted\n" {
+					t.Fatalf("enrolled upgrade failed: %v\n%s", err, output)
+				}
+			} else if err == nil || string(output) != "unexpected K3s service or binary\n" {
+				t.Fatalf("updater reached a different service or binary: %v\n%s", err, output)
 			}
 		})
 	}

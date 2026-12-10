@@ -10,10 +10,8 @@ import (
 	"github.com/livepeer/control-center/api/internal/controlplane/tunnel"
 )
 
-// The published API build sets this to the K3s pin in bootstrap-livepeer.sh.
-var buildK3sRelease string
-var buildK3sUpgradeImage string
-var buildRuntimeDigest string
+// The published API build embeds the K3s pins and the paired Runtime digest.
+var buildK3sRelease, buildK3sUpgradeImage, buildRuntimeDigest string
 
 func (s *Server) newConfigurationManager() *machineconfig.Manager {
 	p := s.params

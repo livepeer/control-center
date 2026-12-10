@@ -10,6 +10,14 @@ import (
 )
 
 const hostReceiptTimeLayout = "2006-01-02T15:04:05.000000000Z"
+// Check the pinned updater's process selection before it opens the installed binary.
+const k3sUpgradeCommand = `expected=$1/bin/k3s; shift
+. /bin/upgrade.sh
+get_k3s_process_info
+[ "$K3S_BIN_PATH" = "$expected" ] &&
+  grep -Eq '/livepeer-k3s\.service(/|$)' "/host/proc/$K3S_PID/cgroup" || fatal 'unexpected K3s service or binary'
+replace_binary
+kill_k3s_process`
 
 func hostRepairAfter(m Desired) string {
 	release, at, _ := strings.Cut(m.State.HostRepairKey, "@")
@@ -36,13 +44,11 @@ func hostRepairKey(m Desired, report Report) string {
 		return item.Scope == "installed" && (item.Component == "host-components-missing" ||
 			item.Version != release && (item.Component == "host-components" || item.Component == "host-components-repair"))
 	})
-	if key != "" || missing {
-		if strings.HasPrefix(m.State.HostReceiptKey, release+"@") {
-			key = max(key, m.State.HostReceiptKey)
-		}
-		if missing && report.HostUpgradeHash == upgradeCompletionHash(hostJobVersion(m)) && !report.ObservedAt.IsZero() {
-			key = max(key, release+"@"+report.ObservedAt.UTC().Format(hostReceiptTimeLayout))
-		}
+	if (key != "" || missing) && strings.HasPrefix(m.State.HostReceiptKey, release+"@") {
+		key = max(key, m.State.HostReceiptKey)
+	}
+	if missing && report.HostUpgradeHash == upgradeCompletionHash(hostJobVersion(m)) && !report.ObservedAt.IsZero() {
+		key = max(key, release+"@"+report.ObservedAt.UTC().Format(hostReceiptTimeLayout))
 	}
 	_, at, _ := strings.Cut(key, "@")
 	if at > hostRepairAfter(m) {
@@ -90,6 +96,11 @@ func upgradePlan(m Desired) string {
 	k3sDependency := ""
 	if m.K3sUpgrade {
 		k3sDependency = fmt.Sprintf("\n      plan.upgrade.cattle.io/livepeer-k3s: '%s'", upgradeCompletionHash(m.K3sVersion))
+		plan += fmt.Sprintf(`    command: [/bin/sh, -ec]
+    args: [%q, livepeer-k3s, %q]
+  prepare: {image: %q, securityContext: {privileged: true, runAsUser: 0},
+    command: [/usr/local/bin/livepeer-runtime, host-upgrade], args: [%q]}
+`, k3sUpgradeCommand, m.InstallDir, m.RuntimeImage, m.InstallDir)
 	}
 	return plan + fmt.Sprintf(`---
 apiVersion: upgrade.cattle.io/v1
