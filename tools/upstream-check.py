@@ -119,9 +119,11 @@ class Component:
 # a pattern misses would silently leave the bundled Traefik checked instead.
 
 TRAEFIK_CONFIG = 'runtime/config/traefik.yaml'
-# Where else a HelmChartConfig could reach machines: the bootstrap's manifests
-# and the machine bundle that Flux applies.
+# Where else Traefik could be configured or replaced on machines: the
+# bootstrap's files and the machine bundle that Flux applies. No file there but
+# traefik.yaml may hold a HelmChartConfig or name a Traefik image.
 HELM_CONFIG_DIRECTORIES = ('runtime', 'api/internal/controlplane/machineconfig')
+OTHER_TRAEFIK = re.compile(rb'HelmChartConfig|(?<![\w.-])(?:[\w.-]+/)*traefik(?::v?\d|@sha256:)')
 # The HelmChartConfig spec fields that K3s reads; valuesSecrets would bring
 # values this check cannot see.
 SPEC_KEYS = {'valuesContent', 'failurePolicy'}
@@ -174,21 +176,37 @@ def _load(text, what):
         raise CheckError(f'{what} is not valid YAML: ' + ' '.join(str(error).split())) from error
 
 
+def _files(root, directories):
+    """The files under directories: those git tracks in a checkout, so that
+    build output and caches do not count, or else every file."""
+    try:
+        listed = subprocess.run(['git', '-C', str(root), 'ls-files', '-z', '--', *directories],
+                                capture_output=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        listed = None
+    if listed and listed.returncode == 0 and (root / '.git').exists():
+        return [root / name for name in sorted(filter(None, listed.stdout.decode().split('\0')))]
+    return sorted(path for directory in directories for path in (root / directory).rglob('*'))
+
+
 def read_traefik(root):
     """The Traefik tag that runtime/config/traefik.yaml sets and its line, or
     None when it sets no image, so K3s's bundled Traefik runs.
 
     The file must hold the one HelmChartConfig that K3s applies to its Traefik
-    chart, traefik in kube-system, and no other file may hold one. Anything
+    chart, traefik in kube-system. No other file that reaches machines may hold
+    a HelmChartConfig or name a Traefik image. Anything
     else that it does to the image stops the check: values from elsewhere, an
     image that is not a mapping, a key the chart does not have, a repository
     that is not Traefik, or a tag that is missing or not a version.
     """
-    for directory in HELM_CONFIG_DIRECTORIES:
-        for path in sorted((root / directory).rglob('*.y*ml')):
-            name = path.relative_to(root).as_posix()
-            if name != TRAEFIK_CONFIG and 'HelmChartConfig' in path.read_text(errors='replace'):
-                raise CheckError(f'{name} has a HelmChartConfig; this check reads Traefik\'s only from {TRAEFIK_CONFIG}')
+    for path in _files(root, HELM_CONFIG_DIRECTORIES):
+        name = path.relative_to(root).as_posix()
+        if name != TRAEFIK_CONFIG and path.is_file() and not path.is_symlink():
+            found = OTHER_TRAEFIK.search(path.read_bytes())
+            if found:
+                raise CheckError(f'{name} has {found[0].decode(errors="replace")}; this check reads Traefik\'s '
+                                 f'image only from {TRAEFIK_CONFIG}')
     documents, nodes = _load((root / TRAEFIK_CONFIG).read_text(), TRAEFIK_CONFIG)
     configs = [(document, node) for document, node in zip(documents, nodes)
                if isinstance(document, dict) and document.get('kind') == 'HelmChartConfig']
@@ -276,7 +294,8 @@ BUNDLED = {
 }
 K3S_IMAGES = 'scripts/airgap/image-list.txt'
 BUNDLED_IMAGE = re.compile(r'^docker\.io/rancher/([a-z0-9.-]+):(\S+)$', re.M)
-FLUX_COMPONENTS = re.compile(r'--components ([a-z,-]+)')
+FLUX_COMPONENTS = re.compile(r'--components[ =]([a-z,-]+)')
+FLUX_EXTRA = re.compile(r'--components-extra[ =]([a-z,-]+)')
 
 
 # Versions -------------------------------------------------------------------
@@ -554,10 +573,13 @@ def read_pins(root=ROOT):
 
 
 def flux_controllers(root=ROOT):
-    found = FLUX_COMPONENTS.findall((root / BOOTSTRAP).read_text())
+    """The controllers that `flux install` deploys: its --components list and
+    any --components-extra."""
+    text = _uncomment((root / BOOTSTRAP).read_text())
+    found = FLUX_COMPONENTS.findall(text)
     if len(found) != 1:
         raise CheckError(f'{BOOTSTRAP}: expected one flux install --components list')
-    return found[0].split(',')
+    return list(dict.fromkeys(name for names in found + FLUX_EXTRA.findall(text) for name in names.split(',') if name))
 
 
 def bundled_pins(upstream, k3s, traefik_pinned):
@@ -739,7 +761,7 @@ def evaluate(pins, found):
 
 def _releases(upstream, repository):
     releases = []
-    for release in upstream.json(f'/repos/{repository}/releases?per_page=100', pages=1):
+    for release in upstream.json(f'/repos/{repository}/releases?per_page=100'):
         version = parse_version(release.get('tag_name') or '')
         if version and not version.pre and not release.get('draft') and not release.get('prerelease'):
             releases.append((version, release['tag_name'], (release.get('published_at') or '')[:10]))

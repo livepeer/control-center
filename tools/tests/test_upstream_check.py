@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import re
 import shutil
+import subprocess
 import tempfile
 import unittest
 import unittest.mock
@@ -241,13 +242,40 @@ class PinTests(unittest.TestCase):
             for label, text in not_pinned.items():
                 with self.subTest(label):
                     self.assertEqual(traefik(text), [])
-            # No other file may configure Traefik's chart.
+            # No other file may configure Traefik's chart or run another Traefik image.
             path.write_text(TRAEFIK_PIN)
-            other = root / 'api/internal/controlplane/machineconfig/templates/system/traefik-config.yaml'
-            other.parent.mkdir(parents=True, exist_ok=True)
-            other.write_text(TRAEFIK_PIN)
-            with self.assertRaisesRegex(CheckError, 'traefik-config.yaml has a HelmChartConfig'):
-                upstream_check.read_pins(root)
+            for name, text, found in [
+                    ('api/internal/controlplane/machineconfig/templates/system/traefik-config.yaml', TRAEFIK_PIN,
+                     'HelmChartConfig'),
+                    ('runtime/manifests/traefik.json', '{"kind": "HelmChartConfig"}', 'HelmChartConfig'),
+                    ('runtime/manifests/proxy.yaml', 'containers:\n- image: docker.io/library/traefik:v3.8.1\n',
+                     'docker.io/library/traefik:v'),
+                    ('api/internal/controlplane/machineconfig/ingress.go', 'const image = "traefik@sha256:abc"\n',
+                     'traefik@sha256:')]:
+                with self.subTest(name):
+                    other = root / name
+                    other.parent.mkdir(parents=True, exist_ok=True)
+                    other.write_text(text)
+                    with self.assertRaisesRegex(CheckError, re.escape(f'{name} has {found}')):
+                        upstream_check.read_pins(root)
+                    other.unlink()
+            # In a checkout only tracked files count, not caches or build output.
+            if shutil.which('git'):
+                subprocess.run(['git', 'init', '-q', str(root)], check=True)
+                subprocess.run(['git', '-C', str(root), 'add', '-A'], check=True)
+                cache = root / 'runtime/tests/__pycache__/test_bootstrap.pyc'
+                cache.parent.mkdir(parents=True, exist_ok=True)
+                cache.write_bytes(b'image: traefik:v3.8.1')
+                self.assertEqual(len(traefik(TRAEFIK_PIN)), 1)
+                subprocess.run(['git', '-C', str(root), 'add', '-f', str(cache)], check=True)
+                with self.assertRaisesRegex(CheckError, 'test_bootstrap.pyc has traefik:v'):
+                    traefik(TRAEFIK_PIN)
+                subprocess.run(['git', '-C', str(root), 'rm', '-q', '--cached', str(cache)], check=True)
+                cache.unlink()
+            # Words such as Traefik's CRD group are not an image.
+            other = root / 'api/internal/controlplane/machineconfig/ingress.go'
+            other.write_text('apiVersion: traefik.io/v1alpha1\nkind: IngressRoute\n')
+            self.assertEqual(len(traefik(TRAEFIK_PIN)), 1)
             other.unlink()
             # The line is the tag's, also where a merge key brings it.
             self.assertEqual(traefik(read['a merge key']), [('v3.7.21', 7)])
@@ -334,6 +362,40 @@ class VersionTests(unittest.TestCase):
             + 'docker.io/rancher/mirrored-coredns-coredns:1.14.7\n'
         self.assertEqual(sorted(pin.label for pin in upstream_check.bundled_pins(fake, k3s, True)),
                          ['CoreDNS 1.14.7', 'local-path-provisioner v0.0.37', 'metrics-server v0.9.0'])
+
+    def test_flux_installs_its_components_and_any_extra(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pinned_tree(Path(directory))
+            path = root / upstream_check.BOOTSTRAP
+            original = path.read_text()
+            line = next(line for line in original.splitlines() if '--components ' in line)
+            for flags, expected in [
+                    ('--components source-controller,kustomize-controller', ['source-controller', 'kustomize-controller']),
+                    ('--components=source-controller', ['source-controller']),
+                    ('--components source-controller --components-extra image-reflector-controller,image-automation-controller',
+                     ['source-controller', 'image-reflector-controller', 'image-automation-controller']),
+                    ('--components-extra=image-reflector-controller --components=source-controller',
+                     ['source-controller', 'image-reflector-controller'])]:
+                with self.subTest(flags):
+                    path.write_text(original.replace(line, '    ' + flags + ' --export > flux.yaml'))
+                    self.assertEqual(upstream_check.flux_controllers(root), expected)
+            for flags in ['--components-extra image-reflector-controller', '--components a --components b']:
+                with self.subTest(flags), self.assertRaisesRegex(CheckError, 'expected one flux install --components list'):
+                    path.write_text(original.replace(line, '    ' + flags + ' --export > flux.yaml'))
+                    upstream_check.flux_controllers(root)
+
+    def test_every_release_page_is_read(self):
+        fake, read = FakeUpstream(), []
+        original = fake.json
+
+        def json(url, pages=upstream_check.MAX_PAGES):
+            if urlsplit(url).path.endswith('/releases'):
+                read.append(pages)
+            return original(url, pages)
+        fake.json = json
+        upstream_check.check(fake)
+        self.assertTrue(read)
+        self.assertEqual(set(read), {upstream_check.MAX_PAGES})
 
     def test_every_flux_controller_must_be_read(self):
         flux = next(pin for pin in upstream_check.read_pins(ROOT) if pin.component.name == 'Flux')
