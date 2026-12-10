@@ -15,27 +15,15 @@ RUN set -eu; \
     chown -R root:root /opt/grafana-plugins; \
     chmod -R a+rX,go-w /opt/grafana-plugins
 COPY deploy/grafana/provisioning /etc/grafana/provisioning
-# Console sign-in has its own data sources and the same dashboards.
-COPY deploy/grafana/provisioning-console /etc/grafana/provisioning-console
-COPY deploy/grafana/provisioning/dashboards /etc/grafana/provisioning-console/dashboards
 COPY deploy/grafana/dashboards /etc/grafana/dashboards
 COPY --chmod=0755 deploy/grafana/entrypoint.sh /usr/local/bin/grafana-entrypoint
-# The entrypoint chooses the one login this deployment uses, Cloudflare Access
-# or the console's own sign-in, and refuses to start without its settings.
-# The Access settings below apply only when it switches that login on.
+# The entrypoint switches on the one login, the console's own sign-in, and
+# refuses to start without its settings. Every other login stays off.
 ENV GF_PATHS_PLUGINS=/opt/grafana-plugins \
     GF_PATHS_PROVISIONING=/etc/grafana/provisioning \
     GF_PATHS_DATA=/var/lib/grafana \
     GF_LOG_MODE=console \
     GF_AUTH_JWT_ENABLED=false \
-    GF_AUTH_JWT_HEADER_NAME=Cf-Access-Jwt-Assertion \
-    GF_AUTH_JWT_EMAIL_CLAIM=email \
-    GF_AUTH_JWT_USERNAME_CLAIM=email \
-    GF_AUTH_JWT_AUTO_SIGN_UP=true \
-    GF_AUTH_JWT_CACHE_TTL=60m \
-    GF_AUTH_JWT_ROLE_ATTRIBUTE_PATH="'Editor'" \
-    GF_AUTH_JWT_ROLE_ATTRIBUTE_STRICT=true \
-    GF_AUTH_JWT_URL_LOGIN=false \
     GF_AUTH_DISABLE_LOGIN_FORM=true \
     GF_AUTH_BASIC_ENABLED=false \
     GF_AUTH_ANONYMOUS_ENABLED=false \

@@ -79,13 +79,17 @@ func TestIngressUsesOrchestratorService(t *testing.T) {
 // Exercise the generated rules and middleware with the actual pinned Traefik
 // process. Only Kubernetes resource discovery is replaced by the file provider.
 func TestTraefikIngressRoutingAndAuthentication(t *testing.T) {
+	tag, _, _ := strings.Cut(readTraefikBootstrapValues(t).Image.Tag, "@")
+	if tag == "" {
+		t.Fatal("missing Traefik image tag in bootstrap values")
+	}
 	binary := os.Getenv("TRAEFIK_BINARY")
 	if binary == "" {
-		t.Skip("set TRAEFIK_BINARY to Traefik 3.7.15 (bundled with K3s v1.37.2+k3s1)")
+		t.Skipf("set TRAEFIK_BINARY to Traefik %s", tag)
 	}
 	version, err := exec.CommandContext(t.Context(), binary, "version").CombinedOutput()
-	if err != nil || !strings.Contains(string(version), "3.7.15") {
-		t.Fatal("incorrect Traefik fixture", err)
+	if err != nil || !strings.Contains(string(version), strings.TrimPrefix(tag, "v")) {
+		t.Fatalf("expected Traefik %s, got %q (%v)", tag, version, err)
 	}
 	m, signer := ingressDesired()
 	handler, _ := ingressauth.Handler(signer.Keys, m.NodeID)
@@ -357,6 +361,7 @@ func TestManagementRepairPreservesIngressVersion(t *testing.T) {
 }
 
 type traefikBootstrapValues struct {
+	Image   struct{ Tag string }
 	Service struct{ Spec struct{ Type string } }
 	Ports   map[string]struct {
 		Port        int

@@ -17,6 +17,19 @@
 .fleet-action:hover { background: #e0e7d9; }
 .performance-entry { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 14px; }
 .performance-entry .table-note { margin: 0; }
+/* The headings of the panels under the machines. They are styled here, with
+   the page: telemetry.css arrives only once a chart is opened. */
+.fleet-panel > summary, .assistant-panel > summary { cursor: pointer; padding: 18px 22px; font-size: 14px; font-weight: 600; }
+.assistant-panel { margin-top: 14px; }
+.assistant-body { padding: 0 22px 20px; font-size: 13px; line-height: 1.6; }
+.assistant-body h3 { margin: 18px 0 6px; font-size: 13px; }
+.assistant-body ol { margin: 0; padding-left: 20px; }
+.assistant-values { display: grid; gap: 8px; margin: 14px 0 0; }
+.assistant-values dt { font-size: 10px; letter-spacing: .04em; text-transform: uppercase; color: #505c4b; }
+.assistant-values dd { margin: 2px 0 0; }
+.assistant-values code, .assistant-command { font-family: 'IBM Plex Mono', monospace; font-size: 12px; overflow-wrap: anywhere; }
+.assistant-command { margin: 0; padding: 12px 14px; border: 1px solid #e3e9da; border-radius: 9px; background: #fff; white-space: pre-wrap; }
+.assistant-next { margin-top: 12px; }
 
 .app-catalog{margin:2rem 0;padding:1.5rem 0;border-top:1px solid #dce1da;border-bottom:1px solid #dce1da}.catalog-actions,.catalog-history{display:flex;gap:.6rem;flex-wrap:wrap;align-items:center}.catalog-list{list-style:none;padding:0;display:grid;gap:.75rem}.catalog-list li{display:flex;gap:1rem;align-items:center;flex-wrap:wrap}.catalog-detail pre,.catalog-editor pre{max-height:30rem;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;background:#f3f5f0;padding:1rem;border-radius:.6rem}.catalog-editor textarea{display:block;box-sizing:border-box;width:100%;min-height:24rem;padding:1rem;font:13px/1.6 ui-monospace,monospace;border:1px solid #aab5a3;border-radius:.6rem}.catalog-digest{display:block;overflow-wrap:anywhere;margin:1rem 0}.catalog-history{margin:1rem 0}.catalog-history h4{width:100%}
 

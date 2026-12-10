@@ -1,6 +1,6 @@
 # Machine telemetry
 
-Managed machines push metrics and logs to Control Center. Orchestrator members see their own machines' telemetry in the console ([operator views](#operator-views)), and administrators see the whole fleet in Grafana. Telemetry is enabled fleet-wide by default with no per-machine opt-out.
+Managed machines push metrics and logs to Control Center. Orchestrator members see their own machines' telemetry in the console ([operator views](#operator-views)) and in Grafana, and administrators see the whole fleet in Grafana. Telemetry is enabled fleet-wide by default with no per-machine opt-out.
 
 ```mermaid
 flowchart LR
@@ -16,10 +16,12 @@ flowchart LR
         vm[(VictoriaMetrics)]
         vl[(VictoriaLogs)]
         grafana["Grafana"]
+        vmauth["vmauth"]
         api --> vm
         api --> vl
-        grafana --> vm
-        grafana --> vl
+        grafana -->|Each person's own token| vmauth
+        vmauth --> vm
+        vmauth --> vl
     end
     agent -->|Machine credential| api
     relay -->|Telemetry token| api
@@ -98,7 +100,7 @@ Storage, retention, and Grafana access live in [telemetry storage](../deploy/REA
 
 ## Dashboards
 
-Grafana provisions read-only dashboards from `deploy/grafana/dashboards` into **Telemetry**, filterable by `node_id` and `orchestrator`.
+Grafana provisions read-only dashboards from `deploy/grafana/dashboards` into **Telemetry**, filterable by `node_id` and `orchestrator`. People sign in with their console account. The dashboards and a person's own queries show an administrator every machine, and a member the machines of their orchestrators.
 
 | Dashboard | Contents |
 | --- | --- |
@@ -113,6 +115,25 @@ Grafana provisions read-only dashboards from `deploy/grafana/dashboards` into **
 
 - **Node events** parses the Node's log lines (`unpack_logfmt`) and keeps `runner_*`, `session_*`, `proxy_*` and `payment_*` events, plus `payment` events that did not succeed.
 - **Session lookup** shows every log line on the selected machines that contains the entered session ID: Node lines, app output while `TelemetryAppLogsEnabled` is on, host logs and Kubernetes events. The Node logs a session's end and its failures, not each stage of a job.
+
+
+## AI assistants
+
+Where an administrator has switched it on, you can connect an AI assistant that speaks the Model Context Protocol (MCP) and ask it about your machines in your own words. It queries the same metrics and logs as Grafana and sees what you see there: an administrator's assistant reads every machine, a member's reads the machines of their orchestrators.
+
+There are two addresses, one for metrics and one for logs. Add either or both:
+
+- `<API address>/mcp/metrics`
+- `<API address>/mcp/logs`
+
+On your orchestrator's page, **Connect an AI assistant** shows both addresses, the client ID to enter with them and the commands for Claude Code.
+
+- **Claude on the web, desktop and mobile:** add a custom connector with the address, choose your own OAuth client and enter the client ID. Leave the secret blank.
+- **Claude Code:** `claude mcp add --transport http --client-id <client ID> --callback-port 3118 livepeer-metrics <API address>/mcp/metrics`, and the same for logs under another name.
+
+When you connect, the console asks you to sign in and to allow the assistant. The assistant can only read. It cannot change anything in Control Center, and the console and the secrets service refuse its token.
+
+Operators set this up as [assistant access](../deploy/README.md#assistant-access) describes.
 
 ## Secrets host telemetry
 

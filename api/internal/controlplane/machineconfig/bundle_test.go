@@ -28,7 +28,7 @@ func TestConfigurationBundle(t *testing.T) {
 	}
 	for name, expected := range map[string]string{
 		"system/upgrade-controller/suc-crd.yaml": "1393ba034e7691273fc519b721a7f72a0cdbef8c7b051c9e408be96090b8478d",
-		"system/upgrade-controller/suc.yaml":     "81ef8c40f85b8822c87e0cf790612fc6d4dcf1eebb83f89e522bc929ef85e18c",
+		"system/upgrade-controller/suc.yaml":     "5b46172058b198f8297c9966aacdcd9da2604f740254f0beae74e61b1ad84eac",
 	} {
 		hash := sha256.Sum256([]byte(files[name]))
 		if hex.EncodeToString(hash[:]) != expected {

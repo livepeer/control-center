@@ -563,6 +563,10 @@ func TestMachineTelemetryReadsRealStorage(t *testing.T) {
 	if resp.StatusCode/100 != 2 {
 		t.Fatal("insert", resp.Status)
 	}
+	// The store shows each stream's lines when it has flushed them, and not
+	// all streams at once. What follows waits for some lines and then reads
+	// others, so every line is made visible here.
+	flushStore(t, logsURL)
 
 	var view telemetryMetricsView
 	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(250 * time.Millisecond) {

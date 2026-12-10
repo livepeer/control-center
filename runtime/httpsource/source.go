@@ -375,10 +375,14 @@ func (s *Source) report(ctx context.Context, d *delivery) error {
 			cancel()
 		}
 	}
-	k3sVersion := ""
+	var k3sVersion string
+	var hostUpgradeHash string
 	if m.UpgradeVersion != "" {
 		var nodes struct {
 			Items []struct {
+				Metadata struct {
+					Labels map[string]string `json:"labels"`
+				} `json:"metadata"`
 				Status struct {
 					NodeInfo struct {
 						Version string `json:"kubeletVersion"`
@@ -389,6 +393,7 @@ func (s *Source) report(ctx context.Context, d *delivery) error {
 		err := s.Kube.Request(ctx, http.MethodGet, "/api/v1/nodes?labelSelector="+url.QueryEscape("livepeer.io/node-id="+m.NodeID), nil, &nodes)
 		if err == nil && len(nodes.Items) == 1 {
 			k3sVersion = nodes.Items[0].Status.NodeInfo.Version
+			hostUpgradeHash = nodes.Items[0].Metadata.Labels["plan.upgrade.cattle.io/livepeer-host-components"]
 		}
 		ready = ready && k3sVersion == m.UpgradeVersion
 	}
@@ -405,6 +410,9 @@ func (s *Source) report(ctx context.Context, d *delivery) error {
 	}
 	payload := map[string]any{"node_id": m.NodeID, "credential_version": m.CredentialVersion, "component": "runtime", "generation": m.Generation,
 		"ingress_ready": ingressReady, "ingress_config_digest": ingressDigest, "bundle_sha256": strings.TrimPrefix(revision, "sha256:"), "config_digest": actual, "k3s_version": k3sVersion, "ready": ready, "https": strings.HasPrefix(s.Control.ConfigURL, "https://"), "reason": reason, "bundle_format": contract.BundleFormat, "apps_error": appErrorReason(d.AppError), "observed_at": observedAt, "software": s.software(ctx, s.NodeName)}
+	if hostUpgradeHash != "" {
+		payload["host_upgrade_hash"] = hostUpgradeHash
+	}
 	if s.Onchain != nil {
 		payload["onchain"] = s.Onchain(ctx, m, applied && actual == m.ConfigDigest && podUID != "", ready, podUID)
 	}

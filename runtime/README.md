@@ -2,8 +2,9 @@
 
 The installer prepares a single-node Debian or Ubuntu amd64 systemd host with
 K3s, gVisor, Flux, Runtime and a Livepeer Node orchestrator in offchain mode.
-Control Center assigns apps to isolated Pods; Node handles sessions, capacity
-and proxying. Managed Cloudflare ingress provides external access.
+Control Center assigns apps to isolated Pods. Node handles sessions, capacity
+and proxying. Managed ingress provides external access. See the
+[machine tunnel guide](../docs/machine-tunnels.md) for ingress setup and recovery.
 
 ## Prerequisites
 
@@ -12,7 +13,7 @@ Linux 5.4+, enabled cgroups and namespaces, and no active swap. The output of
 `hostname` must be at most 63 bytes. The host and Pods need HTTPS access to the
 Control Center API, GitHub releases and configured image registries.
 
-Install the host packages first:
+Install the host packages first.
 
 ```sh
 sudo apt-get update
@@ -29,14 +30,14 @@ conflicting Kubernetes installation. Existing host firewall policies still apply
 
 Sign in to Control Center and copy the enrollment command. Run it as root after
 preparing the host. The POSIX loader downloads and verifies a versioned bundle
-before invoking the Bash installer:
+before invoking the Bash installer.
 
 ```sh
 set +x
-curl -fsSL https://controlcenter.livepeer.live/bootstrap.sh | LIVEPEER_ENROLLMENT_TOKEN='<TOKEN>' sh -
+curl -fsSL https://controlcenter.livepeer.live/bootstrap.sh | LIVEPEER_ENROLLMENT_TOKEN='<TOKEN>' sh -s --
 ```
 
-For a non-root shell, pass the token on the sudo side of the pipe:
+For a non-root shell, pass the token on the sudo side of the pipe.
 
 ```sh
 set +x
@@ -51,25 +52,24 @@ setup and recovery. Runtime polls Control Center every minute and delivers the
 last valid configuration to Flux.
 
 The default installation root is `/opt/livepeer`. To choose another root on
-first enrollment, add `--install-dir /srv/livepeer` after `sh -s --`. Use the
-same root on reruns. It must be a new or empty absolute path containing letters,
-digits, `_`, `.`, `-` and `/`, with no symlinks, spaces, repeated or trailing
-slashes, or `.` and `..` path components.
+first enrollment, add `--install-dir /srv/livepeer` after `sh -s --` and reuse
+the same path on reruns. Choose a new or empty directory whose path and
+ancestors are owned by root, with write access restricted to root. Use an
+absolute path containing letters, digits, `_`, `.`, `-` and `/`, without
+symlinks, repeated or trailing slashes, or `.` and `..` path components.
 
-`--check-only` runs read-only eligibility checks. `--status` reports the last
-started phase, recorded release and service states. Neither requires a token:
+`--check-only` checks host eligibility before enrollment.
 
 ```sh
 # Run as root, or place sudo before sh.
 curl -fsSL https://controlcenter.livepeer.live/bootstrap.sh | sh -s -- --check-only
-curl -fsSL https://controlcenter.livepeer.live/bootstrap.sh | sh -s -- --status
 ```
 
 ### API and image overrides
 
 The default API is `https://controlcenter-api.livepeer.live` and the bundle
 provides a digest-pinned Runtime image. Set these variables for a custom API or
-image before enrollment:
+image before enrollment.
 
 ```sh
 export LIVEPEER_API_URL='https://your-control-center-api.example'
@@ -82,19 +82,14 @@ example `--preserve-env=LIVEPEER_ENROLLMENT_TOKEN,LIVEPEER_API_URL,LIVEPEER_RUNT
 Image selection uses the explicit override, then the saved image, then the
 bundle default. Reruns retain the saved selection and print a notice when this
 release ships a different image. Add `--upgrade-runtime` to switch to the
-release's image instead; the explicit override still wins. An invalid explicit
+release's image instead. The explicit override still wins. An invalid explicit
 or saved image causes installation to fail.
-
-The backend separately selects its system-services image with `RuntimeImage`
-(or `RUNTIME_IMAGE` in its environment). The connector Docker build argument
-`RUNTIME_IMAGE` selects a build input. See the
-[deployment guide](../deploy/README.md) for image publication and bundle releases.
 
 ### Checked download for automation
 
 A shell pipeline reports the last command's status, so automation should check
 the initial loader download separately. The loader then checks its bundle and
-returns the installer status:
+returns the installer status.
 
 ```sh
 (
@@ -115,20 +110,13 @@ updates during app reconciliation failures. Node reports its applied revision
 and workload status. See the [app lifecycle contract](../docs/app-registry.md#runtime-delivery-drain-and-removal)
 and [machine status guide](../docs/machine-status.md).
 
-Production apps require compatible Node and SDK releases. Configure backend
-`RUNTIME_NODE_IMAGE` with a compatible digest-pinned image. Explicit container
-stop signals also require Kubernetes `ContainerStopSignals` on the API server
-and kubelet and backend `APP_STOP_SIGNALS=true`.
+## Credential refresh and re-enrollment
 
-## Protected machine ingress
-
-The Runtime connector obtains a Cloudflare Tunnel token and starts cloudflared.
-See the [machine tunnel runbook](../docs/machine-tunnels.md) for backend setup,
-connector image publication, credentials and recovery.
-
-To refresh credentials, use a fresh owner enrollment command with the original
-HTTPS API origin and installation root. For a custom deployment, export the
-original `LIVEPEER_API_URL` first:
+To refresh credentials, the host administrator uses a fresh owner enrollment
+command with the original HTTPS API origin and installation root.
+For a custom deployment, export the
+original `LIVEPEER_API_URL` first. Run bootstrap as root or use sudo as shown
+for enrollment.
 
 ```sh
 set +x
@@ -136,13 +124,14 @@ curl -fsSL https://controlcenter.livepeer.live/bootstrap.sh |
   LIVEPEER_ENROLLMENT_TOKEN='<FRESH_TOKEN>' sh -s -- --refresh-credentials --install-dir /opt/livepeer
 ```
 
-If interrupted, repeat with a fresh token. Refresh retains the enrollment, tunnel
-UUID, local runner credential and installed K3s version. Management refresh immediately fences management access; the loaded submission grant remains valid until its replacement is observed.
+If interrupted, repeat with a fresh token. Refresh retains the enrollment and
+tunnel identity.
 
-After the backend removes an enrollment and confirms app cleanup, use
+After the backend removes an enrollment and confirms app cleanup, the host
+administrator can use
 `--reenroll` with a fresh owner token, the original API override for custom
 deployments, and the same root to create a new enrollment while retaining local
-data:
+data.
 
 ```sh
 set +x
@@ -156,104 +145,59 @@ acknowledge removal. Public Trickle is unsupported.
 
 ## Host operation and recovery
 
+The following maintenance and recovery steps are for the host administrator.
+
 The installation root contains `credentials/`, `state/`, K3s data in `k3s/`,
 persistent data in `volumes/`, configuration, binaries and logs. Host integration
 also uses systemd units, runtime sockets, network interfaces and firewall rules.
 Arrange rotation for `logs/bootstrap.log` and `logs/k3s.log`.
 
-`livepeer-firewall.service` protects K3s management ports and Pod and Service
-networks. Reload it after host network changes or a global nftables ruleset
-flush. Keep kubeconfig credentials private. To reach the Kubernetes API through
-SSH, establish a tunnel and use the installation kubeconfig:
-
-```sh
-ssh -N -L 127.0.0.1:6443:127.0.0.1:6443 user@node
-```
+`livepeer-firewall.service` protects cluster management ports and networks.
+Reload it after host network changes or a global nftables ruleset flush. Keep
+installation credentials private.
 
 To resume an interrupted installation, rerun with the same installation root
-and API override. Saved credentials are reused; provide a fresh enrollment token
-if registration has not completed. Inspect `--status`, `logs/bootstrap.log`, `logs/k3s.log`,
-helper Pod logs and Flux conditions when diagnosing failures.
+and API override. Saved credentials are reused. Provide a fresh enrollment token
+if registration has not completed.
 
 Back up `credentials/`, K3s state and persistent volumes, including
-`volumes/app-reconciler/`. Before a host upgrade or rollback, quiesce workloads
-and take a consistent snapshot. Restore matching binaries, database,
+`volumes/app-reconciler/`. Quiesce workloads and take a consistent snapshot
+before manual host maintenance or a rollback. Restore matching binaries, database,
 credentials, configuration and recorded version together. If cluster data
 exists but `state/k3s-version` is missing, restore that record or a full backup
 before repair. Missing or corrupt App Reconciler state requires a consistent
-backup; `state_recovery_failed` stops app actions until recovery.
+backup. `state_recovery_failed` stops app actions until recovery.
 A stopped managed cluster can retain its Flannel UDP socket. Repair recognizes
 it only when the saved release and generated host configuration still verify.
 
-To uninstall, suspend reconciliation, drain workloads and detach storage; disable
+To uninstall, suspend reconciliation, drain workloads and detach storage. Disable
 and stop K3s, terminate this installation's remaining processes and unmount its
 kubelet mounts. Remove its systemd links and reload systemd. Keep the firewall
 until cluster listeners are gone, then disable and stop it and remove only
 `table inet livepeer_bootstrap`.
 Retain the installation root until deciding how to handle data and backups.
 
-## Inspection and upgrades
+## Updates and telemetry
 
-These commands use the default root; substitute your `--install-dir`:
+Control Center maintains enrolled hosts and delivers managed workload updates.
+Host updates drain app workloads before applying changes and resume admission
+once the host update is verified. A release that changes the Runtime image can
+trigger a drain and repeat host update work even when dependency versions have
+not changed. App workloads restart during the update. If an update or Runtime
+fails, view status in Control Center. See the
+[machine status guide](../docs/machine-status.md).
 
-```sh
-sudo /opt/livepeer/bin/k3s kubectl --kubeconfig /opt/livepeer/config/kubeconfig.yaml get pods -A
-sudo /opt/livepeer/bin/k3s kubectl --kubeconfig /opt/livepeer/config/kubeconfig.yaml top nodes
-sudo /opt/livepeer/bin/k3s kubectl --kubeconfig /opt/livepeer/config/kubeconfig.yaml top pods -A
-sudo /opt/livepeer/bin/k3s kubectl --kubeconfig /opt/livepeer/config/kubeconfig.yaml \
-  -n flux-system get externalartifacts,kustomizations
-sudo /opt/livepeer/bin/k3s kubectl --kubeconfig /opt/livepeer/config/kubeconfig.yaml \
-  -n livepeer port-forward service/orchestrator 8935:8935 8936:8936
-```
-
-With the port-forward running, inspect `http://127.0.0.1:8936/readyz` and
-`http://127.0.0.1:8935/discovery`.
-
-K3s's bundled metrics-server supplies CPU and memory usage through the Kubernetes
-Metrics API, subject to Kubernetes authentication and RBAC. Its Service stays
-cluster-internal, with no public tunnel route. The host firewall permits system
-Pods to reach the kubelet on TCP 10250 while blocking public and gVisor app
-traffic. Rerun bootstrap to apply firewall or K3s configuration changes.
-
-### Telemetry
-
-Control Center collects metrics and logs from each machine; see
-[machine telemetry](../docs/telemetry.md). It delivers the
-`livepeer-telemetry` workload when telemetry is enabled and the management
-agent reports the `telemetry` host feature recorded by bootstrap in
-`volumes/installed-software/host-features.json`. To upgrade a machine to a
-Runtime image that supports telemetry, rerun bootstrap with `--upgrade-runtime`.
+Control Center collects machine metrics and logs when telemetry is enabled. See
+[machine telemetry](../docs/telemetry.md). To add telemetry support to a host that
+lacks it, the host administrator can rerun bootstrap with `--upgrade-runtime`.
 
 ```sh
 curl -fsSL https://controlcenter.livepeer.live/bootstrap.sh | sudo sh -s -- --upgrade-runtime
 ```
 
-Bootstrap configures the telemetry management socket, the management agent's
-RBAC, root-owned and 65532-owned buffer directories under `volumes/`, and a
-private Traefik metrics port.
-
-The agent Pod and the node_exporter Pod run on the Pod network and open no host
-ports. The agents listen only on the Pod loopback; node_exporter accepts only
-the agent Pod. Together they request about 75m CPU and 170 MiB of memory from
-the management reserve. While Control Center is unreachable they buffer up to
-about 512 MiB of metrics and 128 MiB of logs on disk, separately for each
-enrollment; re-enrollment discards the previous enrollment's buffers.
-node_exporter runs as UID 65533, which must not own files on the host.
-
-```sh
-sudo /opt/livepeer/bin/k3s kubectl --kubeconfig /opt/livepeer/config/kubeconfig.yaml \
-  -n livepeer-telemetry get pods
-sudo /opt/livepeer/bin/k3s kubectl --kubeconfig /opt/livepeer/config/kubeconfig.yaml \
-  -n livepeer-telemetry logs deployment/livepeer-telemetry-agent -c relay
-```
-
-For a planned K3s upgrade, set the target `spec.version` in the backend-owned
-`api/internal/controlplane/machineconfig/templates/upgrade-plan/plan.yaml` and
-redeploy the backend. After Flux applies the bundle, opt the node in with
-`kubectl label node <node-name> livepeer.io/allow-upgrade=true`. The upgrade
-cordons, drains and restarts this single node, interrupting service. Follow the
-[K3s upgrade guidance](https://docs.k3s.io/upgrades/automated) and Kubernetes
-version skew policy.
+Use the original `--install-dir` and API override if the installation uses them.
+Telemetry buffers data locally while Control Center is unreachable. Re-enrollment
+discards the previous enrollment's telemetry buffers.
 
 ## Verification
 

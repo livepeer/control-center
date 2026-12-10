@@ -16,9 +16,10 @@ import { MachineStatus, MachineReadinessBadge, type MachineReadinessSummary } fr
 import { FleetPerformance, FleetTelemetry, MachineTelemetry } from './telemetry-lazy'
 import { AppAccess, appAccessPath, appAccessRequest } from './app-access'
 import { grafanaDashboard, type GrafanaDashboard } from './grafana'
+import { AssistantAccess } from './assistant-access'
 
 type AuthConfig = { supabase_url: string; supabase_publishable_key: string }
-type OperatorConfig = { public_api_url: string; secrets_url: string }
+type OperatorConfig = { public_api_url: string; secrets_url: string; assistant_client_id?: string }
 type Machine = MachineReadinessSummary & { node_id: string; hostname: string; created_at: string }
 type Enrollment = { token: string; expires_at: string }
 
@@ -262,6 +263,7 @@ function MachineConsole({ session, address, authorityFailure }: { session: Sessi
         </details>}
         {!!machines?.length && <p className="performance-entry"><a className="button fleet-action" href={`/orchestrators/${address}/performance`}>View app performance<ArrowRight size={15} aria-hidden="true" /></a><span className="table-note">Calls, failures and latency by app and machine, with the sessions behind them.</span></p>}
         {!!machines?.length && <p className="performance-entry"><GrafanaLink dashboard="lp-fleet" variables={{ orchestrator: address }}>Open in Grafana</GrafanaLink>{grafanaDashboard('lp-fleet', {}) && <span className="table-note">Your fleet's dashboards, where you can also build your own from your metrics and logs.</span>}</p>}
+        {!!machines?.length && config?.assistant_client_id && <AssistantAccess api={config.public_api_url} client={config.assistant_client_id} />}
       </section>
       {config && <OperatorSecrets session={session} origin={config.secrets_url} address={address} authorityFailure={authorityFailure} />}
   </>

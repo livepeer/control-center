@@ -2,22 +2,13 @@ package controlplane
 
 import (
 	"bytes"
-	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/rsa"
 	"crypto/sha256"
-	"crypto/tls"
-	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
 	"io"
-	"math/big"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -201,8 +192,8 @@ func (b *grafanaBrowser) do(method, target string, body any) (int, http.Header, 
 }
 
 // TestGrafanaShowsEachPersonTheirOwnData is opt-in: it needs Docker and the
-// Grafana image built from this repository. It runs that image in console
-// sign-in mode against a stand-in for the sign-in service, with the real
+// Grafana image built from this repository. It runs that image against a
+// stand-in for the sign-in service, with the real
 // vmauth and stores behind it, signs people in the way a browser does, and
 // checks what each of them can see and do.
 func TestGrafanaShowsEachPersonTheirOwnData(t *testing.T) {
@@ -219,13 +210,12 @@ func TestGrafanaShowsEachPersonTheirOwnData(t *testing.T) {
 	if err := os.WriteFile(secretFile, []byte("grafana-client-secret"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	complete := map[string]string{"GRAFANA_SIGN_IN": "console", "GRAFANA_ROOT_URL": "https://grafana.test", "TELEMETRY_TOKEN_ISSUER": "https://project.example/auth/v1",
+	complete := map[string]string{"GRAFANA_ROOT_URL": "https://grafana.test", "TELEMETRY_TOKEN_ISSUER": "https://project.example/auth/v1",
 		"GRAFANA_OAUTH_CLIENT_ID": gatewayClient, "GRAFANA_STORES_URL": "http://127.0.0.1:1", "GRAFANA_SIGNOUT_URL": "https://console.test/"}
 	for name, c := range map[string]struct {
 		change map[string]string
 		says   string
 	}{
-		"an unknown sign-in":          {map[string]string{"GRAFANA_SIGN_IN": "open"}, "Set GRAFANA_SIGN_IN to access or console."},
 		"no address of its own":       {map[string]string{"GRAFANA_ROOT_URL": ""}, "Set GRAFANA_ROOT_URL"},
 		"a plain address of its own":  {map[string]string{"GRAFANA_ROOT_URL": "http://grafana.test"}, "Set GRAFANA_ROOT_URL"},
 		"no sign-in service":          {map[string]string{"TELEMETRY_TOKEN_ISSUER": ""}, "Set TELEMETRY_TOKEN_ISSUER"},
@@ -237,7 +227,9 @@ func TestGrafanaShowsEachPersonTheirOwnData(t *testing.T) {
 		"no gateway":                  {map[string]string{"GRAFANA_STORES_URL": "victoriametrics:8428"}, "Set GRAFANA_STORES_URL"},
 		"nowhere to sign out to":      {map[string]string{"GRAFANA_SIGNOUT_URL": ""}, "Set GRAFANA_SIGNOUT_URL"},
 		"a plain sign-out address":    {map[string]string{"GRAFANA_SIGNOUT_URL": "http://console.test/"}, "Set GRAFANA_SIGNOUT_URL"},
-		"Access without its settings": {map[string]string{"GRAFANA_SIGN_IN": "access"}, "Set CF_ACCESS_TEAM_DOMAIN"},
+		// The sign-in through Cloudflare Access is gone, so its settings start nothing.
+		"only the settings Access had": {map[string]string{"TELEMETRY_TOKEN_ISSUER": "", "GRAFANA_OAUTH_CLIENT_ID": "", "GRAFANA_SIGNOUT_URL": "",
+			"GRAFANA_SIGN_IN": "access", "CF_ACCESS_TEAM_DOMAIN": "example-team", "CF_ACCESS_AUD": strings.Repeat("ab", 32)}, "Set TELEMETRY_TOKEN_ISSUER"},
 	} {
 		args := []string{"run", "--rm", "--network", "none", "-v", secretFile + ":/run/secrets/grafana-oauth-client-secret:ro"}
 		for key, value := range complete {
@@ -278,7 +270,7 @@ func TestGrafanaShowsEachPersonTheirOwnData(t *testing.T) {
 	signIn := &grafanaSignIn{t: t, secret: "grafana-client-secret", lifetime: time.Hour, codes: map[string]grafanaGrant{}, renewals: map[string]*grafanaPerson{}}
 	signIn.issuer = newReaderIssuer(t, signIn)
 	stores := &gatewayUpstream{}
-	gateway := startReadGateway(t, vmauth, map[string]string{"TELEMETRY_TOKEN_ISSUER": signIn.issuer.url, "GRAFANA_OAUTH_CLIENT_ID": gatewayClient,
+	gateway := startReadGateway(t, vmauth, map[string]string{"TELEMETRY_TOKEN_ISSUER": signIn.issuer.url, "GRAFANA_OAUTH_CLIENT_ID": gatewayClient, "ASSISTANT_OAUTH_CLIENT_ID": "not-configured",
 		"TELEMETRY_METRICS_URL": stores.front(t, metricsURL), "TELEMETRY_LOGS_URL": stores.front(t, logsURL)})
 	// What Grafana asks the gateway for, allowed or not.
 	var askedMu sync.Mutex
@@ -300,7 +292,7 @@ func TestGrafanaShowsEachPersonTheirOwnData(t *testing.T) {
 	container := exec.Command(docker, "run", "--rm", "--name", name, "--network", "host", "--user", "65532:65532", "--read-only",
 		"--tmpfs", "/tmp:uid=65532,gid=65532,mode=0700", "--tmpfs", "/var/lib/grafana:uid=65532,gid=65532,mode=0700",
 		"-v", secretFile+":/run/secrets/grafana-oauth-client-secret:ro",
-		"-e", "GRAFANA_SIGN_IN=console", "-e", "GRAFANA_ROOT_URL=https://grafana.test", "-e", "GRAFANA_SIGNOUT_URL=https://console.test/",
+		"-e", "GRAFANA_ROOT_URL=https://grafana.test", "-e", "GRAFANA_SIGNOUT_URL=https://console.test/",
 		"-e", "TELEMETRY_TOKEN_ISSUER="+signIn.issuer.url, "-e", "GRAFANA_OAUTH_CLIENT_ID="+gatewayClient, "-e", "GRAFANA_STORES_URL="+gatewayFront.URL,
 		"-e", "GF_SERVER_HTTP_ADDR=127.0.0.1", "-e", "GF_SERVER_HTTP_PORT="+grafanaPort, "-e", "GF_LOG_LEVEL=warn", image)
 	logFile, err := os.CreateTemp(t.TempDir(), "grafana-*.log")
@@ -380,6 +372,33 @@ func TestGrafanaShowsEachPersonTheirOwnData(t *testing.T) {
 	}
 	if status, header, _ := anonymous.do("GET", "/", nil); status != 302 || !strings.HasPrefix(header.Get("Location"), "/login") {
 		t.Fatal("a visitor must be sent to sign in", status, header.Get("Location"))
+	}
+	// The console's sign-in is the only way in. A token of the sign-in
+	// service itself opens nothing when it arrives any other way: not in the
+	// header Cloudflare Access adds, which this image once trusted, nor in
+	// the other headers Grafana can be set to read. Nor does a password.
+	ownToken := signIn.issuer.sign(t, signIn.issuer.key, jwt.MapClaims{"iss": signIn.issuer.url, "sub": "someone", "email": "admin@example.test", "role": "authenticated",
+		"aud": "authenticated", "client_id": gatewayClient, "grafana_role": "Admin", "exp": time.Now().Add(time.Hour).Unix(), "iat": time.Now().Unix()})
+	for name, header := range map[string][2]string{
+		"the header Cloudflare Access adds": {"Cf-Access-Jwt-Assertion", ownToken},
+		"Grafana's own assertion header":    {"X-JWT-Assertion", ownToken},
+		"a bearer token":                    {"Authorization", "Bearer " + ownToken},
+		"a password":                        {"Authorization", "Basic " + base64.StdEncoding.EncodeToString([]byte("admin:admin"))},
+		"a header naming a person":          {"X-WEBAUTH-USER", "admin@example.test"},
+	} {
+		req, _ := http.NewRequest("GET", base+"/api/user", nil)
+		req.Header.Set(header[0], header[1])
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 401 {
+			t.Fatalf("%s got a person in: /api/user answered %d", name, resp.StatusCode)
+		}
+	}
+	if status, _, _ := anonymous.do("POST", "/login", map[string]string{"user": "admin", "password": "admin"}); status == 200 || anonymous.cookies["grafana_session"] != "" {
+		t.Fatal("the password form signed somebody in", status)
 	}
 
 	member := &grafanaPerson{email: "member@example.test", role: "Editor", metrics: `{orchestrator=~"` + orchA + `"}`, logs: `orchestrator:in("` + orchA + `")`}
@@ -571,218 +590,5 @@ func TestGrafanaShowsEachPersonTheirOwnData(t *testing.T) {
 	}
 	if requests, filtered := stores.seen(); filtered != len(requests) {
 		t.Fatalf("%d of %d requests reached a store without a filter", len(requests)-filtered, len(requests))
-	}
-}
-
-// TestGrafanaAccessSignInIsUnchanged is opt-in like the test above. A
-// deployment that sets nothing new must come up exactly as before: behind
-// Cloudflare Access, with no other way to sign in. It lets in whoever holds an
-// assertion from this team for this application, as an editor, and nobody else.
-func TestGrafanaAccessSignInIsUnchanged(t *testing.T) {
-	image := os.Getenv("TELEMETRY_GRAFANA_IMAGE")
-	docker, err := exec.LookPath("docker")
-	if image == "" || err != nil {
-		t.Skip("set TELEMETRY_GRAFANA_IMAGE to an image built from deploy/Dockerfile.grafana, with Docker available")
-	}
-	// The team's stand-in. Nothing tells the image where it is: Grafana asks
-	// for the certificates at the address the image works out from the team
-	// name, and a proxy that leads only to that name brings the request here.
-	const team = "example-team"
-	const teamHost = team + ".cloudflareaccess.com"
-	audience := strings.Repeat("ab", 32)
-	teamKey, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatal(err)
-	}
-	certs := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Host != teamHost || r.URL.Path != "/cdn-cgi/access/certs" {
-			w.WriteHeader(404)
-			return
-		}
-		json.NewEncoder(w).Encode(map[string]any{"keys": []map[string]string{{"kty": "RSA", "alg": "RS256", "use": "sig", "kid": "team-key",
-			"n": base64.RawURLEncoding.EncodeToString(teamKey.N.Bytes()), "e": base64.RawURLEncoding.EncodeToString(big.NewInt(int64(teamKey.E)).Bytes())}}})
-	}))
-	// Its certificate is for the team's name, and Grafana is told to trust it
-	// for these certificates only.
-	tlsKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	template := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: teamHost}, DNSNames: []string{teamHost},
-		NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
-		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, BasicConstraintsValid: true, IsCA: true}
-	der, err := x509.CreateCertificate(rand.Reader, template, template, &tlsKey.PublicKey, tlsKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	certs.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: tlsKey}}}
-	certs.StartTLS()
-	t.Cleanup(certs.Close)
-	trustDir := t.TempDir()
-	os.Chmod(trustDir, 0o755)
-	trustFile := filepath.Join(trustDir, "team.pem")
-	if err := os.WriteFile(trustFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	var proxyMu sync.Mutex
-	var elsewhere []string
-	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodConnect || r.Host != teamHost+":443" {
-			proxyMu.Lock()
-			elsewhere = append(elsewhere, r.Method+" "+r.Host)
-			proxyMu.Unlock()
-			w.WriteHeader(403)
-			return
-		}
-		upstream, err := net.Dial("tcp", certs.Listener.Addr().String())
-		if err != nil {
-			w.WriteHeader(502)
-			return
-		}
-		client, _, err := w.(http.Hijacker).Hijack()
-		if err != nil {
-			upstream.Close()
-			return
-		}
-		client.Write([]byte("HTTP/1.1 200 Connection established\r\n\r\n"))
-		go func() {
-			io.Copy(upstream, client)
-			upstream.Close()
-		}()
-		go func() {
-			io.Copy(client, upstream)
-			client.Close()
-		}()
-	}))
-	t.Cleanup(proxy.Close)
-
-	address := freeAddress(t)
-	_, port, _ := strings.Cut(address, ":")
-	name := "lpcc-grafana-access-test-" + port
-	container := exec.Command(docker, "run", "--rm", "--name", name, "--network", "host", "--user", "65532:65532", "--read-only",
-		"--tmpfs", "/tmp:uid=65532,gid=65532,mode=0700", "--tmpfs", "/var/lib/grafana:uid=65532,gid=65532,mode=0700",
-		"-v", trustFile+":/etc/grafana/test-team.pem:ro", "-e", "GF_AUTH_JWT_TLS_CLIENT_CA=/etc/grafana/test-team.pem", "-e", "HTTPS_PROXY="+proxy.URL,
-		"-e", "GRAFANA_ROOT_URL=https://grafana.test", "-e", "CF_ACCESS_TEAM_DOMAIN="+team, "-e", "CF_ACCESS_AUD="+audience,
-		"-e", "GF_SERVER_HTTP_ADDR=127.0.0.1", "-e", "GF_SERVER_HTTP_PORT="+port, "-e", "GF_LOG_LEVEL=warn", image)
-	logFile, err := os.CreateTemp(t.TempDir(), "grafana-*.log")
-	if err != nil {
-		t.Fatal(err)
-	}
-	container.Stdout, container.Stderr = logFile, logFile
-	if err := container.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		exec.Command(docker, "rm", "-f", name).Run()
-		container.Wait()
-		if t.Failed() {
-			text, _ := os.ReadFile(logFile.Name())
-			if len(text) > 6000 {
-				text = text[len(text)-6000:]
-			}
-			t.Log("Grafana output:\n" + string(text))
-		}
-	})
-	browser := &grafanaBrowser{t: t, base: "http://" + address, cookies: map[string]string{}}
-	for deadline := time.Now().Add(90 * time.Second); ; time.Sleep(500 * time.Millisecond) {
-		if resp, err := http.Get(browser.base + "/api/health"); err == nil {
-			resp.Body.Close()
-			if resp.StatusCode == 200 {
-				break
-			}
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("Grafana did not become healthy")
-		}
-	}
-	// assertion is what Access hands Grafana for a person it has let through.
-	assertion := func(signer *rsa.PrivateKey, change jwt.MapClaims) string {
-		now := time.Now()
-		claims := jwt.MapClaims{"iss": "https://" + teamHost, "aud": []string{audience}, "sub": "access-person-1", "email": "admin@example.test",
-			"type": "app", "iat": now.Add(-time.Second).Unix(), "nbf": now.Add(-time.Second).Unix(), "exp": now.Add(time.Hour).Unix()}
-		for name, value := range change {
-			claims[name] = value
-		}
-		signed := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
-		signed.Header["kid"] = "team-key"
-		out, err := signed.SignedString(signer)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return out
-	}
-	// with asks Grafana as Access would pass the request on. It keeps no
-	// cookies, so every answer depends on the assertion alone.
-	with := func(assertion, path string) (int, []byte) {
-		req, _ := http.NewRequest("GET", browser.base+path, nil)
-		if assertion != "" {
-			req.Header.Set("Cf-Access-Jwt-Assertion", assertion)
-		}
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer resp.Body.Close()
-		body, _ := io.ReadAll(resp.Body)
-		return resp.StatusCode, body
-	}
-
-	// No assertion from Access, no entry; and the console's sign-in is not on offer.
-	if status, _ := with("", "/api/user"); status != 401 {
-		t.Fatal("a request without an Access assertion answered", status)
-	}
-	if status, header, _ := browser.do("GET", "/login/generic_oauth", nil); status == 302 && strings.Contains(header.Get("Location"), "/oauth/authorize") {
-		t.Fatal("Access mode offers the console's sign-in", header.Get("Location"))
-	}
-	var settings struct {
-		Oauth map[string]any `json:"oauth"`
-	}
-	_, _, body := browser.do("GET", "/api/frontend/settings", nil)
-	if err := json.Unmarshal(body, &settings); err != nil || len(settings.Oauth) != 0 {
-		t.Fatal("Access mode must offer no other sign-in", settings.Oauth, err)
-	}
-
-	// The team's assertion for this application lets its person in, as an editor.
-	admitted := assertion(teamKey, nil)
-	var person struct {
-		Email, Login   string
-		IsGrafanaAdmin bool
-	}
-	status, body := with(admitted, "/api/user")
-	if err := json.Unmarshal(body, &person); status != 200 || err != nil || person.Email != "admin@example.test" || person.Login != "admin@example.test" || person.IsGrafanaAdmin {
-		t.Fatalf("the team's assertion must sign its person in, and not as a server administrator: %d %s", status, body)
-	}
-	var orgs []struct{ Role string }
-	status, body = with(admitted, "/api/user/orgs")
-	if err := json.Unmarshal(body, &orgs); status != 200 || err != nil || len(orgs) != 1 || orgs[0].Role != "Editor" {
-		t.Fatalf("a person Access lets through must be an editor: %d %s", status, body)
-	}
-	// Signing in leaves nothing behind that works without the assertion.
-	if status, _ := with("", "/api/user"); status != 401 {
-		t.Fatal("after a sign-in, a request without an Access assertion answered", status)
-	}
-
-	// Every other assertion is refused, each wrong in one way only.
-	otherKey, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatal(err)
-	}
-	unsigned := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none"}`)) + "." + base64.RawURLEncoding.EncodeToString([]byte(`{"email":"admin@example.test"}`)) + "."
-	for name, refused := range map[string]string{
-		"one signed by nobody":               unsigned,
-		"one signed with someone else's key": assertion(otherKey, nil),
-		"one for another application":        assertion(teamKey, jwt.MapClaims{"aud": []string{strings.Repeat("cd", 32)}}),
-		"one from another team":              assertion(teamKey, jwt.MapClaims{"iss": "https://other-team.cloudflareaccess.com"}),
-		"one that has run out":               assertion(teamKey, jwt.MapClaims{"exp": time.Now().Add(-10 * time.Minute).Unix()}),
-		"one that names nobody":              assertion(teamKey, jwt.MapClaims{"sub": "", "email": ""}),
-	} {
-		if status, body := with(refused, "/api/user"); status != 401 {
-			t.Fatalf("%s answered %d %s", name, status, body)
-		}
-	}
-	proxyMu.Lock()
-	defer proxyMu.Unlock()
-	if len(elsewhere) != 0 {
-		t.Fatal("Grafana asked for other addresses than the team's certificates:", elsewhere)
 	}
 }
