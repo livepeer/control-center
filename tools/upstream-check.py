@@ -435,8 +435,9 @@ def controller_pins(upstream, flux, controllers):
     for name in controllers:
         text = upstream.file('fluxcd/flux2', flux.version, f'manifests/bases/{name}/kustomization.yaml')
         versions = set(re.findall(rf'/fluxcd/{re.escape(name)}/releases/download/(v[^/\s]+)/', text))
-        if len(versions) != 1:
-            raise CheckError(f'Flux {flux.version} does not name one {name} release')
+        if len(versions) != 1 or not parse_version(next(iter(versions))):
+            raise CheckError(f'Flux {flux.version} does not name one {name} release with a version, found '
+                             + (', '.join(sorted(versions)) or 'none'))
         component = Component(name, 'fluxcd/' + name, ('github.com/fluxcd/' + name,))
         pins.append(Pin(component, versions.pop(), flux.path, flux.line, f'deployed by Flux {flux.version}'))
     return pins

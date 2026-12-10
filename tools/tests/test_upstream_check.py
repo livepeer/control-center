@@ -276,6 +276,26 @@ class VersionTests(unittest.TestCase):
         self.assertEqual(sorted(pin.label for pin in upstream_check.bundled_pins(fake, k3s, True)),
                          ['CoreDNS 1.14.7', 'local-path-provisioner v0.0.37', 'metrics-server v0.9.0'])
 
+    def test_every_flux_controller_must_be_read(self):
+        flux = next(pin for pin in upstream_check.read_pins(ROOT) if pin.component.name == 'Flux')
+
+        class Manifests(FakeUpstream):
+            def __init__(self, tags):
+                super().__init__()
+                self.tags = tags
+
+            def file(self, repository, ref, path):
+                name = path.split('/')[2]
+                return ''.join(f'- https://github.com/fluxcd/{name}/releases/download/{tag}/{name}.crds.yaml\n'
+                               for tag in self.tags)
+        self.assertEqual([pin.label for pin in upstream_check.controller_pins(Manifests(['v1.10.1', 'v1.10.1']), flux,
+                                                                              ['source-controller'])],
+                         ['source-controller v1.10.1'])
+        for tags, found in [(['vnext'], 'vnext'), (['v1.10.1', 'v1.10.2'], 'v1.10.1, v1.10.2'), ([], 'none')]:
+            with self.subTest(tags=tags), self.assertRaisesRegex(CheckError, 'one source-controller release with a '
+                                                                              'version, found ' + found):
+                upstream_check.controller_pins(Manifests(tags), flux, ['source-controller'])
+
 
 class CheckTests(unittest.TestCase):
     def setUp(self):
