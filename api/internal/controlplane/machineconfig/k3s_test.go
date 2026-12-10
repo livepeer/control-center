@@ -73,8 +73,11 @@ func TestK3sUpdaterUsesEnrolledService(t *testing.T) {
 get_k3s_process_info() { K3S_PID=42; K3S_BIN_PATH=$TEST_BINARY; }
 grep() { printf '%s\n' "$TEST_CGROUP" | command grep -Eq "$2"; }
 fatal() { echo "$*" >&2; exit 1; }
+chroot() {
+  [ "$*" = '/host /usr/bin/flock -n 9' ] && [ -e /dev/fd/9 ] && [ "$TEST_MODE" != locked ]
+}
 replace_binary() {
-  case "$TEST_REPLACEMENT" in
+  case "$TEST_MODE" in
     matched) exit 0 ;;
     failed) fatal 'binary replacement failed' ;;
   esac
@@ -86,12 +89,14 @@ kill_k3s_process() { echo restarted; }
 	if err := os.WriteFile(updaterPath, []byte(updater), 0600); err != nil {
 		t.Fatal(err)
 	}
-	script := strings.Replace(k3sUpgradeCommand, ". /bin/upgrade.sh", `. "$TEST_UPDATER"`, 1)
+	script := strings.NewReplacer(". /bin/upgrade.sh", `. "$TEST_UPDATER"`,
+		"/host/run/lock/livepeer-bootstrap.lock", `"$TEST_LOCK_FILE"`).Replace(k3sUpgradeCommand)
 	for _, tc := range []struct {
-		name, selected, cgroup, replacement, wantOutput string
-		wantError                                       bool
+		name, selected, cgroup, mode, wantOutput string
+		wantError                                bool
 	}{
 		{"enrolled service", binary, "0::/system.slice/livepeer-k3s.service", "", "replaced\nrestarted\n", false},
+		{"installation locked", binary, "0::/system.slice/livepeer-k3s.service", "locked", "another Livepeer bootstrap is running\n", true},
 		{"already copied", binary, "0::/system.slice/livepeer-k3s.service", "matched", "restarted\n", false},
 		{"replacement failed", binary, "0::/system.slice/livepeer-k3s.service", "failed", "binary replacement failed\n", true},
 		{"different selected path", "/srv/legacy/bin/k3s", "0::/system.slice/livepeer-k3s.service", "", "unexpected K3s service or binary\n", true},
@@ -100,7 +105,7 @@ kill_k3s_process() { echo restarted; }
 		t.Run(tc.name, func(t *testing.T) {
 			cmd := exec.Command("/bin/sh", "-ec", script, "livepeer-k3s", install)
 			cmd.Env = append(os.Environ(), "TEST_UPDATER="+updaterPath, "TEST_BINARY="+tc.selected,
-				"TEST_CGROUP="+tc.cgroup, "TEST_REPLACEMENT="+tc.replacement)
+				"TEST_CGROUP="+tc.cgroup, "TEST_MODE="+tc.mode, "TEST_LOCK_FILE="+filepath.Join(t.TempDir(), "install.lock"))
 			output, err := cmd.CombinedOutput()
 			if (err != nil) != tc.wantError || string(output) != tc.wantOutput {
 				t.Fatalf("updater returned %q, %v; want %q, error=%t", output, err, tc.wantOutput, tc.wantError)

@@ -51,10 +51,9 @@ func retryUpgradePlan(ctx context.Context, kube *transport.Kube, name string) er
 		} `json:"status"`
 	}
 	path := upgradePlanAPI + name
-	if err := kube.Request(ctx, http.MethodGet, path, nil, &plan); err != nil {
-		if transport.IsStatus(err, http.StatusNotFound) {
-			return nil
-		}
+	if err := kube.Request(ctx, http.MethodGet, path, nil, &plan); transport.IsStatus(err, http.StatusNotFound) {
+		return nil
+	} else if err != nil {
 		return err
 	}
 	hash := plan.Status.LatestHash

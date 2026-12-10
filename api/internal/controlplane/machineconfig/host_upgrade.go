@@ -9,9 +9,10 @@ import (
 	"github.com/livepeer/control-center/runtime/contract"
 )
 
-// Check the pinned updater's process selection before it opens the installed binary.
 const k3sUpgradeCommand = `expected=$1/bin/k3s; shift
 . /bin/upgrade.sh
+exec 9>>/host/run/lock/livepeer-bootstrap.lock
+chroot /host /usr/bin/flock -n 9 || fatal 'another Livepeer bootstrap is running'
 get_k3s_process_info
 [ "$K3S_BIN_PATH" = "$expected" ] &&
   grep -Eq '/livepeer-k3s\.service(/|$)' "/host/proc/$K3S_PID/cgroup" || fatal 'unexpected K3s service or binary'
