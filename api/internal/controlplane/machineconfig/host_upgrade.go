@@ -9,7 +9,6 @@ import (
 	"github.com/livepeer/control-center/runtime/contract"
 )
 
-const hostReceiptTimeLayout = "2006-01-02T15:04:05.000000000Z"
 // Check the pinned updater's process selection before it opens the installed binary.
 const k3sUpgradeCommand = `expected=$1/bin/k3s; shift
 . /bin/upgrade.sh
@@ -18,6 +17,7 @@ get_k3s_process_info
   grep -Eq '/livepeer-k3s\.service(/|$)' "/host/proc/$K3S_PID/cgroup" || fatal 'unexpected K3s service or binary'
 replace_binary
 kill_k3s_process`
+const hostReceiptTimeLayout = "2006-01-02T15:04:05.000000000Z"
 
 func hostRepairAfter(m Desired) string {
 	release, at, _ := strings.Cut(m.State.HostRepairKey, "@")
