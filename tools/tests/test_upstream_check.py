@@ -204,8 +204,15 @@ class PinTests(unittest.TestCase):
             'a tag that is not a version': (TRAEFIK_PIN.replace(values, '      tag: latest\n'), 'found "latest"'),
             'a tag with a line break': (TRAEFIK_PIN.replace(values, '      tag: |\n        v3.7.21\n'), 'found "v3.7.21\\n"'),
             'invalid YAML': (TRAEFIK_PIN.replace('      tag:', '      tag\t:'), 'is not valid YAML'),
-            'no HelmChartConfig': (TRAEFIK_PIN.replace('kind: HelmChartConfig', 'kind: ConfigMap'), 'found 0'),
-            'two HelmChartConfigs': (TRAEFIK_PIN + '---\n' + TRAEFIK_PIN, 'found 2'),
+            'no HelmChartConfig': (TRAEFIK_PIN.replace('kind: HelmChartConfig', 'kind: ConfigMap'), 'found none'),
+            'two HelmChartConfigs': (TRAEFIK_PIN + '---\n' + TRAEFIK_PIN, 'found {"name": "traefik"'),
+            # A HelmChartConfig applies only to the chart of the same name and namespace.
+            'another namespace': (TRAEFIK_PIN.replace('namespace: kube-system', 'namespace: default'),
+                                  'found {"name": "traefik", "namespace": "default"}'),
+            'no namespace': (TRAEFIK_PIN.replace(', namespace: kube-system', ''), 'found {"name": "traefik"}'),
+            'another chart': (TRAEFIK_PIN.replace('{name: traefik,', '{name: traefik-crd,'), 'found {"name": "traefik-crd"'),
+            'values from a secret': (TRAEFIK_PIN.replace('spec:\n', 'spec:\n  valuesSecrets: [{name: traefik-values}]\n', 1),
+                                     'spec has fields this check does not read: valuesSecrets'),
             'values that are not a string': (TRAEFIK_PIN.replace('valuesContent: |-', 'valuesContent:'),
                                              'valuesContent must be a string'),
         }
@@ -234,8 +241,19 @@ class PinTests(unittest.TestCase):
             for label, text in not_pinned.items():
                 with self.subTest(label):
                     self.assertEqual(traefik(text), [])
+            # No other file may configure Traefik's chart.
+            path.write_text(TRAEFIK_PIN)
+            other = root / 'api/internal/controlplane/machineconfig/templates/system/traefik-config.yaml'
+            other.parent.mkdir(parents=True, exist_ok=True)
+            other.write_text(TRAEFIK_PIN)
+            with self.assertRaisesRegex(CheckError, 'traefik-config.yaml has a HelmChartConfig'):
+                upstream_check.read_pins(root)
+            other.unlink()
             # The line is the tag's, also where a merge key brings it.
             self.assertEqual(traefik(read['a merge key']), [('v3.7.21', 7)])
+            # Values in a quoted string have no lines of their own: the tag is placed at valuesContent.
+            self.assertEqual(traefik(TRAEFIK_PIN.split('  valuesContent: |-\n')[0]
+                                     + '  valuesContent: "\\n\\nimage:\\n  tag: v3.7.21\\n"\n'), [('v3.7.21', 5)])
             # Comments do not move it, and a # inside quotes is no comment.
             self.assertEqual(traefik(TRAEFIK_PIN.replace('    image:\n', '    # The pinned Traefik.\n    image: # see below\n')
                                      .replace('    service:', '    note: "a # b, {tag: v3.7.20}"\n    service:')),

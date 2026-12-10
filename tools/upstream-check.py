@@ -90,7 +90,7 @@ class Location:
     # Matched against the whole file, without comments, in multiline mode; it
     # must match once, and group 1 is the version.
     pattern: str = ''
-    # Instead of pattern: reads the file's text and returns the version and its
+    # Instead of pattern: given the tree's root, returns the version and its
     # line, or None when the file pins nothing.
     reader: object = None
 
@@ -119,6 +119,12 @@ class Component:
 # a pattern misses would silently leave the bundled Traefik checked instead.
 
 TRAEFIK_CONFIG = 'runtime/config/traefik.yaml'
+# Where else a HelmChartConfig could reach machines: the bootstrap's manifests
+# and the machine bundle that Flux applies.
+HELM_CONFIG_DIRECTORIES = ('runtime', 'api/internal/controlplane/machineconfig')
+# The HelmChartConfig spec fields that K3s reads; valuesSecrets would bring
+# values this check cannot see.
+SPEC_KEYS = {'valuesContent', 'failurePolicy'}
 TRAEFIK_REPOSITORY = re.compile(r'(?:docker\.io/)?(?:library/|rancher/mirrored-library-)?traefik')
 # The chart's image values; any other key under image stops the check.
 IMAGE_KEYS = {'registry', 'repository', 'tag', 'digest', 'pullPolicy'}
@@ -168,28 +174,41 @@ def _load(text, what):
         raise CheckError(f'{what} is not valid YAML: ' + ' '.join(str(error).split())) from error
 
 
-def read_traefik(text):
+def read_traefik(root):
     """The Traefik tag that runtime/config/traefik.yaml sets and its line, or
     None when it sets no image, so K3s's bundled Traefik runs.
 
-    Anything else that the file does to the image stops the check: an image that
-    is not a mapping, a key the chart does not have, a repository that is not
-    Traefik, or a tag that is missing or not a version.
+    The file must hold the one HelmChartConfig that K3s applies to its Traefik
+    chart, traefik in kube-system, and no other file may hold one. Anything
+    else that it does to the image stops the check: values from elsewhere, an
+    image that is not a mapping, a key the chart does not have, a repository
+    that is not Traefik, or a tag that is missing or not a version.
     """
-    documents, nodes = _load(text, TRAEFIK_CONFIG)
+    for directory in HELM_CONFIG_DIRECTORIES:
+        for path in sorted((root / directory).rglob('*.y*ml')):
+            name = path.relative_to(root).as_posix()
+            if name != TRAEFIK_CONFIG and 'HelmChartConfig' in path.read_text(errors='replace'):
+                raise CheckError(f'{name} has a HelmChartConfig; this check reads Traefik\'s only from {TRAEFIK_CONFIG}')
+    documents, nodes = _load((root / TRAEFIK_CONFIG).read_text(), TRAEFIK_CONFIG)
     configs = [(document, node) for document, node in zip(documents, nodes)
-               if isinstance(document, dict) and document.get('kind') == 'HelmChartConfig'
-               and isinstance(document.get('metadata'), dict) and document['metadata'].get('name') == 'traefik']
-    if len(configs) != 1:
-        raise CheckError(f'{TRAEFIK_CONFIG}: expected one HelmChartConfig named traefik, found {len(configs)}')
+               if isinstance(document, dict) and document.get('kind') == 'HelmChartConfig']
+    if len(configs) != 1 or not isinstance(configs[0][0].get('metadata'), dict) \
+            or (configs[0][0]['metadata'].get('name'), configs[0][0]['metadata'].get('namespace')) != ('traefik', 'kube-system'):
+        raise CheckError(f'{TRAEFIK_CONFIG}: expected one HelmChartConfig, traefik in kube-system, found '
+                         + (', '.join(json.dumps(document.get('metadata'), default=str) for document, _ in configs) or 'none'))
     document, node = configs[0]
     spec = document.get('spec')
+    unknown = sorted(map(str, set(spec) - SPEC_KEYS)) if isinstance(spec, dict) else []
+    if unknown:
+        raise CheckError(f'{TRAEFIK_CONFIG}: spec has fields this check does not read: ' + ', '.join(unknown))
     content = spec.get('valuesContent') if isinstance(spec, dict) else None
     if not isinstance(content, str):
         raise CheckError(f'{TRAEFIK_CONFIG}: spec.valuesContent must be a string of Helm values')
     content_node = _child(_child(node, 'spec'), 'valuesContent')
-    # A literal block keeps its lines, so a line in it is a line of the file.
-    first = content_node.start_mark.line + (1 if content_node.style == '|' else 0)
+    # Only a literal block keeps its lines, so that a line in it is a line of
+    # the file. In any other style the tag is placed at valuesContent.
+    literal = content_node.style == '|'
+    first = content_node.start_mark.line + 1
     loaded, value_nodes = _load(content, f'{TRAEFIK_CONFIG} valuesContent')
     if len(loaded) > 1 or not isinstance(loaded[0] if loaded else {}, (dict, type(None))):
         raise CheckError(f'{TRAEFIK_CONFIG}: valuesContent must be one mapping of Helm values')
@@ -213,7 +232,7 @@ def read_traefik(text):
         raise CheckError(f'{TRAEFIK_CONFIG}: expected a Traefik version in image.tag, found '
                          + (json.dumps(tag) if tag else 'none'))
     tag_node = _child(_child(value_nodes[0], 'image'), 'tag')
-    return version, first + (tag_node.start_mark.line if tag_node else 0) + 1
+    return version, first + (tag_node.start_mark.line + 1 if literal and tag_node else 0)
 
 
 TRAEFIK = Component(
@@ -520,7 +539,7 @@ def read_pins(root=ROOT):
     for component in COMPONENTS:
         for location in component.locations:
             if location.reader:
-                found = location.reader((root / location.path).read_text())
+                found = location.reader(root)
                 if found:
                     pins.append(Pin(component, found[0], location.path, found[1]))
                 continue
