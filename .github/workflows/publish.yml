@@ -114,7 +114,11 @@ jobs:
           digest=${runtime##*@}
           [[ $digest =~ ^sha256:[a-f0-9]{64}$ ]]
           api=$(.github/scripts/image-ref.sh api "$COMMIT")
-          printf 'runtime_digest=%s\nruntime=%s\napi=%s\n' "$digest" "$runtime" "$api" >> "$GITHUB_OUTPUT"
+          {
+            printf 'runtime_digest=%s\n' "$digest"
+            printf 'runtime=%s\n' "$runtime"
+            printf 'api=%s\n' "$api"
+          } >> "$GITHUB_OUTPUT"
       - name: Build and push API
         if: matrix.image.name == 'runtime' && steps.pair.outputs.api == ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0

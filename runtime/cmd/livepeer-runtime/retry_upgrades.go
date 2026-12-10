@@ -28,7 +28,10 @@ func retryUpgrades(ctx context.Context) error {
 		return err
 	}
 	reportsLoop(ctx, "upgrade retry", 30*time.Second, func(ctx context.Context) error {
-		return errors.Join(retryUpgradePlan(ctx, kube, "livepeer-k3s"), retryUpgradePlan(ctx, kube, "livepeer-host-components"))
+		return errors.Join(
+			retryUpgradePlan(ctx, kube, "livepeer-k3s"),
+			retryUpgradePlan(ctx, kube, "livepeer-host-components"),
+		)
 	})
 	return nil
 }
@@ -51,14 +54,17 @@ func retryUpgradePlan(ctx context.Context, kube *transport.Kube, name string) er
 		} `json:"status"`
 	}
 	path := upgradePlanAPI + name
-	if err := kube.Request(ctx, http.MethodGet, path, nil, &plan); transport.IsStatus(err, http.StatusNotFound) {
-		return nil
-	} else if err != nil {
+	if err := kube.Request(ctx, http.MethodGet, path, nil, &plan); err != nil {
+		if transport.IsStatus(err, http.StatusNotFound) {
+			return nil
+		}
 		return err
 	}
 	hash := plan.Status.LatestHash
 	if !pinnedUpgradeImage.MatchString(plan.Spec.Upgrade.Image) ||
-		hash == "" || plan.Metadata.ResourceVersion == "" || plan.Status.LatestVersion != strings.ReplaceAll(plan.Spec.Version, "+", "-") {
+		hash == "" ||
+		plan.Metadata.ResourceVersion == "" ||
+		plan.Status.LatestVersion != strings.ReplaceAll(plan.Spec.Version, "+", "-") {
 		return nil
 	}
 	if !slices.ContainsFunc(plan.Status.Conditions, func(c transport.Condition) bool {
@@ -71,13 +77,20 @@ func retryUpgradePlan(ctx context.Context, kube *transport.Kube, name string) er
 		Items []json.RawMessage `json:"items"`
 	}
 	selector := "upgrade.cattle.io/plan=" + name + ",plan.upgrade.cattle.io/" + name + "=" + hash
-	if err := kube.Request(ctx, http.MethodGet, upgradeJobAPI+"?labelSelector="+url.QueryEscape(selector), nil, &jobs); err != nil || len(jobs.Items) != 0 {
+	jobPath := upgradeJobAPI + "?labelSelector=" + url.QueryEscape(selector)
+	if err := kube.Request(ctx, http.MethodGet, jobPath, nil, &jobs); err != nil {
 		return err
+	}
+	if len(jobs.Items) != 0 {
+		return nil
 	}
 	// SUC deduplicates reconciliation by resource version. Advance it only
 	// while the failed Plan has no Job, leaving the release hash unchanged.
-	return kube.Request(ctx, http.MethodPatch, path, map[string]any{"metadata": map[string]any{
-		"resourceVersion": plan.Metadata.ResourceVersion,
-		"annotations":     map[string]string{retryKey: plan.Metadata.ResourceVersion},
-	}}, nil)
+	patch := map[string]any{
+		"metadata": map[string]any{
+			"resourceVersion": plan.Metadata.ResourceVersion,
+			"annotations":     map[string]string{retryKey: plan.Metadata.ResourceVersion},
+		},
+	}
+	return kube.Request(ctx, http.MethodPatch, path, patch, nil)
 }

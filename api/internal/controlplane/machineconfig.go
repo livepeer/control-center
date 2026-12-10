@@ -11,7 +11,9 @@ import (
 )
 
 // The published API build embeds the K3s pins and the paired Runtime digest.
-var buildK3sRelease, buildK3sUpgradeImage, buildRuntimeDigest string
+var buildK3sRelease string
+var buildK3sUpgradeImage string
+var buildRuntimeDigest string
 
 func (s *Server) newConfigurationManager() *machineconfig.Manager {
 	p := s.params
@@ -19,7 +21,28 @@ func (s *Server) newConfigurationManager() *machineconfig.Manager {
 	if p.jwtKey != nil {
 		public = p.jwtKey.Keys.JSON()
 	}
-	return machineconfig.New(machineconfig.Config{IngressPublicKeys: public, APIURL: p.PublicAPIURL, DrainTimeout: p.DrainTimeout, StatusTTL: p.TunnelStatusTTL, RuntimeImage: p.RuntimeImage, NodeImage: p.RuntimeNodeImage, K3sRelease: buildK3sRelease, K3sUpgradeImage: buildK3sUpgradeImage, RuntimeDigest: buildRuntimeDigest, NodeDrainTimeout: &p.RuntimeAppDrainTimeout, StopSignals: p.AppStopSignals, Telemetry: p.TelemetryEnabled, TelemetryAppLogs: p.TelemetryAppLogsEnabled, TelemetryMaxBody: int64(p.TelemetryMaxBodyBytes), Connector: machineconfig.ConnectorConfig{Image: p.RuntimeConnectorImage, NodeAddresses: p.TunnelNodeAddresses}}, machineconfig.Dependencies{DB: s.db, Logger: s.logger,
+	return machineconfig.New(machineconfig.Config{
+		IngressPublicKeys: public,
+		APIURL:            p.PublicAPIURL,
+		DrainTimeout:      p.DrainTimeout,
+		StatusTTL:         p.TunnelStatusTTL,
+		RuntimeImage:      p.RuntimeImage,
+		NodeImage:         p.RuntimeNodeImage,
+		K3sRelease:        buildK3sRelease,
+		K3sUpgradeImage:   buildK3sUpgradeImage,
+		RuntimeDigest:     buildRuntimeDigest,
+		NodeDrainTimeout:  &p.RuntimeAppDrainTimeout,
+		StopSignals:       p.AppStopSignals,
+		Telemetry:         p.TelemetryEnabled,
+		TelemetryAppLogs:  p.TelemetryAppLogsEnabled,
+		TelemetryMaxBody:  int64(p.TelemetryMaxBodyBytes),
+		Connector: machineconfig.ConnectorConfig{
+			Image:         p.RuntimeConnectorImage,
+			NodeAddresses: p.TunnelNodeAddresses,
+		},
+	}, machineconfig.Dependencies{
+		DB:     s.db,
+		Logger: s.logger,
 		Onchain: func(ctx context.Context, m machineconfig.Machine) (onchain.Config, error) {
 			var c onchain.Config
 			var err error

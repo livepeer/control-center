@@ -101,8 +101,22 @@ func (s *Source) software(ctx context.Context, node string) []contract.SoftwareI
 	if f, err := os.Open(s.InstalledSoftwareFile); err == nil {
 		defer f.Close()
 		b, err := io.ReadAll(io.LimitReader(f, 8193))
-		if err == nil && len(b) <= 8192 && transport.Decode(b, &installed) == nil && !installed.RecordedAt.IsZero() && !installed.RecordedAt.After(time.Now().Add(5*time.Second)) {
-			o = append(o, contract.SoftwareIdentity{Component: "flux-cli", Scope: "installed", Version: installed.FluxCLI, RecordedAt: &installed.RecordedAt}, contract.SoftwareIdentity{Component: "gvisor", Scope: "installed", Version: installed.GVisor, RecordedAt: &installed.RecordedAt})
+		if err == nil &&
+			len(b) <= 8192 &&
+			transport.Decode(b, &installed) == nil &&
+			!installed.RecordedAt.IsZero() &&
+			!installed.RecordedAt.After(time.Now().Add(5*time.Second)) {
+			o = append(o, contract.SoftwareIdentity{
+				Component:  "flux-cli",
+				Scope:      "installed",
+				Version:    installed.FluxCLI,
+				RecordedAt: &installed.RecordedAt,
+			}, contract.SoftwareIdentity{
+				Component:  "gvisor",
+				Scope:      "installed",
+				Version:    installed.GVisor,
+				RecordedAt: &installed.RecordedAt,
+			})
 		} else {
 			installed = installedRecord{}
 		}
@@ -148,17 +162,27 @@ func (s *Source) hostRelease(installed installedRecord) *contract.SoftwareIdenti
 	if err != nil {
 		return nil
 	}
-	if len(b) > 1024 || transport.Decode(b, &receipt) != nil || !hostReleasePattern.MatchString(receipt.Release) ||
-		receipt.RecordedAt.IsZero() || receipt.RecordedAt.After(time.Now().Add(5*time.Second)) ||
-		receipt.FluxCLI == "" || receipt.GVisor == "" {
+	if len(b) > 1024 ||
+		transport.Decode(b, &receipt) != nil ||
+		!hostReleasePattern.MatchString(receipt.Release) ||
+		receipt.RecordedAt.IsZero() ||
+		receipt.RecordedAt.After(time.Now().Add(5*time.Second)) ||
+		receipt.FluxCLI == "" ||
+		receipt.GVisor == "" {
 		return &contract.SoftwareIdentity{Component: "host-components-missing", Scope: "installed"}
 	}
 	component := "host-components"
-	if receipt.Invalidated || installed.RecordedAt.After(receipt.RecordedAt) &&
-		(installed.FluxCLI != "" && installed.FluxCLI != receipt.FluxCLI || installed.GVisor != "" && installed.GVisor != receipt.GVisor) {
+	fluxChanged := installed.FluxCLI != "" && installed.FluxCLI != receipt.FluxCLI
+	gvisorChanged := installed.GVisor != "" && installed.GVisor != receipt.GVisor
+	if receipt.Invalidated || (installed.RecordedAt.After(receipt.RecordedAt) && (fluxChanged || gvisorChanged)) {
 		component = "host-components-repair"
 	}
-	return &contract.SoftwareIdentity{Component: component, Scope: "installed", Version: receipt.Release, RecordedAt: &receipt.RecordedAt}
+	return &contract.SoftwareIdentity{
+		Component:  component,
+		Scope:      "installed",
+		Version:    receipt.Release,
+		RecordedAt: &receipt.RecordedAt,
+	}
 }
 
 func systemWorkload(ns string, labels map[string]string) string {
@@ -177,7 +201,19 @@ func systemWorkload(ns string, labels map[string]string) string {
 		}
 	}
 	switch ns + "/" + app {
-	case "livepeer/ingress-auth", "kube-system/traefik", "livepeer/orchestrator", "flux-system/livepeer-http-source", "flux-system/livepeer-app-reconciler", "flux-system/livepeer-tunnel", "flux-system/source-controller", "flux-system/kustomize-controller", "kube-system/coredns", "kube-system/local-path-provisioner", "system-upgrade/system-upgrade-controller", "system-upgrade/livepeer-k3s-upgrade", "system-upgrade/livepeer-host-components-upgrade":
+	case "livepeer/ingress-auth",
+		"kube-system/traefik",
+		"livepeer/orchestrator",
+		"flux-system/livepeer-http-source",
+		"flux-system/livepeer-app-reconciler",
+		"flux-system/livepeer-tunnel",
+		"flux-system/source-controller",
+		"flux-system/kustomize-controller",
+		"kube-system/coredns",
+		"kube-system/local-path-provisioner",
+		"system-upgrade/system-upgrade-controller",
+		"system-upgrade/livepeer-k3s-upgrade",
+		"system-upgrade/livepeer-host-components-upgrade":
 		return app
 	}
 	return ""

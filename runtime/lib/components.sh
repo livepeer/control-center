@@ -23,8 +23,11 @@ verify_sum() {
 
 verified_asset() {
   local url="$1" target="$2" algorithm="$3" sums="$4" temporary
-  if [[ -f "$target" ]] && root_controlled "$target" -maxdepth 0 &&
-     verify_sum "$algorithm" "$sums" "${target##*/}" "${target%/*}"; then return; fi
+  if [[ -f "$target" ]] &&
+    root_controlled "$target" -maxdepth 0 &&
+    verify_sum "$algorithm" "$sums" "${target##*/}" "${target%/*}"; then
+    return
+  fi
   temporary=$(mktemp -d "${target}.verify.XXXXXX")
   download "$url" "$temporary/${target##*/}"
   verify_sum "$algorithm" "$sums" "${target##*/}" "$temporary" || die "upstream checksum mismatch for ${target##*/}; existing state preserved"
@@ -67,8 +70,9 @@ install_k3s() {
 
 gvisor_matches() {
   local expected="$1" installed="$2" executable
-  [[ ${installed%/*} == "$INSTALL_DIR/runtimes/gvisor" ]] && root_controlled "$installed" &&
-    diff -qr --no-dereference "$expected" "$installed" >/dev/null || return 1
+  [[ ${installed%/*} == "$INSTALL_DIR/runtimes/gvisor" ]] || return 1
+  root_controlled "$installed" || return 1
+  diff -qr --no-dereference "$expected" "$installed" >/dev/null || return 1
   while IFS= read -r -d '' executable; do
     [[ -x "$installed/${executable#"$expected/"}" ]] || return 1
   done < <(find "$expected" -type f \( -perm -100 -o -perm -010 -o -perm -001 \) -print0)
@@ -143,16 +147,26 @@ invalidate_host_release() {
 
 record_host_release() {
   local dir="$INSTALL_DIR/volumes/installed-software" recorded_at receipt
-  "$INSTALL_DIR/bin/livepeer-record-version" "$INSTALL_DIR/bin/k3s" "$INSTALL_DIR/state/k3s-version" "$SCRIPT_DIR/lib/recovery.sh" "$INSTALL_DIR"
+  "$INSTALL_DIR/bin/livepeer-record-version" \
+    "$INSTALL_DIR/bin/k3s" "$INSTALL_DIR/state/k3s-version" "$SCRIPT_DIR/lib/recovery.sh" "$INSTALL_DIR"
   jq -e --arg flux "$FLUX_VERSION" --arg gvisor "$GVISOR_VERSION" \
     '.flux_cli == $flux and .gvisor == $gvisor' "$dir/software.json" >/dev/null ||
     die 'could not verify the installed gVisor and Flux versions'
   require_current_host_plan
   recorded_at=$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)
   [[ "$recorded_at" > "$REPAIR_AFTER" ]] || die 'waiting for the host clock to advance past the repair cutoff'
-  receipt=$(jq -nc --arg release "${RUNTIME_IMAGE##*@sha256:}" --arg at "$recorded_at" \
-    --arg flux "$FLUX_VERSION" --arg gvisor "$GVISOR_VERSION" \
-    '{release:$release,recorded_at:$at,flux_cli:$flux,gvisor:$gvisor}')
+  receipt=$(jq -nc \
+    --arg release "${RUNTIME_IMAGE##*@sha256:}" \
+    --arg at "$recorded_at" \
+    --arg flux "$FLUX_VERSION" \
+    --arg gvisor "$GVISOR_VERSION" '
+      {
+        release: $release,
+        recorded_at: $at,
+        flux_cli: $flux,
+        gvisor: $gvisor
+      }
+    ')
   atomic_write "$dir/host-release.json" 0644 <<< "$receipt"
 }
 
@@ -160,7 +174,9 @@ wait_traefik_release() {
   local release=${RUNTIME_IMAGE##*@sha256:} attempt
   for (( attempt=0; attempt<120; attempt++ )); do
     if [[ $(kube -n kube-system get deployment traefik -o json |
-      jq -r '.metadata.annotations["livepeer.io/host-release"] // ""') == "$release" ]]; then break; fi
+      jq -r '.metadata.annotations["livepeer.io/host-release"] // ""') == "$release" ]]; then
+      break
+    fi
     sleep 5
   done
   (( attempt < 120 )) || die 'Traefik did not apply the host release'
@@ -168,29 +184,58 @@ wait_traefik_release() {
 }
 
 check_host_upgrade_paths() {
-  local path part target startup recorder="$INSTALL_DIR/bin/livepeer-record-version" recovery="$INSTALL_DIR/lib/recovery.sh"
-  check_host_paths state state/install-dir bin lib lib/recovery.sh \
-    credentials credentials/node-id config config/kubeconfig.yaml config/k3s.yaml \
-    download download/gvisor "download/gvisor/$GVISOR_VERSION" download/flux "download/flux/$FLUX_VERSION" \
-    runtimes runtimes/gvisor manifests manifests/flux logs k3s k3s/server k3s/server/manifests volumes volumes/installed-software
+  local path part target startup
+  local recorder="$INSTALL_DIR/bin/livepeer-record-version"
+  local recovery="$INSTALL_DIR/lib/recovery.sh"
+  check_host_paths \
+    state state/install-dir \
+    bin lib lib/recovery.sh \
+    credentials credentials/node-id \
+    config config/kubeconfig.yaml config/k3s.yaml \
+    download \
+    download/gvisor "download/gvisor/$GVISOR_VERSION" \
+    download/flux "download/flux/$FLUX_VERSION" \
+    runtimes runtimes/gvisor \
+    manifests manifests/flux \
+    logs \
+    k3s k3s/server k3s/server/manifests \
+    volumes volumes/installed-software
+
   for path in "$INSTALL_DIR/bin/"*; do
     [[ -e "$path" || -L "$path" ]] || continue
     part=${path##*/}
-    if [[ $part != runsc && $part != containerd-shim-runsc-v1 ]]; then require_host_path "$path"; continue; fi
+    if [[ $part != runsc && $part != containerd-shim-runsc-v1 ]]; then
+      require_host_path "$path"
+      continue
+    fi
     target=$(readlink -- "$path") || die "invalid gVisor link: $part"
-    if [[ ${target##*/} != "$part" || ${target%/*/*} != "$INSTALL_DIR/runtimes/gvisor" || ! -f "$target" ]] ||
-      ! root_controlled "${target%/*}"; then die "uncontrolled gVisor executable: $part"; fi
+    if [[ ${target##*/} != "$part" ||
+          ${target%/*/*} != "$INSTALL_DIR/runtimes/gvisor" ||
+          ! -f "$target" ]] ||
+      ! root_controlled "${target%/*}"; then
+      die "uncontrolled gVisor executable: $part"
+    fi
   done
+
   [[ -f "$INSTALL_DIR/bin/k3s" ]] || die 'K3s binary is missing'
   startup=$(systemctl show --property=ExecStartPre --value "$UNIT")
-  [[ $startup != *"$recorder"* || ( -f "$recorder" && -x "$recorder" && -f "$recovery" && -r "$recovery" ) ]] ||
-    die 'K3s restart helpers are missing'
+  if [[ $startup == *"$recorder"* ]]; then
+    [[ -f "$recorder" && -x "$recorder" && -f "$recovery" && -r "$recovery" ]] ||
+      die 'K3s restart helpers are missing'
+  fi
 }
 
 require_current_host_plan() {
   kube -n system-upgrade get plan livepeer-host-components -o json |
-    jq -e --arg dir "$INSTALL_DIR" --arg node "$NODE_ID" --arg target "$K3S_TARGET" --arg image "$RUNTIME_IMAGE" --arg repair "$REPAIR_AFTER" '
-      .spec.upgrade | .image == $image and .args == [$dir,$node,$target,$image,$repair]' >/dev/null ||
+    jq -e \
+      --arg dir "$INSTALL_DIR" \
+      --arg node "$NODE_ID" \
+      --arg target "$K3S_TARGET" \
+      --arg image "$RUNTIME_IMAGE" \
+      --arg repair "$REPAIR_AFTER" '
+        .spec.upgrade |
+        .image == $image and .args == [$dir, $node, $target, $image, $repair]
+      ' >/dev/null ||
     die 'host upgrade was superseded'
 }
 
@@ -211,15 +256,23 @@ require_gvisor_drained() {
 restore_http_source() {
   local checkpoint="$1" saved live rollback
   [[ -f "$checkpoint" ]] || return 0
-  saved=$(jq -ec 'select((.uid | type) == "string" and (.previous | type) == "object" and (.attempted | type) == "object")' "$checkpoint") ||
+  saved=$(jq -ec '
+    select(
+      (.uid | type) == "string" and
+      (.previous | type) == "object" and
+      (.attempted | type) == "object"
+    )
+  ' "$checkpoint") ||
     die 'cannot validate the saved HTTP source rollback template'
   live=$(kube -n flux-system get deployment livepeer-http-source -o json)
-  if jq -e --argjson saved "$saved" \
-    '.metadata.uid == $saved.uid and .spec.template == $saved.attempted' <<< "$live" >/dev/null; then
+  if jq -e --argjson saved "$saved" '
+    .metadata.uid == $saved.uid and .spec.template == $saved.attempted
+  ' <<< "$live" >/dev/null; then
     rollback=$(jq -c '[
-      {op:"test",path:"/metadata/uid",value:.uid},
-      {op:"test",path:"/spec/template",value:.attempted},
-      {op:"replace",path:"/spec/template",value:.previous}]' <<< "$saved")
+      {op: "test", path: "/metadata/uid", value: .uid},
+      {op: "test", path: "/spec/template", value: .attempted},
+      {op: "replace", path: "/spec/template", value: .previous}
+    ]' <<< "$saved")
     kube -n flux-system patch deployment livepeer-http-source --type=json --patch "$rollback"
     kube -n flux-system rollout status deployment/livepeer-http-source --timeout=300s
   fi
@@ -232,16 +285,43 @@ upgrade_http_source() {
     jq -e '(.status.startTime | fromdateiso8601) + .spec.activeDeadlineSeconds - now > 720' >/dev/null ||
     die 'waiting for a Job with enough time to switch and restore the HTTP source'
   before=$(kube -n flux-system get deployment livepeer-http-source -o json)
-  update=$(jq -c --arg image "$RUNTIME_IMAGE" --arg dir "$INSTALL_DIR/volumes/installed-software" '{
-    metadata:{resourceVersion:.metadata.resourceVersion},spec:{template:{spec:{
-      containers:[{name:"livepeer-http-source",image:$image,volumeMounts:[
-        {name:"installed-software",mountPath:"/installed-software",readOnly:true}]}],
-      volumes:[{name:"installed-software",hostPath:{path:$dir,type:"DirectoryOrCreate"}}]
-    }}}
-  }' <<< "$before")
+  update=$(jq -c \
+    --arg image "$RUNTIME_IMAGE" \
+    --arg dir "$INSTALL_DIR/volumes/installed-software" '
+      {
+        metadata: {resourceVersion: .metadata.resourceVersion},
+        spec: {
+          template: {
+            spec: {
+              containers: [{
+                name: "livepeer-http-source",
+                image: $image,
+                volumeMounts: [{
+                  name: "installed-software",
+                  mountPath: "/installed-software",
+                  readOnly: true
+                }]
+              }],
+              volumes: [{
+                name: "installed-software",
+                hostPath: {
+                  path: $dir,
+                  type: "DirectoryOrCreate"
+                }
+              }]
+            }
+          }
+        }
+      }
+    ' <<< "$before")
   preview=$(kube -n flux-system patch deployment livepeer-http-source --type=strategic --patch "$update" --dry-run=server -o json)
-  rollback=$(jq -ec --argjson before "$before" \
-    '{uid:$before.metadata.uid,previous:$before.spec.template,attempted:.spec.template}' <<< "$preview")
+  rollback=$(jq -ec --argjson before "$before" '
+    {
+      uid: $before.metadata.uid,
+      previous: $before.spec.template,
+      attempted: .spec.template
+    }
+  ' <<< "$preview")
   atomic_write "$checkpoint" <<< "$rollback"
   deadline=$(( SECONDS + 300 ))
   kube -n flux-system patch deployment livepeer-http-source --type=strategic --patch "$update"
@@ -271,8 +351,11 @@ upgrade_http_source() {
 }
 
 upgrade_host_components() {
-  local K3S_TARGET="$3" REPAIR_AFTER="$5" node plan running release checkpoint
-  INSTALL_DIR=$1 NODE_ID=$2 RUNTIME_IMAGE=$4
+  local K3S_TARGET="$3" REPAIR_AFTER="$5"
+  local node plan running release checkpoint
+  INSTALL_DIR=$1
+  NODE_ID=$2
+  RUNTIME_IMAGE=$4
   checkpoint="$INSTALL_DIR/state/host-source-template.json"
   [[ "$NODE_ID" =~ ^[a-z2-7]{26}$ && "$RUNTIME_IMAGE" =~ ^[a-zA-Z0-9./:_-]+@sha256:[a-f0-9]{64}$ ]] ||
     die 'invalid host upgrade identity'
@@ -286,12 +369,23 @@ upgrade_host_components() {
   require_current_host_plan
   restore_http_source "$checkpoint"
   release=${RUNTIME_IMAGE##*@sha256:}
-  if jq -e --arg release "$release" --arg repair "$REPAIR_AFTER" --slurpfile installed "$INSTALL_DIR/volumes/installed-software/software.json" '
-    (.recorded_at | capture("\\A(?<whole>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})\\.(?<fraction>[0-9]{9})Z\\z")) as $at |
+  if jq -e \
+    --arg release "$release" \
+    --arg repair "$REPAIR_AFTER" \
+    --slurpfile installed "$INSTALL_DIR/volumes/installed-software/software.json" '
+    (.recorded_at |
+      capture("\\A(?<whole>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})\\.(?<fraction>[0-9]{9})Z\\z")
+    ) as $at |
     ($at.whole + "Z" | fromdateiso8601) as $epoch |
-    ($epoch | strftime("%Y-%m-%dT%H:%M:%S")) == $at.whole and ($epoch + ("0." + $at.fraction | tonumber)) <= now + 5 and
-    .release == $release and .recorded_at > ([$repair, "0001-01-01T00:00:00.000000000Z"] | max) and .invalidated != true and
-    .flux_cli == $installed[0].flux_cli and .gvisor == $installed[0].gvisor
+    ([$repair, "0001-01-01T00:00:00.000000000Z"] | max) as $cutoff |
+    ("0." + $at.fraction | tonumber) as $fraction |
+    ($epoch | strftime("%Y-%m-%dT%H:%M:%S")) == $at.whole and
+    ($epoch + $fraction) <= now + 5 and
+    .release == $release and
+    .recorded_at > $cutoff and
+    .invalidated != true and
+    .flux_cli == $installed[0].flux_cli and
+    .gvisor == $installed[0].gvisor
   ' "$INSTALL_DIR/volumes/installed-software/host-release.json" >/dev/null 2>&1; then
     return
   fi

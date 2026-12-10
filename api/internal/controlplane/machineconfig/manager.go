@@ -17,16 +17,17 @@ import (
 )
 
 type Config struct {
-	RuntimeDigest, K3sRelease, K3sUpgradeImage string
-
 	IngressPublicKeys []byte
 	APIURL            string
 	Connector         ConnectorConfig
 	DrainTimeout      *time.Duration
 	StatusTTL         time.Duration
 	RuntimeImage      string
+	RuntimeDigest     string
 	NodeDrainTimeout  *time.Duration
 	NodeImage         string
+	K3sRelease        string
+	K3sUpgradeImage   string
 	StopSignals       bool
 	Telemetry         bool
 	TelemetryAppLogs  bool
@@ -130,9 +131,13 @@ func (s *Manager) Render(m Machine, state State, exposure *Exposure, o Observati
 	if !m.Terminal && s.config.K3sRelease != "" {
 		d.HostUpgrade = ValidConnectorImage(d.RuntimeImage) && strings.HasSuffix(d.RuntimeImage, "@"+s.config.RuntimeDigest)
 		d.K3sUpgradeImage = s.config.K3sUpgradeImage
-		if _, valid := k3sVersionParts(r.K3sVersion); e == nil && valid && !r.ClockUncertain && time.Since(ObservationTime(r, at)) <= s.config.StatusTTL {
+		_, validK3sVersion := k3sVersionParts(r.K3sVersion)
+		if e == nil && validK3sVersion && !r.ClockUncertain &&
+			time.Since(ObservationTime(r, at)) <= s.config.StatusTTL {
 			d.K3sObserved = true
-			d.K3sVersion, d.K3sUpgrade = planK3sVersion(r.K3sVersion, s.config.K3sRelease, state.K3sUpgradeTarget, d.HostUpgrade)
+			d.K3sVersion, d.K3sUpgrade = planK3sVersion(
+				r.K3sVersion, s.config.K3sRelease, state.K3sUpgradeTarget, d.HostUpgrade,
+			)
 		}
 		d.HostReceiptKey = acceptedHostReceipt(d, r.Software, state.HostReceiptKey)
 		if d.K3sObserved && d.HostUpgrade {

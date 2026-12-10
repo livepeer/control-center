@@ -17,17 +17,22 @@ require_host_path() {
 }
 
 check_host_paths() {
-  local directory=/ part
+  local directory=/ part path
   local -a parts
   [[ $INSTALL_DIR =~ ^/[A-Za-z0-9_./-]+$ && $INSTALL_DIR != / && $(realpath -m -- "$INSTALL_DIR") == "$INSTALL_DIR" ]] ||
     die 'invalid installation path'
   IFS=/ read -r -a parts <<< "${INSTALL_DIR#/}"
   for part in "${parts[@]}"; do
     directory=${directory%/}/$part
-    [[ ! -e "$directory" && ! -L "$directory" ]] || require_host_path "$directory"
+    if [[ -e "$directory" || -L "$directory" ]]; then
+      require_host_path "$directory"
+    fi
   done
   for part; do
-    [[ ! -e "$INSTALL_DIR/$part" && ! -L "$INSTALL_DIR/$part" ]] || require_host_path "$INSTALL_DIR/$part"
+    path="$INSTALL_DIR/$part"
+    if [[ -e "$path" || -L "$path" ]]; then
+      require_host_path "$path"
+    fi
   done
 }
 

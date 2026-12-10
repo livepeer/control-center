@@ -4,18 +4,30 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"go.yaml.in/yaml/v3"
 )
 
 func TestPublishedK3sPlan(t *testing.T) {
 	const release = "v1.37.3+k3s1"
 	pinned := "rancher/k3s-upgrade@sha256:" + strings.Repeat("c", 64)
-	manager := New(Config{K3sRelease: release, K3sUpgradeImage: pinned, RuntimeImage: "registry.invalid/runtime@sha256:" + strings.Repeat("a", 64), RuntimeDigest: "sha256:" + strings.Repeat("a", 64)}, Dependencies{})
+	manager := New(Config{
+		K3sRelease:      release,
+		K3sUpgradeImage: pinned,
+		RuntimeImage:    "registry.invalid/runtime@sha256:" + strings.Repeat("a", 64),
+		RuntimeDigest:   "sha256:" + strings.Repeat("a", 64),
+	}, Dependencies{})
 	for _, tc := range []struct {
-		name, enrolled, observed, issued, want string
-		automatic                              bool
+		name      string
+		enrolled  string
+		observed  string
+		issued    string
+		want      string
+		automatic bool
 	}{
 		{"existing host", "v1.37.2+k3s1", "v1.37.2+k3s1", "", release, true},
 		{"offline host", "v1.37.2+k3s1", "", "", "v1.37.2+k3s1", false},
@@ -46,13 +58,38 @@ func TestPublishedK3sPlan(t *testing.T) {
 				(strings.Contains(plan, "plan.upgrade.cattle.io/livepeer-k3s: '"+upgradeCompletionHash(release)+"'") != tc.automatic) {
 				t.Fatal("plan must use the pinned image and require K3s completion only for automatic upgrades")
 			}
-			if strings.Contains(k3sPlan, "  prepare:") != tc.automatic ||
-				tc.automatic && (!strings.Contains(k3sPlan, "prepare: {image: \""+desired.RuntimeImage+"\",") ||
-					!strings.Contains(k3sPlan, "command: [/usr/local/bin/livepeer-runtime, host-upgrade], args: [\""+machine.InstallDir+"\"]")) {
+			var rendered struct {
+				Spec struct {
+					Prepare *struct {
+						Image   string
+						Command []string
+						Args    []string
+					}
+					Upgrade struct {
+						Command []string
+						Args    []string
+					}
+				}
+			}
+			if err := yaml.Unmarshal([]byte(k3sPlan), &rendered); err != nil {
+				t.Fatal(err)
+			}
+			prepare := rendered.Spec.Prepare
+			if (prepare != nil) != tc.automatic {
 				t.Fatal("only a paired automatic K3s plan should check the installation in its prepare container")
 			}
-			if strings.Contains(k3sPlan, "command: [/bin/sh, -ec]") != tc.automatic {
+			if prepare != nil && (prepare.Image != desired.RuntimeImage ||
+				!slices.Equal(prepare.Command, []string{"/usr/local/bin/livepeer-runtime", "host-upgrade"}) ||
+				!slices.Equal(prepare.Args, []string{machine.InstallDir})) {
+				t.Fatalf("wrong K3s prepare container: %+v", prepare)
+			}
+			upgrade := rendered.Spec.Upgrade
+			if tc.automatic && (!slices.Equal(upgrade.Command, []string{"/bin/sh", "-ec"}) ||
+				!slices.Equal(upgrade.Args, []string{k3sUpgradeCommand, "livepeer-k3s", machine.InstallDir})) {
 				t.Fatal("automatic K3s upgrades must verify the selected process before replacing its binary")
+			}
+			if !tc.automatic && (len(upgrade.Command) != 0 || len(upgrade.Args) != 0) {
+				t.Fatal("a non-automatic K3s plan should keep the upstream image entrypoint")
 			}
 			if tc.automatic && tc.observed != release {
 				observation.Report.K3sVersion = release
@@ -91,16 +128,22 @@ kill_k3s_process() { echo restarted; }
 	}
 	script := strings.NewReplacer(". /bin/upgrade.sh", `. "$TEST_UPDATER"`,
 		"/host/run/lock/livepeer-bootstrap.lock", `"$TEST_LOCK_FILE"`).Replace(k3sUpgradeCommand)
+	const managedService = "0::/system.slice/livepeer-k3s.service"
+	const unexpectedService = "unexpected K3s service or binary\n"
 	for _, tc := range []struct {
-		name, selected, cgroup, mode, wantOutput string
-		wantError                                bool
+		name       string
+		selected   string
+		cgroup     string
+		mode       string
+		wantOutput string
+		wantError  bool
 	}{
-		{"enrolled service", binary, "0::/system.slice/livepeer-k3s.service", "", "replaced\nrestarted\n", false},
-		{"installation locked", binary, "0::/system.slice/livepeer-k3s.service", "locked", "another Livepeer bootstrap is running\n", true},
-		{"already copied", binary, "0::/system.slice/livepeer-k3s.service", "matched", "restarted\n", false},
-		{"replacement failed", binary, "0::/system.slice/livepeer-k3s.service", "failed", "binary replacement failed\n", true},
-		{"different selected path", "/srv/legacy/bin/k3s", "0::/system.slice/livepeer-k3s.service", "", "unexpected K3s service or binary\n", true},
-		{"different service", binary, "0::/system.slice/k3s.service", "", "unexpected K3s service or binary\n", true},
+		{"enrolled service", binary, managedService, "", "replaced\nrestarted\n", false},
+		{"installation locked", binary, managedService, "locked", "another Livepeer bootstrap is running\n", true},
+		{"already copied", binary, managedService, "matched", "restarted\n", false},
+		{"replacement failed", binary, managedService, "failed", "binary replacement failed\n", true},
+		{"different selected path", "/srv/legacy/bin/k3s", managedService, "", unexpectedService, true},
+		{"different service", binary, "0::/system.slice/k3s.service", "", unexpectedService, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cmd := exec.Command("/bin/sh", "-ec", script, "livepeer-k3s", install)
@@ -140,21 +183,38 @@ func TestUnpairedRuntimeDoesNotIssueAutomaticK3sPlan(t *testing.T) {
 	if !paired.K3sUpgrade {
 		t.Fatal("the paired release must issue the automatic plan")
 	}
-	state := InitialState(false)
-	state.HeldUpgradePlan = upgradePlan(paired)
+	plan := upgradePlan(paired)
+	previousPlan := strings.Replace(plan,
+		"metadata:\n  name: livepeer-host-components\n  namespace: system-upgrade\n",
+		"metadata: {name: livepeer-host-components, namespace: system-upgrade}\n", 1)
+	if previousPlan == plan {
+		t.Fatal("could not construct the previously rendered plan format")
+	}
 	unpairedConfig := manager.config
 	unpairedConfig.RuntimeImage = "registry.invalid/runtime@sha256:" + strings.Repeat("c", 64)
-	held := New(unpairedConfig, Dependencies{}).Render(machine, state, nil, Observation{})
-	data, _, err := Build(held)
-	if err != nil {
-		t.Fatal(err)
-	}
-	files := archiveFiles(t, data)
-	controller := files["system/upgrade-controller/kustomization.yaml"]
-	if files["upgrade-plan/plan.yaml"] != state.HeldUpgradePlan ||
-		!strings.Contains(controller, "image: \""+paired.RuntimeImage+"\"") ||
-		!strings.Contains(controller, "node.kubernetes.io/unschedulable") ||
-		strings.Contains(controller, held.RuntimeImage) {
-		t.Fatal("a held plan must retain the verified retry image and cordon toleration")
+	for _, tc := range []struct {
+		name string
+		plan string
+	}{
+		{"block metadata", plan},
+		{"flow metadata", previousPlan},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := InitialState(false)
+			state.HeldUpgradePlan = tc.plan
+			held := New(unpairedConfig, Dependencies{}).Render(machine, state, nil, Observation{})
+			data, _, err := Build(held)
+			if err != nil {
+				t.Fatal(err)
+			}
+			files := archiveFiles(t, data)
+			controller := files["system/upgrade-controller/kustomization.yaml"]
+			if files["upgrade-plan/plan.yaml"] != state.HeldUpgradePlan ||
+				!strings.Contains(controller, "image: \""+paired.RuntimeImage+"\"") ||
+				!strings.Contains(controller, "node.kubernetes.io/unschedulable") ||
+				strings.Contains(controller, held.RuntimeImage) {
+				t.Fatal("a held plan must retain the verified retry image and cordon toleration")
+			}
+		})
 	}
 }

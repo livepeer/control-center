@@ -45,8 +45,17 @@ func TestFailedUpgradeRetriesOnlyAfterJobDeletion(t *testing.T) {
 		default:
 			json.NewEncoder(w).Encode(map[string]any{
 				"metadata": map[string]any{"resourceVersion": version()},
-				"spec":     map[string]any{"version": "v1.37.2+k3s1", "upgrade": map[string]string{"image": image}},
-				"status":   json.RawMessage(`{"latestHash":"hash","latestVersion":"v1.37.2-k3s1","conditions":[{"type":"Complete","status":"False","reason":"JobFailed"}]}`),
+				"spec": map[string]any{
+					"version": "v1.37.2+k3s1",
+					"upgrade": map[string]string{"image": image},
+				},
+				"status": json.RawMessage(`{
+					"latestHash": "hash",
+					"latestVersion": "v1.37.2-k3s1",
+					"conditions": [
+						{"type": "Complete", "status": "False", "reason": "JobFailed"}
+					]
+				}`),
 			})
 		}
 	}))

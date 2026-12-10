@@ -375,7 +375,8 @@ func (s *Source) report(ctx context.Context, d *delivery) error {
 			cancel()
 		}
 	}
-	k3sVersion, hostUpgradeHash := "", ""
+	var k3sVersion string
+	var hostUpgradeHash string
 	if m.UpgradeVersion != "" {
 		var nodes struct {
 			Items []struct {

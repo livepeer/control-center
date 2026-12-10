@@ -15,8 +15,11 @@ func k3sVersionParts(version string) ([4]uint64, bool) {
 func planK3sVersion(observed, release, issued string, enabled bool) (string, bool) {
 	current, _ := k3sVersionParts(observed)
 	target, valid := k3sVersionParts(release)
-	if enabled && valid && (slices.Compare(target[:], current[:]) > 0 || observed == release && issued == release) &&
-		target[0] == current[0] && target[1]-current[1] <= 1 {
+	newerRelease := slices.Compare(target[:], current[:]) > 0
+	alreadyIssued := observed == release && issued == release
+	if enabled && valid && (newerRelease || alreadyIssued) &&
+		target[0] == current[0] &&
+		target[1]-current[1] <= 1 {
 		return release, true
 	}
 	return observed, false

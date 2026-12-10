@@ -1,8 +1,11 @@
 package machineconfig
 
 import (
+	"bytes"
 	"fmt"
 	"strings"
+
+	"go.yaml.in/yaml/v3"
 )
 
 func managedTunnelManifest(m Desired) string {
@@ -73,23 +76,63 @@ func kustomize(resources ...string) []byte {
 	return []byte(text)
 }
 
+func hostUpgradeImage(plans []byte) string {
+	decoder := yaml.NewDecoder(bytes.NewReader(plans))
+	for {
+		var plan struct {
+			Kind     string
+			Metadata struct {
+				Name      string
+				Namespace string
+			}
+			Spec struct {
+				Upgrade struct {
+					Image string
+				}
+			}
+		}
+		if err := decoder.Decode(&plan); err != nil {
+			return ""
+		}
+		if plan.Kind == "Plan" && plan.Metadata.Name == "livepeer-host-components" && plan.Metadata.Namespace == "system-upgrade" {
+			return plan.Spec.Upgrade.Image
+		}
+	}
+}
+
 // addSystemWorkloads defines independent inventories for management workloads.
 func addSystemWorkloads(files map[string][]byte, m Desired) error {
 	// Keep the retry sidecar paired with the emitted Plan, including a held Plan.
-	_, hostPlan, _ := strings.Cut(string(files["upgrade-plan/plan.yaml"]), "\nmetadata: {name: livepeer-host-components, namespace: system-upgrade}\n")
-	_, imageField, _ := strings.Cut(hostPlan, "\n    image: '")
-	image, _, quoted := strings.Cut(imageField, "'\n")
-	if quoted && ValidConnectorImage(image) {
+	image := hostUpgradeImage(files["upgrade-plan/plan.yaml"])
+	if ValidConnectorImage(image) {
 		const controller = "system/upgrade-controller/kustomization.yaml"
-		files[controller] = append(files[controller], fmt.Sprintf(`- target: {kind: Deployment, name: system-upgrade-controller, namespace: system-upgrade}
+		files[controller] = append(files[controller], fmt.Sprintf(`- target:
+    kind: Deployment
+    name: system-upgrade-controller
+    namespace: system-upgrade
   patch: |
     - op: add
       path: /spec/template/spec/containers/-
-      value: {name: retry-upgrades, image: %q, args: [retry-upgrades],
-        securityContext: {runAsNonRoot: true, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true,
-          capabilities: {drop: [ALL]}, seccompProfile: {type: RuntimeDefault}}}
-    - {op: add, path: /spec/template/spec/tolerations/-,
-        value: {key: node.kubernetes.io/unschedulable, effect: NoSchedule, operator: Exists}}
+      value:
+        name: retry-upgrades
+        image: %q
+        args:
+        - retry-upgrades
+        securityContext:
+          runAsNonRoot: true
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+          seccompProfile:
+            type: RuntimeDefault
+    - op: add
+      path: /spec/template/spec/tolerations/-
+      value:
+        key: node.kubernetes.io/unschedulable
+        effect: NoSchedule
+        operator: Exists
 `, image)...)
 	}
 	for _, prefix := range []string{"", "terminal-cleanup/"} {

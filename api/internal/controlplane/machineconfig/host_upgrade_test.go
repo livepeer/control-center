@@ -23,7 +23,11 @@ func TestHostUpgradePlanRetainsAdmissionFreezeUntilReceipt(t *testing.T) {
 	if !strings.Contains(plan, "name: livepeer-host-components") || !strings.Contains(plan, "image: '"+image+"'") {
 		t.Fatal("host job must use the release's Runtime image")
 	}
-	mismatched := New(Config{K3sRelease: k3sRelease, RuntimeImage: image, RuntimeDigest: "sha256:" + strings.Repeat("b", 64)}, Dependencies{})
+	mismatched := New(Config{
+		K3sRelease:    k3sRelease,
+		RuntimeImage:  image,
+		RuntimeDigest: "sha256:" + strings.Repeat("b", 64),
+	}, Dependencies{})
 	if DesiredRuntime(mismatched.Render(machine, state, nil, Observation{})).DrainRequested {
 		t.Fatal("mismatched release Runtime must not start a host update")
 	}
@@ -42,7 +46,13 @@ func TestHostUpgradePlanRetainsAdmissionFreezeUntilReceipt(t *testing.T) {
 	}
 	pending.State.HeldUpgradePlan = ""
 	now := time.Now().UTC()
-	observation := Observation{Report: Report{Software: []contract.SoftwareIdentity{{Component: "host-components", Scope: "installed", Version: release, RecordedAt: &now}}}}
+	receipt := contract.SoftwareIdentity{
+		Component:  "host-components",
+		Scope:      "installed",
+		Version:    release,
+		RecordedAt: &now,
+	}
+	observation := Observation{Report: Report{Software: []contract.SoftwareIdentity{receipt}}}
 	applied := manager.Render(machine, state, nil, observation)
 	if DesiredRuntime(applied).DrainRequested || Digest(applied) != Digest(pending) {
 		t.Fatal("receipt must release admission without changing the plan digest")
@@ -78,8 +88,30 @@ func TestHostUpgradePlanRetainsAdmissionFreezeUntilReceipt(t *testing.T) {
 	}{
 		{"repair cutoff", State{HostReceiptKey: state.HostReceiptKey, HostRepairKey: state.HostReceiptKey}, nil},
 		{"different cached release", State{HostReceiptKey: strings.Repeat("b", 64) + state.HostReceiptKey[64:]}, nil},
-		{"explicit repair", state, []contract.SoftwareIdentity{{Component: "host-components-repair", Scope: "installed", Version: release, RecordedAt: &now}}},
-		{"different observed release", state, []contract.SoftwareIdentity{{Component: "host-components", Scope: "installed", Version: strings.Repeat("b", 64), RecordedAt: new(now.Add(time.Second))}}},
+		{
+			name:  "explicit repair",
+			state: state,
+			report: []contract.SoftwareIdentity{
+				{
+					Component:  "host-components-repair",
+					Scope:      "installed",
+					Version:    release,
+					RecordedAt: &now,
+				},
+			},
+		},
+		{
+			name:  "different observed release",
+			state: state,
+			report: []contract.SoftwareIdentity{
+				{
+					Component:  "host-components",
+					Scope:      "installed",
+					Version:    strings.Repeat("b", 64),
+					RecordedAt: new(now.Add(time.Second)),
+				},
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			o := observation
@@ -99,7 +131,9 @@ func TestHostUpgradePlanRetainsAdmissionFreezeUntilReceipt(t *testing.T) {
 			if !DesiredRuntime(manager.Render(machine, next, nil, observation)).DrainRequested {
 				t.Fatal("a later omitted observation restored an invalidated receipt")
 			}
-			o.Report.Software = []contract.SoftwareIdentity{{Component: "host-components", Scope: "installed", Version: release, RecordedAt: new(now.Add(2 * time.Second))}}
+			freshReceipt := receipt
+			freshReceipt.RecordedAt = new(now.Add(2 * time.Second))
+			o.Report.Software = []contract.SoftwareIdentity{freshReceipt}
 			if DesiredRuntime(manager.Render(machine, next, nil, o)).DrainRequested {
 				t.Fatal("a newer matching receipt must reopen admission")
 			}

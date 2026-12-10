@@ -653,7 +653,11 @@ func TestSoftwareObservations(t *testing.T) {
 		return nil
 	}
 	o := f.source.software(t.Context(), "host")
-	if n, i := find(o, "livepeer-node"), find(o, "gvisor"); n == nil || n.Commit != "abcdef123" || i == nil || i.Scope != "installed" || !i.RecordedAt.Equal(installed.RecordedAt) || find(o, "host-components-missing") == nil {
+	nodeSoftware := find(o, "livepeer-node")
+	gvisor := find(o, "gvisor")
+	if nodeSoftware == nil || nodeSoftware.Commit != "abcdef123" ||
+		gvisor == nil || gvisor.Scope != "installed" || !gvisor.RecordedAt.Equal(installed.RecordedAt) ||
+		find(o, "host-components-missing") == nil {
 		t.Fatalf("lost observations: %+v", o)
 	}
 	if c := find(o, "livepeer/orchestrator/orchestrator"); c == nil || c.ImageID != "containerd://sha256:actual" || find(o, "kube-system/coredns/orchestrator") == nil || find(o, "system-upgrade/livepeer-k3s-upgrade/drain") == nil {

@@ -133,11 +133,28 @@ func TestMaintenanceAdmissionFreezeEndsOnlyAtActualTarget(t *testing.T) {
 	s := newTestServer(t)
 	c := enroll(t, s, ownerA, strings.Repeat("e", 64))
 	const k3sRelease = "v1.37.3+k3s1"
-	s.configs = machineconfig.New(machineconfig.Config{RuntimeImage: "registry.invalid/runtime@sha256:" + strings.Repeat("a", 64), RuntimeDigest: "sha256:" + strings.Repeat("a", 64), NodeImage: "registry.invalid/node@sha256:" + strings.Repeat("c", 64), K3sRelease: k3sRelease, DrainTimeout: new(time.Hour)}, machineconfig.Dependencies{DB: s.db, Logger: s.logger})
+	s.configs = machineconfig.New(machineconfig.Config{
+		RuntimeImage:  "registry.invalid/runtime@sha256:" + strings.Repeat("a", 64),
+		RuntimeDigest: "sha256:" + strings.Repeat("a", 64),
+		NodeImage:     "registry.invalid/node@sha256:" + strings.Repeat("c", 64),
+		K3sRelease:    k3sRelease,
+		DrainTimeout:  new(time.Hour),
+	}, machineconfig.Dependencies{
+		DB:     s.db,
+		Logger: s.logger,
+	})
 	if err := s.reconcile(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	runtime := machineconfig.Report{NodeID: c["node_id"], CredentialVersion: 1, Component: "runtime", Generation: 1, BundleFormat: contract.BundleFormat, Reason: "ready", K3sVersion: "v1.37.2+k3s1"}
+	runtime := machineconfig.Report{
+		NodeID:            c["node_id"],
+		CredentialVersion: 1,
+		Component:         "runtime",
+		Generation:        1,
+		BundleFormat:      contract.BundleFormat,
+		Reason:            "ready",
+		K3sVersion:        "v1.37.2+k3s1",
+	}
 	path := "/v1/nodes/" + c["node_id"] + "/status"
 	requireStatus(t, request(t, s, "POST", path, c["token"], currentReport(t, s, c["node_id"], runtime)), 200)
 	if err := s.reconcile(t.Context()); err != nil {
@@ -187,7 +204,14 @@ func TestMaintenanceAdmissionFreezeEndsOnlyAtActualTarget(t *testing.T) {
 	if !pending.DrainRequested {
 		t.Fatal("K3s readiness reopened admission before the host update")
 	}
-	runtime.Software = []contract.SoftwareIdentity{{Component: "host-components", Scope: "installed", Version: strings.Repeat("a", 64), RecordedAt: new(time.Now().UTC())}}
+	runtime.Software = []contract.SoftwareIdentity{
+		{
+			Component:  "host-components",
+			Scope:      "installed",
+			Version:    strings.Repeat("a", 64),
+			RecordedAt: new(time.Now().UTC()),
+		},
+	}
 	requireStatus(t, request(t, s, "POST", path, c["token"], currentReport(t, s, c["node_id"], runtime)), 200)
 	if err := s.reconcile(t.Context()); err != nil {
 		t.Fatal(err)
