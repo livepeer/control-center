@@ -76,7 +76,12 @@ Prepare the required [operator secrets service and Vault](../docs/operator-secre
 before starting the complete deployment. They use the same Compose file.
 
 Copy `redeemer.example.toml` to `redeemer.toml` and `onchain.example.json` to
-`onchain.json`. Create these owner-only files, readable by UID 65532:
+`onchain.json`. The example uses Node's default ticket EV limits. Match
+`max_ticket_ev` and `max_batch_ev` to your signer policy. For the Agent signer
+with higher limits, set them to `"30000000000000"` and `"3000000000000000"` wei
+respectively in `onchain.json`.
+
+Create these owner-only files, readable by UID 65532:
 
 - `secrets/onchain-rpc/<sha256>`: HTTPS RPC URL. Name the file with the SHA-256
   of its exact bytes (`shasum -a 256 <rpc-file>`) and set `rpc_secret` in
