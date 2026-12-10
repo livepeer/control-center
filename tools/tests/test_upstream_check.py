@@ -73,7 +73,7 @@ class FakeUpstream:
             'cloudflare/cloudflared': [advisory('GHSA-eeee-cloudflared', 'high', [('cloudflared', '<=2023.3.0', '2023.3.1')])],
         }
         self.database = [
-            # The reviewed entry replaces the repository's, as the database does.
+            # The database's entry for the repository's advisory; both are read.
             advisory('GHSA-dddd-k3s', 'medium', [('github.com/k3s-io/k3s', '< 1.21.3', '1.21.3')]),
             advisory('GHSA-ffff-coredns', 'low', [('github.com/coredns/coredns', '>= 1.0.0 <= 1.99 or so', '2.0.0')]),
             # Like GHSA-8fcf-v89g-xpg6: the module path without /vN is Traefik v1.
@@ -158,6 +158,38 @@ class PinTests(unittest.TestCase):
         self.assertFalse([f for f in result.findings if f.pin.component.name == 'Traefik'])
 
 
+    def test_the_traefik_pin_is_read_in_any_layout_or_refused(self):
+        values = TRAEFIK_PIN.split('    image:\n')[1].split('    service:\n')[0]
+        layouts = {
+            'a registry line between': TRAEFIK_PIN.replace('      tag:', '      registry: docker.io\n      tag:'),
+            'the tag first': TRAEFIK_PIN.replace(values, '      tag: "v3.7.21"\n      repository: docker.io/library/traefik\n'),
+            'flow style': TRAEFIK_PIN.replace(values, '').replace(
+                '    image:\n', '    image: {repository: library/traefik, tag: v3.7.21}\n'),
+            'Rancher\'s mirror': TRAEFIK_PIN.replace('library/traefik', 'rancher/mirrored-library-traefik'),
+            'a tag only': TRAEFIK_PIN.replace('      repository: library/traefik\n', ''),
+        }
+        refused = {
+            'a digest only': (TRAEFIK_PIN.replace(values, '      digest: sha256:' + 'a' * 64 + '\n'), 'expected one Traefik version'),
+            'another image': (TRAEFIK_PIN.replace('library/traefik', 'example/proxy'), 'example/proxy is not a Traefik image'),
+            'two tags': (TRAEFIK_PIN + '    tag: v3.7.20\n', 'expected one Traefik version'),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = pinned_tree(Path(directory))
+            path = root / 'runtime/config/traefik.yaml'
+            for label, text in layouts.items():
+                with self.subTest(label):
+                    path.write_text(text)
+                    self.assertEqual([pin.version.removeprefix('v') for pin in upstream_check.read_pins(root)
+                                      if pin.component.name == 'Traefik'], ['3.7.21'])
+            for label, (text, message) in refused.items():
+                with self.subTest(label), self.assertRaisesRegex(CheckError, message):
+                    path.write_text(text)
+                    upstream_check.read_pins(root)
+            # Without any image value, Traefik is the one K3s bundles.
+            path.write_text(TRAEFIK_PIN.replace('    image:\n' + values, ''))
+            self.assertFalse([pin for pin in upstream_check.read_pins(root) if pin.component.name == 'Traefik'])
+
+
 class VersionTests(unittest.TestCase):
     def test_order(self):
         for left, right, expected in [
@@ -191,7 +223,16 @@ class VersionTests(unittest.TestCase):
                 ('v1.37.2+k3s1', '<= v1.19.12+k3s1, v1.20.8+k3s1, v1.21.2+k3s1', False),
                 ('v1.20.1+k3s1', '<= v1.19.12+k3s1, v1.20.8+k3s1, v1.21.2+k3s1', None),
                 ('v1.37.2+k3s1', '>= v1.2 or so', None),
-                ('v1.37.2+k3s1', '', None)]:
+                ('v1.37.2+k3s1', '', None),
+                # Free text, most likely for an issue with no fix yet, is not read as "not covered".
+                ('3.7.15', 'v3.0.0 and later', None),
+                ('3.7.15', 'since v3.0.0', None),
+                ('3.7.15', 'v3.0.0, v3.1.0', None),
+                ('3.7.15', '\u2265 v3.0.0', True),
+                ('3.7.21', '\u2265 v3.0.0, \u2264 v3.7.20', False),
+                # A commit pseudo-version cannot be ordered against a release named by date.
+                ('2026.12.0', '< 0.0.0-20230313153246-f686da832f85', None),
+                ('2023.2.0', '< 0.0.0-20230313153246-f686da832f85', None)]:
             with self.subTest(version=version, range=range_):
                 self.assertIs(upstream_check.in_range(parse_version(version), range_), expected)
 
@@ -207,7 +248,8 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(covered, {('Traefik 3.7.15', 'GHSA-aaaa-traefik')})
         finding = next(f for f in self.result.findings if f.readable)
         self.assertEqual((finding.pin.path, finding.pin.line), (self.k3s.path, self.k3s.line))
-        self.assertEqual(finding.ranges, [('github.com/traefik/traefik/v3', '>= v3.7.0, <= v3.7.20', 'v3.7.21')])
+        self.assertEqual([entry[:3] for entry in finding.ranges],
+                         [('github.com/traefik/traefik/v3', '>= v3.7.0, <= v3.7.20', 'v3.7.21')])
 
     def test_an_unreadable_range_is_reported_not_skipped(self):
         unreadable = [(f.pin.label, f.advisory.ghsa) for f in self.result.findings if not f.readable]
@@ -272,6 +314,103 @@ class CheckTests(unittest.TestCase):
                 self.assertEqual(upstream_check.main(['--sarif', str(directory / 'none.sarif')]), 2)
             self.assertIn('HTTP 403', stderr.getvalue())
             self.assertFalse((directory / 'none.sarif').exists())
+
+
+class MatchingTests(unittest.TestCase):
+    """Which advisory entries count for a pin, from both sources."""
+
+    def pin(self, component, version):
+        return upstream_check.Pin(component, version, 'x', 1)
+
+    def findings(self, pin, repository=(), database=()):
+        found = {}
+        for data in repository:
+            upstream_check._merge(found, upstream_check._advisory(data, pin.component.upstream))
+        for data in database:
+            upstream_check._merge(found, upstream_check._advisory(data))
+        return {(f.advisory.ghsa, f.readable) for f in upstream_check.evaluate([pin], found)}
+
+    def test_the_repositorys_range_counts_beside_the_databases_pseudo_versions(self):
+        cloudflared = next(c for c in upstream_check.COMPONENTS if c.name == 'cloudflared')
+        # As GHSA-7mjv-x3jf-545x is published in both places.
+        own = [advisory('GHSA-7mjv', 'high', [('cloudflared', '<=2023.3.0', '2023.3.1')])]
+        reviewed = [advisory('GHSA-7mjv', 'high', [('github.com/cloudflare/cloudflared',
+                                                     '< 0.0.0-20230313153246-f686da832f85', '')])]
+        self.assertEqual(self.findings(self.pin(cloudflared, '2023.2.0'), own, reviewed), {('GHSA-7mjv', True)})
+        # The repository's readable answer stands for a release after the fix.
+        self.assertEqual(self.findings(self.pin(cloudflared, '2026.12.0'), own, reviewed), set())
+        # With only the database's entry, nobody can tell: it is reported.
+        self.assertEqual(self.findings(self.pin(cloudflared, '2026.12.0'), database=reviewed), {('GHSA-7mjv', False)})
+        # Neither source readable: it is reported.
+        self.assertEqual(self.findings(self.pin(cloudflared, '2023.2.0'), [advisory('GHSA-7mjv', 'high', [
+            ('cloudflared', 'all releases before the fix', '')])], reviewed), {('GHSA-7mjv', False)})
+
+    def test_the_reviewed_database_decides_when_it_can_be_read(self):
+        coredns = upstream_check.BUNDLED['mirrored-coredns-coredns']
+        # As GHSA-93mf-426m-g6x9: CoreDNS's own range has lost its upper bound.
+        own = [advisory('GHSA-93mf', 'high', [('github.com/coredns/coredns', '>=1.2.0', '1.12.4')])]
+        reviewed = [advisory('GHSA-93mf', 'high', [('github.com/coredns/coredns', '>= 1.2.0, < 1.12.4', '1.12.4')])]
+        self.assertEqual(self.findings(self.pin(coredns, '1.14.7'), own, reviewed), set())
+        self.assertEqual(self.findings(self.pin(coredns, '1.12.3'), own, reviewed), {('GHSA-93mf', True)})
+        # Before the database has it, the repository's range decides.
+        self.assertEqual(self.findings(self.pin(coredns, '1.14.7'), own), {('GHSA-93mf', True)})
+        # And the database's covering range counts when the repository's says otherwise.
+        self.assertEqual(self.findings(self.pin(coredns, '1.12.3'), [advisory('GHSA-93mf', 'high', [
+            ('github.com/coredns/coredns', '< 1.2.0', '')])], reviewed), {('GHSA-93mf', True)})
+
+    def test_a_repository_names_its_own_package_in_many_ways(self):
+        coredns = upstream_check.BUNDLED['mirrored-coredns-coredns']
+        pin = self.pin(coredns, '1.14.2')
+        for package in ('https://github.com/coredns/coredns', 'github.com/coredns/coredns/', 'coredns/coredns',
+                        'github.com/coredns/coredns/plugin/forward', 'CoreDNS', 'docker.io/coredns/coredns', ''):
+            with self.subTest(package=package):
+                self.assertEqual(self.findings(pin, [advisory('GHSA-own', 'high', [(package, '< 1.14.3', '1.14.3')])]),
+                                 {('GHSA-own', True)})
+        for package in ('Go', 'The Go Programming Language', 'stdlib', 'github.com/miekg/dns'):
+            with self.subTest(package=package):
+                self.assertEqual(self.findings(pin, [advisory('GHSA-other', 'high', [(package, '< 1.25.4', '1.25.4')])]),
+                                 set())
+        # In the database an entry counts only for the module it names.
+        self.assertEqual(self.findings(pin, database=[advisory('GHSA-db', 'high', [('coredns', '< 1.14.3', '')])]), set())
+        self.assertEqual(self.findings(pin, database=[advisory('GHSA-db', 'high', [
+            ('github.com/coredns/coredns/plugin/forward', '< 1.14.3', '')])]), {('GHSA-db', True)})
+
+    def test_the_module_path_of_another_major_counts_only_for_this_majors_range(self):
+        pin = self.pin(upstream_check.TRAEFIK, 'v3.7.15')
+        for package, range_, expected in [
+                ('github.com/traefik/traefik/v3', '< 3.7.16', True),
+                ('github.com/traefik/traefik/v3/pkg/middlewares', '< 3.7.16', True),
+                # As GHSA-7v4p-328v-8v5g: a v3 range under the path without /v3.
+                ('github.com/traefik/traefik', '>= 3.0.0-beta1, < 3.7.16', True),
+                # As GHSA-8fcf-v89g-xpg6: that path's own range, which is v1.
+                ('github.com/traefik/traefik', '> 0', False),
+                ('github.com/traefik/traefik/v2', '>= 2.0.0, < 2.11.30', False),
+                ('github.com/traefik/traefik/v2/pkg/server', '< 3.7.16', True)]:
+            with self.subTest(package=package, range=range_):
+                self.assertEqual(self.findings(pin, database=[advisory('GHSA-t', 'high', [(package, range_, '')])]),
+                                 {('GHSA-t', True)} if expected else set())
+
+    def test_an_advisory_checked_by_hand_can_be_ignored(self):
+        fake = FakeUpstream()
+        reason = 'checked by hand: the vulnerable middleware is not configured'
+        ignored = {('GHSA-aaaa-traefik', 'Traefik', '3.7.15'): reason, ('GHSA-ffff-coredns', 'CoreDNS', '1.14.7'): 'not used'}
+        with unittest.mock.patch.dict(upstream_check.IGNORED, ignored):
+            result = upstream_check.check(fake)
+            with tempfile.TemporaryDirectory() as directory, contextlib.redirect_stderr(io.StringIO()), \
+                    unittest.mock.patch.object(upstream_check, 'Upstream', return_value=fake), \
+                    unittest.mock.patch.object(upstream_check, 'default_token', return_value=None):
+                status = upstream_check.main(['--summary', str(Path(directory) / 'summary.md')])
+        self.assertEqual(status, 0)
+        self.assertEqual({(f.advisory.ghsa, f.ignored) for f in result.findings},
+                         {('GHSA-aaaa-traefik', reason), ('GHSA-ffff-coredns', 'not used')})
+        report = upstream_check.markdown(result)
+        self.assertIn(reason, report.split('checked by hand and ignored')[1])
+        self.assertNotIn('Advisories that cover a pinned version', report)
+        self.assertEqual(upstream_check.sarif(result)['runs'][0]['results'], [])
+        # A pin that moves is checked again.
+        moved = {(ghsa, name, '3.7.14'): why for (ghsa, name, _), why in ignored.items()}
+        with unittest.mock.patch.dict(upstream_check.IGNORED, moved, clear=True):
+            self.assertIn(('GHSA-aaaa-traefik', ''), {(f.advisory.ghsa, f.ignored) for f in upstream_check.check(FakeUpstream()).findings})
 
 
 class PaginationTests(unittest.TestCase):

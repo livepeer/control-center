@@ -22,9 +22,10 @@ one code scanning result per advisory that covers a pin, at the pin's line.
 are none.
 
 Exit status: 0 when no advisory covers a pin, 1 when one does or an advisory's
-version range cannot be read, 2 when the check could not finish. Set
-GITHUB_TOKEN or GH_TOKEN for GitHub's authenticated rate limit; the token needs
-no scopes.
+version range cannot be read, 2 when the check could not finish. An advisory
+that was checked by hand and does not apply can be listed in IGNORED, below.
+Set GITHUB_TOKEN or GH_TOKEN for GitHub's authenticated rate limit; the token
+needs no scopes.
 """
 import argparse
 from dataclasses import dataclass, field
@@ -35,6 +36,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from typing import NamedTuple
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
@@ -47,6 +49,19 @@ BOOTSTRAP = 'runtime/bootstrap-livepeer.sh'
 SUC = 'api/internal/controlplane/machineconfig/templates/system/upgrade-controller/suc.yaml'
 MAX_PAGES = 20
 
+# Advisories checked by hand that do not apply to a pin, by GHSA ID, component
+# name and pinned version, with the reason. They are listed in the report but do
+# not fail the check. An entry stops matching when the pin moves, so the next
+# version is checked again.
+IGNORED = {
+    # ('GHSA-xxxx-xxxx-xxxx', 'K3s', 'v1.37.3+k3s2'): 'fixed in +k3s2, see its release notes',
+}
+
+# Package names that advisories use for Go itself. Traefik's own advisories
+# list it when a release only rebuilds with a fixed Go.
+STANDARD_LIBRARY = {'go', 'golang', 'stdlib', 'toolchain', 'golang/go', 'github.com/golang/go',
+                    'the go programming language', 'go programming language'}
+
 
 class CheckError(Exception):
     pass
@@ -57,9 +72,12 @@ class Location:
     path: str
     # Matched against the whole file in multiline mode; group 1 is the version.
     pattern: str
-    # A missing optional pin means the component is not pinned there (Traefik
-    # comes with K3s unless runtime/config/traefik.yaml names an image).
-    optional: bool = False
+    # When set, the file pins this component only if this matches, and pattern
+    # must then match too. Traefik comes with K3s unless
+    # runtime/config/traefik.yaml sets any of its image's values.
+    present: str = ''
+    # When set, every image repository the file names must match this.
+    repository: str = ''
 
 
 @dataclass(frozen=True)
@@ -79,10 +97,16 @@ class Component:
     major_suffix: bool = False
 
 
+# A YAML key in block or flow style, and its value.
+def _key(name, value):
+    return r'(?:^[ \t]+|[{,][ \t]*)' + name + r':[ \t]*["\']?' + value
+
+
 TRAEFIK = Component(
     'Traefik', 'traefik/traefik', ('github.com/traefik/traefik',),
-    (Location('runtime/config/traefik.yaml',
-              r'^\s+repository: (?:docker\.io/)?(?:library/)?traefik\n\s+tag: (v?\d[^\s@]*)', optional=True),),
+    (Location('runtime/config/traefik.yaml', _key('tag', r'(v?\d[^\s"\',}@]*)'),
+              present=_key('(?:image|registry|repository|tag|digest)', ''),
+              repository=r'(?:docker\.io/)?(?:library/|rancher/mirrored-library-)?traefik'),),
     together=('.github/workflows/ci.yml', 'api/internal/controlplane/machineconfig/ingress_test.go'),
     major_suffix=True)
 
@@ -177,6 +201,10 @@ def compare(left, right):
 
 CONSTRAINT = re.compile(r'(>=|<=|>|<|=)\s*([^\s,]+)')
 BARE_VERSION = re.compile(r'(?<![\w.+-])v?\d[^\s,]*')
+# A Go pseudo-version of a module with no SemVer tags, such as cloudflared's
+# 0.0.0-20230313153246-f686da832f85. It names a commit, which cannot be ordered
+# against a release named by date.
+PSEUDO_VERSION = re.compile(r'v?0\.0\.0-\d{14}-[0-9a-f]{12}')
 HOLDS = {'>=': lambda c: c >= 0, '<=': lambda c: c <= 0, '>': lambda c: c > 0,
          '<': lambda c: c < 0, '=': lambda c: c == 0}
 
@@ -185,16 +213,22 @@ def in_range(version, text):
     """Whether an advisory's vulnerable range covers version; None if unreadable.
 
     Ranges are constraints that all hold, separated by commas or spaces, such as
-    ">= v3.7.0, <= v3.7.20" or "< v0.35.0 >= v0.1.0".
+    ">= v3.7.0, <= v3.7.20" or "< v0.35.0 >= v0.1.0". Free text such as
+    "v3.0.0 and later" is not read.
     """
+    text = text.replace('\u2265', '>=').replace('\u2264', '<=').strip()
+    if PSEUDO_VERSION.search(text):
+        return None
     constraints = [(operator, parse_version(bound)) for operator, bound in CONSTRAINT.findall(text)]
     leftover = CONSTRAINT.sub(' ', text).replace(',', ' ').strip()
     if constraints and not leftover and all(bound for _, bound in constraints):
         return all(HOLDS[operator](compare(version, bound)) for operator, bound in constraints)
-    # Some old advisories list several upper bounds without operators. Without a
-    # lower bound, a version newer than every one they name is not covered.
+    # Some old advisories list several upper bounds after one operator, such as
+    # "<= v1.19.12+k3s1, v1.20.8+k3s1". A version newer than every one of them
+    # is not covered.
     named = [parse_version(token) for token in BARE_VERSION.findall(text)]
-    if '>' not in text and named and all(bound and compare(version, bound) > 0 for bound in named):
+    if (text.startswith('<') and '>' not in text and not re.search(r'[A-Za-z]{2,}', CONSTRAINT.sub(' ', text))
+            and named and all(bound and compare(version, bound) > 0 for bound in named)):
         return False
     return None
 
@@ -287,6 +321,15 @@ class Pin:
         return tuple(module + (f'/v{major}' if major >= 2 else '') for module in self.component.modules)
 
 
+class Range(NamedTuple):
+    package: str
+    vulnerable: str
+    patched: str
+    # The repository whose own advisory lists the entry; empty for an entry of
+    # GitHub's reviewed database.
+    repository: str = ''
+
+
 @dataclass
 class Advisory:
     ghsa: str
@@ -294,12 +337,10 @@ class Advisory:
     summary: str
     url: str
     score: float | None
-    # (package name, vulnerable range, patched versions)
     ranges: list
-    repository: str = ''
 
     def fixed_in(self, matched):
-        fixes = sorted({patched for _, _, patched in matched if patched})
+        fixes = sorted({entry.patched for entry in matched if entry.patched})
         return ', '.join(fixes) or 'no release yet'
 
 
@@ -309,6 +350,8 @@ class Finding:
     advisory: Advisory
     ranges: list
     readable: bool = True
+    # Why the advisory was found not to apply (IGNORED).
+    ignored: str = ''
 
 
 @dataclass
@@ -334,9 +377,13 @@ def read_pins(root=ROOT):
     for component in COMPONENTS:
         for location in component.locations:
             text = (root / location.path).read_text()
-            matches = list(re.finditer(location.pattern, text, re.M))
-            if not matches and location.optional:
+            if location.present and not re.search(location.present, text, re.M):
                 continue
+            if location.repository:
+                for match in re.finditer(_key('repository', r'([^\s"\',}]+)'), text, re.M):
+                    if not re.fullmatch(location.repository, match[1]):
+                        raise CheckError(f'{location.path}: {match[1]} is not a {component.name} image')
+            matches = list(re.finditer(location.pattern, text, re.M))
             if len(matches) != 1 or not parse_version(matches[0][1]):
                 raise CheckError(f'{location.path}: expected one {component.name} version, found '
                                  + (', '.join(match[1] for match in matches) or 'none'))
@@ -386,60 +433,121 @@ def _score(data):
 
 
 def _advisory(data, repository=''):
-    ranges = [((entry.get('package') or {}).get('name') or '', entry.get('vulnerable_version_range') or '',
-               entry.get('first_patched_version') or entry.get('patched_versions') or '')
+    ranges = [Range((entry.get('package') or {}).get('name') or '', entry.get('vulnerable_version_range') or '',
+                    entry.get('first_patched_version') or entry.get('patched_versions') or '', repository)
               for entry in data.get('vulnerabilities') or []]
     return Advisory(data['ghsa_id'], (data.get('severity') or 'unknown').lower(), data.get('summary') or '',
-                    data.get('html_url') or '', _score(data), ranges, repository)
+                    data.get('html_url') or '', _score(data), ranges)
+
+
+def _merge(found, advisory):
+    """Add an advisory, keeping the entries of one already found under its GHSA ID.
+
+    A repository's own advisory comes first, and sometimes is the only one. The
+    reviewed database later describes the same advisory in its Go module's
+    versions, and its severity and score are reviewed, so they are kept. Both
+    sets of entries are kept: evaluate weighs them.
+    """
+    known = found.get(advisory.ghsa)
+    if known:
+        advisory.ranges = known.ranges + [entry for entry in advisory.ranges if entry not in known.ranges]
+    found[advisory.ghsa] = advisory
 
 
 def advisories(upstream, pins):
-    """Advisories by GHSA ID. Reviewed database entries replace repository ones:
-    they use the package's own version scheme."""
+    """Advisories by GHSA ID, with the entries from both sources."""
     found = {}
     for repository in sorted({pin.component.upstream for pin in pins}):
         for data in upstream.json(f'/repos/{repository}/security-advisories?'
                                   + urlencode({'state': 'published', 'per_page': 100})):
             if not data.get('withdrawn_at'):
-                found[data['ghsa_id']] = _advisory(data, repository)
+                _merge(found, _advisory(data, repository))
     modules = sorted({module for pin in pins for module in pin.modules if '/' in module})
     for start in range(0, len(modules), 20):
         query = urlencode({'type': 'reviewed', 'ecosystem': 'go', 'affects': ','.join(modules[start:start + 20]),
                            'per_page': 100})
         for data in upstream.json('/advisories?' + query):
             if not data.get('withdrawn_at'):
-                repository = found[data['ghsa_id']].repository if data['ghsa_id'] in found else ''
-                found[data['ghsa_id']] = _advisory(data, repository)
+                _merge(found, _advisory(data))
     return found
 
 
-def _applies(package, pin, advisory):
-    if package in pin.modules:
+def _package(name):
+    """A package name in lower case, without URL scheme, trailing slash or .git."""
+    name = re.sub(r'^[a-z][a-z0-9+.-]*://', '', name.strip().lower())
+    return name.strip('/').removesuffix('.git')
+
+
+def _within(package, module):
+    """Whether package is module or one of its packages, not another major version of it."""
+    if package == module:
         return True
-    # A repository's own advisory may name no package, or a non-Go one, but an
-    # entry for another Go module (fluxcd/flux2 lists its controllers) is that
-    # module's.
-    return advisory.repository == pin.component.upstream and '/' not in package.strip('/')
+    return package.startswith(module + '/') and not re.match(r'v\d+(?:/|$)', package[len(module) + 1:])
+
+
+def _applies(entry, pin):
+    package = _package(entry.package)
+    if package in STANDARD_LIBRARY or package.startswith('golang.org/toolchain'):
+        return False
+    if any(_within(package, module.lower()) for module in pin.modules):
+        return True
+    family = [module.lower() for module in pin.component.modules]
+    if pin.component.major_suffix and any(package == module or package.startswith(module + '/') for module in family):
+        # Another major version's module path: github.com/traefik/traefik alone
+        # is Traefik v1. Reviewers sometimes file a later major's range under
+        # it, so the entry counts when a bound is on the pin's major version.
+        major = parse_version(pin.version).numbers[0]
+        bounds = [parse_version(bound) for _, bound in CONSTRAINT.findall(entry.vulnerable)]
+        return any(bound and bound.numbers[0] == major for bound in bounds)
+    if entry.repository != pin.component.upstream:
+        return False
+    # In the repository's own advisory, an entry that names no package, a non-Go
+    # one, an image or the repository is this component's. One that names
+    # another Go module (fluxcd/flux2 lists its controllers) is that module's.
+    upstream = pin.component.upstream.lower()
+    if package == upstream or package.rsplit('/', 1)[-1] == upstream.rsplit('/', 1)[-1]:
+        return True
+    return not re.match(r'[a-z0-9-]+(?:\.[a-z0-9-]+)+/', package)
+
+
+def _verdict(version, entries):
+    """Whether entries cover version: True with the entries that do, False, or
+    None with the entries that cannot be read."""
+    covered = {entry: in_range(version, entry.vulnerable) for entry in entries}
+    matched = [entry for entry in entries if covered[entry]]
+    if matched:
+        return True, matched
+    unreadable = [entry for entry in entries if covered[entry] is None]
+    return (None, unreadable) if unreadable else (False, [])
 
 
 def evaluate(pins, found):
+    """The advisories whose entries for a pin cover its version or cannot be read.
+
+    The reviewed database decides when its entries for the pin can be read: a
+    repository's own range is sometimes wrong, such as CoreDNS's ">=1.2.0" for
+    an issue fixed in 1.12.4. Otherwise the repository's entries decide: the
+    database has none yet, or writes a component released by date, such as
+    cloudflared, in commit pseudo-versions that cannot be ordered against it.
+    """
     findings = []
     for pin in pins:
         version = parse_version(pin.version)
         for advisory in found.values():
-            matched, unreadable = [], []
-            for entry in advisory.ranges:
-                if not _applies(entry[0], pin, advisory):
-                    continue
-                covered = in_range(version, entry[1])
-                if covered:
-                    matched.append(entry)
-                elif covered is None:
-                    unreadable.append(entry)
-            if matched:
-                findings.append(Finding(pin, advisory, matched))
-            elif unreadable:
-                findings.append(Finding(pin, advisory, unreadable, readable=False))
+            entries = [entry for entry in advisory.ranges if _applies(entry, pin)]
+            reviewed = _verdict(version, [entry for entry in entries if not entry.repository])
+            own = _verdict(version, [entry for entry in entries if entry.repository])
+            if any(not entry.repository for entry in entries) and reviewed[0] is not None:
+                covered, ranges = reviewed
+            elif any(entry.repository for entry in entries) and own[0] is not None:
+                covered, ranges = own
+            else:
+                covered, ranges = None, reviewed[1] + own[1]
+            if covered is False or not ranges:
+                continue
+            finding = Finding(pin, advisory, ranges, readable=covered is True)
+            finding.ignored = IGNORED.get((advisory.ghsa, pin.component.name, pin.version), '')
+            findings.append(finding)
     return findings
 
 
@@ -510,14 +618,14 @@ def _where(pin):
 
 
 def _ranges(entries):
-    return '; '.join(f'`{range_}`' for _, range_, _ in entries)
+    return '; '.join(f'`{entry.vulnerable}`' for entry in entries)
 
 
 def markdown(result):
     lines = ['## Upstream components', '',
              '| Component | Pinned | Where | Advisories | Newer release |', '|---|---|---|---|---|']
     for pin in result.pins:
-        severities = [f.advisory.severity for f in result.findings if f.pin is pin and f.readable]
+        severities = [f.advisory.severity for f in result.findings if f.pin is pin and f.readable and not f.ignored]
         covered = 'none'
         if severities:
             order = sorted(set(severities), key=lambda s: ORDER.index(s) if s in ORDER else len(ORDER))
@@ -526,18 +634,23 @@ def markdown(result):
                  if u.component is pin.component and u.current == pin.version]
         lines.append(f'| {pin.component.name} | `{pin.version}` | {_where(pin)} | {covered} '
                      f'| {", ".join(newer) or ("-" if pin.via else "none")} |')
-    covered = [f for f in result.findings if f.readable]
+    covered = [f for f in result.findings if f.readable and not f.ignored]
     if covered:
         lines += ['', '### Advisories that cover a pinned version', '']
         lines += [f'- **{f.pin.label}**: [{f.advisory.ghsa}]({f.advisory.url}) ({f.advisory.severity}) '
                   f'{f.advisory.summary}. Range {_ranges(f.ranges)}; fixed in {f.advisory.fixed_in(f.ranges)}.'
                   for f in covered]
-    unreadable = [f for f in result.findings if not f.readable]
+    unreadable = [f for f in result.findings if not f.readable and not f.ignored]
     if unreadable:
         lines += ['', '### Advisories whose range could not be read', '',
-                  'Check these by hand; the version range does not parse.', '']
+                  'Check these by hand; the version range does not parse. If one does not apply, '
+                  'add it to `IGNORED` in `tools/upstream-check.py`.', '']
         lines += [f'- **{f.pin.label}**: [{f.advisory.ghsa}]({f.advisory.url}) range {_ranges(f.ranges)}'
                   for f in unreadable]
+    ignored = [f for f in result.findings if f.ignored]
+    if ignored:
+        lines += ['', '### Advisories checked by hand and ignored', '']
+        lines += [f'- **{f.pin.label}**: [{f.advisory.ghsa}]({f.advisory.url}): {f.ignored}' for f in ignored]
     notes = sorted({f'{pin.component.name}: {pin.component.note}' for pin in result.pins if pin.component.note})
     if notes:
         lines += ['', *[f'> {note}' for note in notes]]
@@ -562,6 +675,8 @@ def updates_markdown(result):
 def sarif(result):
     rules, results = {}, []
     for finding in result.findings:
+        if finding.ignored:
+            continue
         advisory, pin = finding.advisory, finding.pin
         level = LEVEL.get(advisory.severity, 'warning') if finding.readable else 'warning'
         score = advisory.score or SEVERITY_SCORE.get(advisory.severity, 5.5)
@@ -614,8 +729,9 @@ def main(argv=None):
         args.updates.write_text(updates_markdown(result))
     for finding in result.findings:
         state = 'covered by' if finding.readable else 'unreadable range in'
+        state = f'ignored ({finding.ignored}):' if finding.ignored else state
         print(f'{finding.pin.label}: {state} {finding.advisory.ghsa}', file=sys.stderr)
-    return 1 if result.findings else 0
+    return 1 if any(not finding.ignored for finding in result.findings) else 0
 
 
 if __name__ == '__main__':

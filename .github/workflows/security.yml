@@ -23,6 +23,12 @@ on:
 permissions:
   contents: read
 
+# A manual run while the weekly one is still going waits for it, so the two do
+# not both open an issue.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   govulncheck:
     name: Check Go vulnerabilities
@@ -127,13 +133,17 @@ jobs:
               gh issue comment "$number" --body "$body"
             else
               gh label create security --color B60205 --description 'Vulnerability scan findings' 2>/dev/null || true
-              gh issue create --title "$title" --label security ${ASSIGNEES:+--assignee "$ASSIGNEES"} --body "$body"
+              # A login that cannot be assigned must not keep the issue from being opened.
+              if [[ -z $ASSIGNEES ]] || ! gh issue create --title "$title" --label security --assignee "$ASSIGNEES" --body "$body"; then
+                [[ -z $ASSIGNEES ]] || body+=$'\n\n'"Could not assign $ASSIGNEES (SECURITY_ISSUE_ASSIGNEES)."
+                gh issue create --title "$title" --label security --body "$body"
+              fi
             fi
           elif [[ -n $number ]]; then
             gh issue close "$number" --comment "The weekly vulnerability scan passed: $RUN_URL"
           fi
       - name: Track upstream updates
-        if: needs.upstream.outputs.checked == 'true'
+        if: ${{ !cancelled() && needs.upstream.outputs.checked == 'true' }}
         env:
           UPDATES: ${{ needs.upstream.outputs.updates }}
         run: |
