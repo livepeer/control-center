@@ -135,9 +135,8 @@ func (s *Manager) Render(m Machine, state State, exposure *Exposure, o Observati
 			d.K3sObserved = true
 			d.K3sVersion, d.K3sUpgrade = planK3sVersion(r.K3sVersion, s.config.K3sRelease, state.K3sUpgradeTarget, d.HostUpgrade)
 		}
-		d.HostReceiptKey = acceptedHostReceipt(d, r.Software)
-		d.HostUpgraded = d.HostReceiptKey != ""
-		if d.K3sObserved {
+		d.HostReceiptKey = acceptedHostReceipt(d, r.Software, state.HostReceiptKey)
+		if d.K3sObserved && d.HostUpgrade {
 			d.HostRepairKey = hostRepairKey(d, r)
 		}
 	}

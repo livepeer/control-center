@@ -64,11 +64,50 @@ func TestHostUpgradePlanRetainsAdmissionFreezeUntilReceipt(t *testing.T) {
 	state.HostRepairKey = ""
 	state.HostReceiptKey = hostReceiptKey(applied, observation.Report.Software, "host-components")
 	observation.Report.Software = nil
-	if manager.Render(machine, state, nil, observation).HostRepairKey != "" {
-		t.Fatal("omitted receipt observation should not create a repair")
+	unknown := manager.Render(machine, state, nil, observation)
+	if unknown.HostRepairKey != "" || unknown.HostReceiptKey != state.HostReceiptKey || DesiredRuntime(unknown).DrainRequested {
+		t.Fatal("omitted receipt observation must preserve verified admission")
+	}
+	if acceptedHostReceipt(unknown, nil, "") != "" {
+		t.Fatal("a rollout awaiting confirmation still needs a reported receipt")
+	}
+	for _, tc := range []struct {
+		name   string
+		state  State
+		report []contract.SoftwareIdentity
+	}{
+		{"repair cutoff", State{HostReceiptKey: state.HostReceiptKey, HostRepairKey: state.HostReceiptKey}, nil},
+		{"different cached release", State{HostReceiptKey: strings.Repeat("b", 64) + state.HostReceiptKey[64:]}, nil},
+		{"explicit repair", state, []contract.SoftwareIdentity{{Component: "host-components-repair", Scope: "installed", Version: release, RecordedAt: &now}}},
+		{"different observed release", state, []contract.SoftwareIdentity{{Component: "host-components", Scope: "installed", Version: strings.Repeat("b", 64), RecordedAt: new(now.Add(time.Second))}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o := observation
+			o.Report.Software = tc.report
+			invalid := manager.Render(machine, tc.state, nil, o)
+			if !DesiredRuntime(invalid).DrainRequested {
+				t.Fatal("invalidated receipt reopened admission")
+			}
+			if len(tc.report) == 0 {
+				return
+			}
+			if invalid.HostRepairKey != state.HostReceiptKey || invalid.HostRepairKey == "" {
+				t.Fatal("explicit evidence must invalidate the newer cached receipt")
+			}
+			next := tc.state
+			next.HostRepairKey = invalid.HostRepairKey
+			if !DesiredRuntime(manager.Render(machine, next, nil, observation)).DrainRequested {
+				t.Fatal("a later omitted observation restored an invalidated receipt")
+			}
+			o.Report.Software = []contract.SoftwareIdentity{{Component: "host-components", Scope: "installed", Version: release, RecordedAt: new(now.Add(2 * time.Second))}}
+			if DesiredRuntime(manager.Render(machine, next, nil, o)).DrainRequested {
+				t.Fatal("a newer matching receipt must reopen admission")
+			}
+		})
 	}
 	observation.Report.Software = []contract.SoftwareIdentity{{Component: "host-components-missing", Scope: "installed"}}
-	if manager.Render(machine, state, nil, observation).HostRepairKey != state.HostReceiptKey {
+	missing := manager.Render(machine, state, nil, observation)
+	if missing.HostRepairKey != state.HostReceiptKey || !DesiredRuntime(missing).DrainRequested {
 		t.Fatal("lost receipt must schedule repair using the last accepted receipt")
 	}
 	state.HostReceiptKey = ""

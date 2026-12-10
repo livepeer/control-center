@@ -89,7 +89,7 @@ func (s *Manager) Gate(ctx context.Context, m Machine, state *State, desired Des
 				state.RolloutReason = "rollout_pending"
 				return false, nil
 			}
-			receipt := acceptedHostReceipt(desired, report.Software)
+			receipt := acceptedHostReceipt(desired, report.Software, "")
 			if (desired.Onchain.Onchain() && !desired.OnchainReady) || !report.Ready || report.Generation != state.Generation || report.ConfigDigest != digest || report.K3sVersion != state.ApplyingUpgradeVersion || time.Since(at) > s.config.StatusTTL ||
 				(desired.HostUpgrade && receipt == "") {
 				state.RolloutReason = "rollout_pending"

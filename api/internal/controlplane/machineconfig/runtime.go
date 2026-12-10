@@ -96,7 +96,7 @@ func DesiredRuntime(m Desired) Runtime {
 		d.SecretsProtocol = 1
 	}
 	d.Onchain = effectiveOnchain(m)
-	hostPending := m.HostUpgrade && !m.HostUpgraded
+	hostPending := m.HostUpgrade && m.HostReceiptKey == ""
 	if m.State.HeldUpgradePlan != "" {
 		hostPending = m.State.HeldDrainRequested
 	}

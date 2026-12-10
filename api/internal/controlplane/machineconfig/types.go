@@ -83,7 +83,6 @@ type Desired struct {
 	K3sUpgradeImage         string
 	K3sObserved             bool
 	HostUpgrade             bool
-	HostUpgraded            bool
 	HostRepairKey           string
 	HostReceiptKey          string
 	StopSignals             bool

@@ -3,6 +3,7 @@ package machineconfig
 import (
 	"crypto/sha256"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/livepeer/control-center/runtime/contract"
@@ -29,23 +30,18 @@ func hostReceiptKey(m Desired, software []contract.SoftwareIdentity, component s
 }
 
 func hostRepairKey(m Desired, report Report) string {
-	if !m.HostUpgrade {
-		return ""
-	}
+	_, release, _ := strings.Cut(m.RuntimeImage, "@sha256:")
 	key := hostReceiptKey(m, report.Software, "host-components-repair")
-	if key == "" {
-		_, release, _ := strings.Cut(m.RuntimeImage, "@sha256:")
-		for _, item := range report.Software {
-			if item.Component == "host-components-missing" && item.Scope == "installed" {
-				if strings.HasPrefix(m.State.HostReceiptKey, release+"@") {
-					key = m.State.HostReceiptKey
-				}
-				if report.HostUpgradeHash == upgradeCompletionHash(hostJobVersion(m)) && !report.ObservedAt.IsZero() {
-					cutoff := release + "@" + report.ObservedAt.UTC().Format(hostReceiptTimeLayout)
-					key = max(key, cutoff)
-				}
-				break
-			}
+	missing := slices.ContainsFunc(report.Software, func(item contract.SoftwareIdentity) bool {
+		return item.Scope == "installed" && (item.Component == "host-components-missing" ||
+			item.Version != release && (item.Component == "host-components" || item.Component == "host-components-repair"))
+	})
+	if key != "" || missing {
+		if strings.HasPrefix(m.State.HostReceiptKey, release+"@") {
+			key = max(key, m.State.HostReceiptKey)
+		}
+		if missing && report.HostUpgradeHash == upgradeCompletionHash(hostJobVersion(m)) && !report.ObservedAt.IsZero() {
+			key = max(key, release+"@"+report.ObservedAt.UTC().Format(hostReceiptTimeLayout))
 		}
 	}
 	_, at, _ := strings.Cut(key, "@")
@@ -55,10 +51,16 @@ func hostRepairKey(m Desired, report Report) string {
 	return ""
 }
 
-func acceptedHostReceipt(m Desired, software []contract.SoftwareIdentity) string {
+func acceptedHostReceipt(m Desired, software []contract.SoftwareIdentity, cached string) string {
 	key := hostReceiptKey(m, software, "host-components")
-	_, at, _ := strings.Cut(key, "@")
-	if m.HostUpgrade && at > hostRepairAfter(m) {
+	if key == "" && cached != "" && !slices.ContainsFunc(software, func(item contract.SoftwareIdentity) bool {
+		return item.Scope == "installed" && (item.Component == "host-components" ||
+			item.Component == "host-components-missing" || item.Component == "host-components-repair")
+	}) {
+		key = cached
+	}
+	release, at, _ := strings.Cut(key, "@")
+	if m.HostUpgrade && at > hostRepairAfter(m) && strings.HasSuffix(m.RuntimeImage, "@sha256:"+release) {
 		return key
 	}
 	return ""
@@ -85,7 +87,6 @@ func upgradePlan(m Desired) string {
 	}
 	// SUC uses spec.version in the Job's labels and hashes it to select
 	// nodes once per release. The job and receipt use the full image digest.
-	repairAfter := hostRepairAfter(m)
 	k3sDependency := ""
 	if m.K3sUpgrade {
 		k3sDependency = fmt.Sprintf("\n      plan.upgrade.cattle.io/livepeer-k3s: '%s'", upgradeCompletionHash(m.K3sVersion))
@@ -114,5 +115,5 @@ spec:
         fieldRef:
           fieldPath: "metadata.labels['batch.kubernetes.io/job-name']"
     securityContext: {privileged: true, runAsUser: 0}
-`, hostJobVersion(m), m.NodeID, k3sDependency, m.RuntimeImage, m.InstallDir, m.NodeID, m.K3sVersion, m.RuntimeImage, repairAfter)
+`, hostJobVersion(m), m.NodeID, k3sDependency, m.RuntimeImage, m.InstallDir, m.NodeID, m.K3sVersion, m.RuntimeImage, hostRepairAfter(m))
 }
