@@ -78,7 +78,7 @@ before starting the complete deployment. They use the same Compose file.
 Copy `redeemer.example.toml` to `redeemer.toml` and `onchain.example.json` to
 `onchain.json`. The example uses Node's default ticket EV limits. Match
 `max_ticket_ev` and `max_batch_ev` to your signer policy. For the Agent signer
-with higher limits, set them to `"30000000000000"` and `"3000000000000000"` wei
+with higher limits, set them to `"32000000000000"` and `"3200000000000000"` wei
 respectively in `onchain.json`.
 
 Create these owner-only files, readable by UID 65532:
