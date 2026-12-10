@@ -62,7 +62,7 @@ Quote case-sensitive byte units (`"100MB"`, `"1GiB"`), whole-second durations (`
 
 Working dir and scratch paths start with `/` without repeated/trailing slashes or `.`/`..` segments. Working dir allows `/`, and scratch forbids `/` and overlaps with other mounts or system/secret paths. HTTP readiness paths are local absolute paths without query, fragment, or traversal.
 
-Shared deployments allow up to `1024` public `[[apps]]` entries with `name`, private `path`, `capacity`, and `price` (unique, nonnested paths).
+Shared deployments allow up to `1024` public `[[apps]]` entries with `name`, private `path`, `capacity`, and `price` (unique, nonnested paths). The encoded app list must also fit within Linux's 128 KiB limit for the `LIVEPEER_RUNTIME_APPS` environment entry, including its name and delimiters.
 
 Catalog prices stay generic and immutable. Assignment and registration check compatibility against the machine's desired and observed Node onchain settings. Publishing a price leaves Node onchain activation unchanged ([onchain payments](operations.md#operate-onchain-payments)).
 

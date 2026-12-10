@@ -153,7 +153,8 @@ func renderGroup(g Group, set schema.AppAssignmentSetV1, d schema.DefinitionV1) 
 	}
 	if len(d.Apps) > 0 {
 		apps, _ := json.Marshal(d.Apps)
-		env = append(env, object{"name": "LIVEPEER_RUNTIME_APPS", "value": string(apps)}, object{"name": "LIVEPEER_RUNTIME_CAPACITY", "value": strconv.Itoa(d.Instances.CapacityPerInstance)})
+		// Kubernetes expands dollar references in container environment values.
+		env = append(env, object{"name": schema.AppsEnvVar, "value": strings.ReplaceAll(string(apps), "$", "$$")}, object{"name": "LIVEPEER_RUNTIME_CAPACITY", "value": strconv.Itoa(d.Instances.CapacityPerInstance)})
 	}
 	container["env"] = env
 	volumes := []object{{"name": "shm", "emptyDir": object{"medium": "Memory", "sizeLimit": strings.TrimSuffix(d.Filesystem.ShmSize, "B")}}}
