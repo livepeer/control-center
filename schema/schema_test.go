@@ -253,6 +253,13 @@ func TestCollectionBoundsAndErrorLimit(t *testing.T) {
 				d.Filesystem.Scratch[i] = schema.Scratch{Path: fmt.Sprintf("/scratch-%d", i), Size: "1048576B"}
 			}
 		}},
+		{"apps", 1024, func(d *schema.DefinitionV1, n int) {
+			d.Apps = make([]schema.App, n)
+			for i := range n {
+				name := fmt.Sprintf("app-%d", i)
+				d.Apps[i] = schema.App{Name: name, Path: "/" + name, Capacity: 1, Price: d.Price}
+			}
+		}},
 	} {
 		for _, n := range []int{tc.limit, tc.limit + 1} {
 			t.Run(fmt.Sprintf("%s/%d", tc.name, n), func(t *testing.T) {
