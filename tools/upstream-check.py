@@ -105,7 +105,7 @@ class Component:
 
 # A YAML key in block or flow style, quoted or not, and its value.
 def _key(name, value):
-    return r'(?:^[ \t]+|[{,][ \t]*)["\']?' + name + r'["\']?:[ \t]*["\']?' + value
+    return r'(?:^[ \t]+|[{,][ \t]*)["\']?' + name + r'["\']?[ \t]*:[ \t]*["\']?' + value
 
 
 TRAEFIK = Component(
@@ -408,14 +408,24 @@ def flux_controllers(root=ROOT):
 
 
 def bundled_pins(upstream, k3s, traefik_pinned):
-    """The components that a K3s release brings, at the K3s pin's line."""
-    pins = []
+    """The components that a K3s release brings, at the K3s pin's line.
+
+    Each must be listed once with a version, so that a renamed image or an
+    unreadable tag stops the check instead of leaving a component unchecked.
+    Traefik is not needed when runtime/config/traefik.yaml pins it.
+    """
+    tags = {}
     for image, tag in BUNDLED_IMAGE.findall(upstream.file('k3s-io/k3s', k3s.version, K3S_IMAGES)):
-        component = BUNDLED.get(image)
-        if component and not (traefik_pinned and component.name == TRAEFIK.name) and parse_version(tag):
-            pins.append(Pin(component, tag, k3s.path, k3s.line, f'bundled with K3s {k3s.version}'))
-    if not any(pin.component.name == TRAEFIK.name for pin in pins) and not traefik_pinned:
-        raise CheckError(f'K3s {k3s.version} lists no Traefik image in {K3S_IMAGES}')
+        tags.setdefault(image, {})[tag] = None
+    pins = []
+    for image, component in BUNDLED.items():
+        if traefik_pinned and component.name == TRAEFIK.name:
+            continue
+        found = list(tags.get(image, ()))
+        if len(found) != 1 or not parse_version(found[0]):
+            raise CheckError(f'K3s {k3s.version}: expected one {component.name} image (rancher/{image}) with a version '
+                             f'in {K3S_IMAGES}, found ' + (', '.join(found) or 'none'))
+        pins.append(Pin(component, found[0], k3s.path, k3s.line, f'bundled with K3s {k3s.version}'))
     return pins
 
 

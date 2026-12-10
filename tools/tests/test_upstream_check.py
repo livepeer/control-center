@@ -57,6 +57,14 @@ class FakeUpstream:
         pins = {pin.component.name: pin.version for pin in upstream_check.read_pins(root)}
         self.k3s, self.flux = pins['K3s'], pins['Flux']
         self.requests = []
+        self.image_list = ('docker.io/rancher/klipper-helm:v0.13.3-build20261021\n'
+                           'docker.io/rancher/klipper-lb:v0.4.17\n'
+                           'docker.io/rancher/local-path-provisioner:v0.0.37\n'
+                           'docker.io/rancher/mirrored-coredns-coredns:1.14.7\n'
+                           'docker.io/rancher/mirrored-library-busybox:1.37.0\n'
+                           'docker.io/rancher/mirrored-library-traefik:3.7.15\n'
+                           'docker.io/rancher/mirrored-metrics-server:v0.9.0\n'
+                           'docker.io/rancher/mirrored-pause:3.10.2\n')
         self.repository_advisories = {
             'traefik/traefik': [
                 advisory('GHSA-aaaa-traefik', 'high', [
@@ -111,10 +119,7 @@ class FakeUpstream:
 
     def file(self, repository, ref, path):
         if (repository, ref, path) == ('k3s-io/k3s', self.k3s, upstream_check.K3S_IMAGES):
-            return ('docker.io/rancher/klipper-helm:v0.13.3-build20261021\n'
-                    'docker.io/rancher/mirrored-coredns-coredns:1.14.7\n'
-                    'docker.io/rancher/mirrored-library-traefik:3.7.15\n'
-                    'docker.io/rancher/mirrored-pause:3.10.2\n')
+            return self.image_list
         if repository == 'fluxcd/flux2' and ref == self.flux and path.startswith('manifests/bases/'):
             name = path.split('/')[2]
             return (f'resources:\n- https://github.com/fluxcd/{name}/releases/download/v1.10.1/{name}.crds.yaml\n'
@@ -171,6 +176,8 @@ class PinTests(unittest.TestCase):
                 '    image:\n', '    "image": {"repository": "library/traefik", "tag": "v3.7.21"}\n'),
             'quoted keys in block style': TRAEFIK_PIN.replace('      repository:', "      'repository':").replace(
                 '      tag:', '      "tag":'),
+            'spaces before the colons': TRAEFIK_PIN.replace('image:', 'image :').replace(
+                'repository:', 'repository\t:').replace('tag:', 'tag  :'),
         }
         refused = {
             'a digest only': (TRAEFIK_PIN.replace(values, '      digest: sha256:' + 'a' * 64 + '\n'), 'expected one Traefik version'),
@@ -242,6 +249,32 @@ class VersionTests(unittest.TestCase):
                 ('2023.2.0', '< 0.0.0-20230313153246-f686da832f85', None)]:
             with self.subTest(version=version, range=range_):
                 self.assertIs(upstream_check.in_range(parse_version(version), range_), expected)
+
+
+    def test_every_bundled_component_must_be_read(self):
+        fake = FakeUpstream()
+        k3s = next(pin for pin in upstream_check.read_pins(ROOT) if pin.component.name == 'K3s')
+        self.assertEqual(sorted(pin.label for pin in upstream_check.bundled_pins(fake, k3s, False)),
+                         ['CoreDNS 1.14.7', 'Traefik 3.7.15', 'local-path-provisioner v0.0.37', 'metrics-server v0.9.0'])
+        listed = fake.image_list
+        for label, text, traefik_pinned, message in [
+                ('a renamed image', listed.replace('mirrored-coredns-coredns', 'hardened-coredns'), False,
+                 'one CoreDNS image .* found none'),
+                ('an unreadable tag', listed.replace('metrics-server:v0.9.0', 'metrics-server:latest'), False,
+                 'one metrics-server image .* found latest'),
+                ('two tags', listed + 'docker.io/rancher/local-path-provisioner:v0.0.38\n', False,
+                 'one local-path-provisioner image .* found v0.0.37, v0.0.38'),
+                ('no Traefik', listed.replace('mirrored-library-traefik', 'mirrored-library-proxy'), False,
+                 'one Traefik image .* found none'),
+                ('an empty list beside a Traefik pin', '', True, 'found none')]:
+            with self.subTest(label), self.assertRaisesRegex(CheckError, message):
+                fake.image_list = text
+                upstream_check.bundled_pins(fake, k3s, traefik_pinned)
+        # A Traefik pin needs no Traefik image, and the same image listed twice is one pin.
+        fake.image_list = listed.replace('docker.io/rancher/mirrored-library-traefik:3.7.15\n', '') \
+            + 'docker.io/rancher/mirrored-coredns-coredns:1.14.7\n'
+        self.assertEqual(sorted(pin.label for pin in upstream_check.bundled_pins(fake, k3s, True)),
+                         ['CoreDNS 1.14.7', 'local-path-provisioner v0.0.37', 'metrics-server v0.9.0'])
 
 
 class CheckTests(unittest.TestCase):
