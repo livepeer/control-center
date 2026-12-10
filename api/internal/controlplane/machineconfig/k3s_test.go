@@ -93,7 +93,7 @@ func TestUnpairedRuntimeDoesNotIssueAutomaticK3sPlan(t *testing.T) {
 	files := archiveFiles(t, data)
 	controller := files["system/upgrade-controller/kustomization.yaml"]
 	if files["upgrade-plan/plan.yaml"] != state.HeldUpgradePlan ||
-		!strings.Contains(controller, "image: '"+paired.RuntimeImage+"'") ||
+		!strings.Contains(controller, "image: \""+paired.RuntimeImage+"\"") ||
 		!strings.Contains(controller, "node.kubernetes.io/unschedulable") ||
 		strings.Contains(controller, held.RuntimeImage) {
 		t.Fatal("a held plan must retain the verified retry image and cordon toleration")

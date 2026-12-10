@@ -90,7 +90,7 @@ func addSystemWorkloads(files map[string][]byte, m Desired) error {
       path: /spec/template/spec/containers/-
       value:
         name: retry-upgrades
-        image: '%s'
+        image: %q
         args: [retry-upgrades]
         securityContext:
           runAsNonRoot: true
