@@ -27,8 +27,8 @@ newer releases cannot be read, the report and --sarif are still written, but
 not --updates, and the status is 2. An advisory
 that was checked by hand and does not apply can be listed in IGNORED, below.
 
-Everything is read strictly. A pin, a bundled image, a Flux controller release
-or a K3s release channel that cannot be read stops the check; an advisory range
+Everything is read strictly. A pin, a bundled image, a Flux controller release,
+a K3s release channel or a release list that cannot be read stops the check; an advisory range
 that cannot be read is reported, to be checked by hand. Neither is taken to
 mean "not affected" or "no update".
 Set GITHUB_TOKEN or GH_TOKEN for GitHub's authenticated rate limit; the token
@@ -639,13 +639,16 @@ def updates(upstream, pins):
         if component.name == 'K3s':
             channels = channels or {channel['name']: channel.get('latest')
                                     for channel in upstream.json(K3S_CHANNELS)['data']}
-            if not parse_version(channels.get('v%d.%d' % line) or ''):
-                raise CheckError(f'{K3S_CHANNELS} has no v%d.%d release channel with a version' % line)
+            for name in ('v%d.%d' % line, 'stable'):
+                if not parse_version(channels.get(name) or ''):
+                    raise CheckError(f'{K3S_CHANNELS} has no {name} release channel with a version')
             tags = {channels.get('v%d.%d' % line), channels.get('stable')}
             candidates = [(parse_version(tag), tag, '') for tag in tags if tag and parse_version(tag)]
         else:
             if component.upstream not in releases:
                 releases[component.upstream] = _releases(upstream, component.upstream)
+                if not releases[component.upstream]:
+                    raise CheckError(f'{component.upstream} lists no release with a version')
             candidates = releases[component.upstream]
         newer = [candidate for candidate in candidates if compare(candidate[0], current) > 0]
         if component.calendar:

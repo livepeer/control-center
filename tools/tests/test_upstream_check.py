@@ -351,15 +351,35 @@ class CheckTests(unittest.TestCase):
                               'github.com/traefik/traefik/v3'}, affects)
         self.assertNotIn('github.com/traefik/traefik/v4', affects)
 
-    def test_a_missing_k3s_release_channel_is_not_taken_for_no_patch(self):
-        class NoChannel(FakeUpstream):
+    def test_releases_that_cannot_be_read_are_not_taken_for_no_update(self):
+        line = 'v%d.%d' % parse_version(self.k3s.version).numbers[:2]
+
+        class Upstream(FakeUpstream):
+            def __init__(self, channels=None, releases=None):
+                super().__init__()
+                self.channels, self.releases_override = channels, releases or {}
+
             def json(self, url, pages=upstream_check.MAX_PAGES):
-                if url == upstream_check.K3S_CHANNELS:
-                    return {'data': [{'name': 'stable', 'latest': 'v99.1.0+k3s1'}]}
+                if url == upstream_check.K3S_CHANNELS and self.channels is not None:
+                    return {'data': self.channels}
+                path = urlsplit(url).path
+                if path.endswith('/releases') and path.split('/', 2)[2].rsplit('/', 1)[0] in self.releases_override:
+                    return self.releases_override[path.split('/', 2)[2].rsplit('/', 1)[0]]
                 return super().json(url, pages)
-        result = upstream_check.check(NoChannel())
-        self.assertIn('has no v%d.%d release channel' % parse_version(self.k3s.version).numbers[:2], result.updates_error)
-        self.assertEqual(result.findings and {f.advisory.ghsa for f in result.findings if f.readable}, {'GHSA-aaaa-traefik'})
+        for label, fake, message in [
+                ('no channel for the pinned line', Upstream([{'name': 'stable', 'latest': 'v99.1.0+k3s1'}]),
+                 f'has no {line} release channel'),
+                ('no stable channel', Upstream([{'name': line, 'latest': self.k3s.version}]), 'has no stable release channel'),
+                ('an unreadable stable channel', Upstream([{'name': line, 'latest': self.k3s.version},
+                                                           {'name': 'stable', 'latest': 'next'}]),
+                 'has no stable release channel'),
+                ('no readable release', Upstream(releases={'cloudflare/cloudflared': [release('nightly')]}),
+                 'cloudflare/cloudflared lists no release with a version')]:
+            with self.subTest(label):
+                result = upstream_check.check(fake)
+                self.assertIn(message, result.updates_error)
+                # The advisories still stand.
+                self.assertEqual({f.advisory.ghsa for f in result.findings if f.readable}, {'GHSA-aaaa-traefik'})
 
     def test_an_unreadable_range_is_reported_not_skipped(self):
         unreadable = [(f.pin.label, f.advisory.ghsa) for f in self.result.findings if not f.readable]
