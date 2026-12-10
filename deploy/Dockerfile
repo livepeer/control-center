@@ -25,7 +25,7 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
         -X ${controlplane}.buildRuntimeDigest=${RUNTIME_DIGEST}" \
       -o /controlcenter ./api/cmd/controlcenter
 
-FROM alpine:3.24 AS api
+FROM alpine:3.25 AS api
 ARG COMMIT=unknown
 LABEL org.opencontainers.image.revision=${COMMIT}
 RUN apk add --no-cache ca-certificates
