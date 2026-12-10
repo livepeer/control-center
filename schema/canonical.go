@@ -9,6 +9,8 @@ import (
 	jsonv2 "encoding/json/v2"
 	"fmt"
 	"reflect"
+	"slices"
+	"strings"
 	"unicode/utf8"
 	"uuid"
 )
@@ -65,10 +67,12 @@ func presence(b json.RawMessage, t reflect.Type, p string, e *ValidationError) {
 		}
 		for i := 0; i < t.NumField(); i++ {
 			f := t.Field(i)
-			name := f.Tag.Get("json")
+			name, options, _ := strings.Cut(f.Tag.Get("json"), ",")
 			v, ok := object[name]
 			if !ok {
-				e.add(member(p, name), "Normalized field is missing.")
+				if !slices.Contains(strings.Split(options, ","), "omitempty") {
+					e.add(member(p, name), "Normalized field is missing.")
+				}
 				continue
 			}
 			presence(v, f.Type, member(p, name), e)

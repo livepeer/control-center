@@ -36,6 +36,7 @@ Run images as a non-root user. If the image defaults to root, set `container.use
 | `resources.limits.memory` | **Required.** Quoted limit, e.g. `"1GiB"` |
 | `http.port` | **Required.** Integer `1`–`65535` |
 | `app_version` | Empty, max `128` bytes, duplicates allowed |
+| `openapi_url` | URL to an OpenAPI JSON document. Optional, omitted when empty. |
 | `container.platform` | Image default or `"linux/amd64"` |
 | `container.entrypoint`, `container.command`, `container.working_dir`, `container.user` | Image defaults. Nonempty literal string arrays for entrypoint/command. Absolute path for working dir. |
 | `container.environment` | Empty nonsecret string table |

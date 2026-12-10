@@ -94,11 +94,44 @@ func TestDefaultsAndIndependentModes(t *testing.T) {
 		}
 	}
 }
+
+func TestOpenAPIURLCanonicalRoundTrip(t *testing.T) {
+	const origin = "http://example.org/"
+	base := fixture(t)
+	withoutURL, err := schema.CanonicalBytes(parse(t, base))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, link := range []string{"", "https://example.org/releases/download/main-9e298cc/fal.openapi.json", origin + strings.Repeat("a", 1024-len(origin))} {
+		d := parse(t, fmt.Sprintf("openapi_url = %q\n%s", link, base))
+		b, err := schema.CanonicalBytes(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		decoded, err := schema.DecodeCanonical(b)
+		if err != nil || decoded.OpenAPIURL != link {
+			t.Fatalf("OpenAPI URL changed on round-trip: %q, %v", decoded.OpenAPIURL, err)
+		}
+		if (link == "") != bytes.Equal(b, withoutURL) {
+			t.Fatalf("unexpected canonical bytes for openapi_url %q: %s", link, b)
+		}
+	}
+	invalid := parse(t, base)
+	invalid.OpenAPIURL = origin + "\xff"
+	if _, err := schema.CanonicalBytes(invalid); err == nil {
+		t.Fatal("canonical encoding accepted a URL with invalid UTF-8")
+	}
+}
+
 func TestSourceValidation(t *testing.T) {
 	base := fixture(t)
 	cases := []struct{ name, old, new, path string }{
 		{"required schema", "schema_version = 1", "", "schema_version"}, {"schema", "schema_version = 1", "schema_version = 2", "schema_version"},
 		{"case", "name =", "Name =", "Name"}, {"unknown", "platform =", "privileged = true\nplatform =", "container.privileged"},
+		{"relative OpenAPI URL", "name =", "openapi_url = '/openapi.json'\nname =", "openapi_url"},
+		{"invalid OpenAPI URL type", "name =", "openapi_url = 1\nname =", "openapi_url"},
+		{"oversized OpenAPI URL", "name =", "openapi_url = 'https://example.org/" + strings.Repeat("a", 1025-len("https://example.org/")) + "'\nname =", "openapi_url"},
+		{"oversized escaped OpenAPI URL", "name =", "openapi_url = 'https://example.org/?" + strings.Repeat("a&", 200) + "'\nname =", "openapi_url"},
 		{"array unknown", "size = \"512MiB\"", "size = \"512MiB\"\nsecret = 'no'", "filesystem.scratch[0].secret"},
 		{"numeric price", "amount = \"0.001\"", "amount = 0.001", "price.amount"}, {"numeric cpu fraction", "cpu = 1", "cpu = 0.5", "resources.limits.cpu"},
 		{"bad decimal", "amount = \"0.001\"", "amount = '1/2'", "price.amount"}, {"exponent", "amount = \"0.001\"", "amount = '1e2'", "price.amount"},

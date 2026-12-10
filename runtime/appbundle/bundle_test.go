@@ -51,6 +51,9 @@ func TestRenderedGroupsAndIncarnations(t *testing.T) {
 	if spec["runtimeClassName"] != "gvisor" || spec["restartPolicy"] != "Never" || spec["automountServiceAccountToken"] != false || meta["finalizers"].([]any)[0] != Finalizer {
 		t.Fatal("isolation/finalizer policy")
 	}
+	if spec["enableServiceLinks"] != false {
+		t.Fatal("workload environment must omit namespace service links")
+	}
 	if spec["dnsPolicy"] != "None" || fmt.Sprint(spec["dnsConfig"].(map[string]any)["nameservers"]) != "[1.1.1.1 1.0.0.1]" {
 		t.Fatal("workload DNS must not use cluster services")
 	}
