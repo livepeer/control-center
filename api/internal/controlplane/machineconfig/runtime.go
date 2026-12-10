@@ -34,7 +34,18 @@ func templateValues(m Desired) *strings.Replacer {
 	if strings.HasPrefix(m.ControlAPIURL, "http://") {
 		mode = "development-http"
 	}
-	return strings.NewReplacer("@RUNTIME_IMAGE@", m.RuntimeImage, "@CONTROL_TRANSPORT@", mode, "@NODE_ID@", m.NodeID, "@MANAGEMENT_CREDENTIAL_VERSION@", fmt.Sprint(m.CredentialVersion), "@INSTALL_DIR@", m.InstallDir, "@K3S_VERSION@", m.K3sVersion, "@SERVICE_URL@", service, "@PROXY_URL_TEMPLATE@", proxy)
+	upgradeSelector := "livepeer.io/allow-upgrade: 'true'"
+	upgradeImage, upgradeGuard := "rancher/k3s-upgrade", ""
+	if m.K3sUpgrade {
+		upgradeSelector = fmt.Sprintf("livepeer.io/node-id: '%s'", m.NodeID)
+		if m.K3sUpgradeImage != "" {
+			upgradeImage = m.K3sUpgradeImage
+		}
+	} else if m.K3sUpgradeImage != "" {
+		upgradeSelector = fmt.Sprintf("livepeer.io/node-id: '%s'", m.NodeID)
+		upgradeGuard = "\n    - {key: livepeer.io/node-id, operator: DoesNotExist}"
+	}
+	return strings.NewReplacer("@RUNTIME_IMAGE@", m.RuntimeImage, "@CONTROL_TRANSPORT@", mode, "@NODE_ID@", m.NodeID, "@MANAGEMENT_CREDENTIAL_VERSION@", fmt.Sprint(m.CredentialVersion), "@INSTALL_DIR@", m.InstallDir, "@K3S_VERSION@", m.K3sVersion, "@K3S_UPGRADE_SELECTOR@", upgradeSelector, "@K3S_UPGRADE_IMAGE@", upgradeImage, "@K3S_UPGRADE_GUARD@", upgradeGuard, "@SERVICE_URL@", service, "@PROXY_URL_TEMPLATE@", proxy)
 }
 func Digest(m Desired) string {
 	b, _ := templates.ReadFile("templates/system/node/orchestrator.yaml")
@@ -43,21 +54,11 @@ func Digest(m Desired) string {
 		manifest = m.State.HeldOrchestrator
 	}
 	manifest = regexp.MustCompile(`livepeer.io/config-sha256: '[^']*'`).ReplaceAllString(manifest, "livepeer.io/config-sha256: '@ORCHESTRATOR_DIGEST@'")
-	plan, _ := templates.ReadFile("templates/upgrade-plan/plan.yaml")
-	upgrade := renderMachineTemplateWithoutDigest(string(plan), m)
-	if m.State.HeldUpgradePlan != "" {
-		upgrade = m.State.HeldUpgradePlan
-	}
-	h := sha256.Sum256([]byte(manifest + "\n" + upgrade))
+	h := sha256.Sum256([]byte(manifest + "\n" + upgradePlan(m)))
 	return hex.EncodeToString(h[:])
 }
 func upgradeVersion(m Desired) string {
-	b, _ := templates.ReadFile("templates/upgrade-plan/plan.yaml")
-	plan := renderMachineTemplateWithoutDigest(string(b), m)
-	if m.State.HeldUpgradePlan != "" {
-		plan = m.State.HeldUpgradePlan
-	}
-	match := regexp.MustCompile(`(?m)^  version: '([^']+)'$`).FindStringSubmatch(plan)
+	match := regexp.MustCompile(`(?m)^  version: '([^']+)'$`).FindStringSubmatch(upgradePlan(m))
 	if len(match) != 2 {
 		return ""
 	}
@@ -95,19 +96,23 @@ func DesiredRuntime(m Desired) Runtime {
 		d.SecretsProtocol = 1
 	}
 	d.Onchain = effectiveOnchain(m)
-	d.OnchainActive = !m.Terminal && !m.State.DrainRequested && m.State.ApplyingConfigDigest == "" && (!d.Onchain.Onchain() || (m.OnchainReady && m.State.ApprovedConfigDigest == d.ConfigDigest))
+	hostPending := m.HostUpgrade && !m.HostUpgraded
+	if m.State.HeldUpgradePlan != "" {
+		hostPending = m.State.HeldDrainRequested
+	}
+	d.DrainRequested = m.State.DrainRequested || hostPending
+	d.OnchainActive = !m.Terminal && !d.DrainRequested && m.State.ApplyingConfigDigest == "" && (!d.Onchain.Onchain() || (m.OnchainReady && m.State.ApprovedConfigDigest == d.ConfigDigest))
 	if d.Onchain.Onchain() && !m.Terminal {
 		d.OnchainCredentialsRef = "/v1/nodes/" + m.NodeID + "/onchain/credentials"
 	}
 	d.RunnerServiceURL = PrivateOrchestrator
 	d.Generation = max(m.State.Generation, 1)
-	d.DrainRequested = m.State.DrainRequested
 	d.BundleFormat = contract.BundleFormat
 	d.UpgradeVersion = upgradeVersion(m)
 	d.AppsError = m.AppsError
 	d.RequestedAppsGeneration = m.RequestedAppsGeneration
 	d.DrainStartedAt = m.State.DrainStartedAt
-	if d.DrainRequested {
+	if m.State.DrainRequested {
 		d.DrainTarget = DrainTarget(m.NodeID, m.State)
 		if !m.State.DrainStartedAt.IsZero() {
 			d.DrainDeadline = m.State.DrainStartedAt.Add(m.DrainTimeout)
@@ -130,9 +135,6 @@ func DesiredRuntime(m Desired) Runtime {
 func addRoutingBundle(files map[string][]byte, m Desired) error {
 	if !m.Terminal && m.State.HeldOrchestrator != "" {
 		files["system/node/orchestrator.yaml"] = []byte(m.State.HeldOrchestrator)
-	}
-	if !m.Terminal && m.State.HeldUpgradePlan != "" {
-		files["upgrade-plan/plan.yaml"] = []byte(m.State.HeldUpgradePlan)
 	}
 	if m.Terminal {
 		docs := strings.Split(string(files["system/node/orchestrator.yaml"]), "\n---\n")

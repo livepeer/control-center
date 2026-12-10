@@ -10,6 +10,7 @@ import (
 	"github.com/livepeer/control-center/runtime/onchain"
 	"github.com/livepeer/control-center/schema"
 	"log/slog"
+	"strings"
 	"time"
 
 	"golang.org/x/sync/errgroup"
@@ -22,8 +23,11 @@ type Config struct {
 	DrainTimeout      *time.Duration
 	StatusTTL         time.Duration
 	RuntimeImage      string
+	RuntimeDigest     string
 	NodeDrainTimeout  *time.Duration
 	NodeImage         string
+	K3sRelease        string
+	K3sUpgradeImage   string
 	StopSignals       bool
 	Telemetry         bool
 	TelemetryAppLogs  bool
@@ -78,7 +82,7 @@ func (s *Manager) Observe(ctx context.Context, m Machine) Observation {
 	if s.deps.Onchain != nil {
 		o.Onchain, o.OnchainError = s.deps.Onchain(ctx, m)
 	}
-	if s.store.DB != nil && (o.Onchain.Onchain() || (s.config.Telemetry && !m.Terminal)) {
+	if s.store.DB != nil && (o.Onchain.Onchain() || (!m.Terminal && (s.config.Telemetry || s.config.K3sRelease != ""))) {
 		o.Report, o.ReportAt, o.ReportError = s.deps.Report(ctx, m, "runtime")
 	}
 	return o
@@ -124,6 +128,19 @@ func (s *Manager) Render(m Machine, state State, exposure *Exposure, o Observati
 	d := Desired{IngressPublicKeys: s.config.IngressPublicKeys, Onchain: p, OnchainError: o.OnchainError, Machine: m, State: state, Exposure: exposure, Connector: connector, ControlAPIURL: s.config.APIURL, RuntimeImage: s.config.RuntimeImage, NodeImage: s.config.NodeImage, NodeDrainTimeout: s.config.NodeDrainTimeout, StopSignals: s.config.StopSignals, DrainTimeout: s.drainTimeout(),
 		TelemetryEnabled: s.config.Telemetry, TelemetryAppLogs: s.config.TelemetryAppLogs, TelemetryMaxBody: s.config.TelemetryMaxBody}
 	r, at, e := o.Report, o.ReportAt, o.ReportError
+	if !m.Terminal && s.config.K3sRelease != "" {
+		d.K3sUpgradeImage = s.config.K3sUpgradeImage
+		if _, valid := k3sVersionParts(r.K3sVersion); e == nil && valid && !r.ClockUncertain && time.Since(ObservationTime(r, at)) <= s.config.StatusTTL {
+			d.K3sObserved = true
+			d.K3sVersion, d.K3sUpgrade = planK3sVersion(r.K3sVersion, s.config.K3sRelease, state.K3sUpgradeTarget)
+		}
+		d.HostUpgrade = ValidConnectorImage(d.RuntimeImage) && strings.HasSuffix(d.RuntimeImage, "@"+s.config.RuntimeDigest)
+		d.HostReceiptKey = acceptedHostReceipt(d, r.Software)
+		d.HostUpgraded = d.HostReceiptKey != ""
+		if d.K3sObserved {
+			d.HostRepairKey = hostRepairKey(d, r)
+		}
+	}
 	// The latest report decides capability regardless of age: host features
 	// change only when bootstrap reruns, not when a machine goes offline.
 	d.TelemetryCapable = e == nil && TelemetryCapable(r.Software)
@@ -301,9 +318,7 @@ func (s *Manager) reconcile(ctx context.Context, m Machine) error {
 		return step("reserve apps generation", err)
 	}
 	desired := observer.Desired(ctx, m, record.State, exposure)
-	if desired.ReportError != nil && desired.TelemetryEnabled && !m.Terminal {
-		// Without the report, telemetry capability is unknown; publishing
-		// would remove a running agent.
+	if desired.ReportError != nil && (desired.TelemetryEnabled || desired.HostUpgrade) && !m.Terminal {
 		s.deps.Logger.Warn("keeping previous configuration", "node_id", m.NodeID, "reason", "report_unavailable", "error", desired.ReportError)
 		return nil
 	}

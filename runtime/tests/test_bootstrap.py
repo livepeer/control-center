@@ -82,6 +82,9 @@ class SoftwareRecordingTests(TempTest):
             binary.chmod(0o755)
         startup = self.root / 'bash-env'
         startup.write_text('timeout() { shift; "$@"; }\n')
+        release = 'a' * 64
+        receipt = self.root / 'volumes/installed-software/host-release.json'
+        receipt.write_text(json.dumps({'release': release, 'recorded_at': '2026-12-01T00:00:00Z'}))
         def record():
             result = subprocess.run(['bash', str(PROJECT / 'lib/record-version.sh'), str(self.root / 'bin/k3s'), str(self.root / 'k3s-version'), str(helper), str(self.root)],
                                     env={**os.environ, 'BASH_ENV': str(startup)}, capture_output=True, text=True)
@@ -92,7 +95,9 @@ class SoftwareRecordingTests(TempTest):
         self.assertEqual(observed['flux_cli'], 'v2.7.0')
         self.assertEqual(observed['gvisor'], 'release-observed')
         (self.root / 'bin/flux').write_text('#!/bin/sh\nexit 1\n')
-        self.assertEqual(record()['flux_cli'], '')
+        missing = record()
+        self.assertEqual(missing['flux_cli'], '')
+        self.assertEqual(json.loads(receipt.read_text())['release'], release)
 
 
 class ShellTests(TempTest):
@@ -799,6 +804,96 @@ install_gvisor
                 self.assertTrue(os.access(installed / 'gvisor-bin/helper', os.X_OK))
                 generations.extend((damaged, installed))
         self.assertTrue(all(path.exists() for path in generations))
+
+    def test_host_components_wait_for_sandboxes_and_record_after_rollout(self):
+        node = 'a' * 26
+        image = 'registry.invalid/livepeer/runtime@sha256:' + 'f' * 64
+        for directory in ('state', 'credentials'):
+            (self.root / directory).mkdir()
+        (self.root / 'state/install-dir').write_text(str(self.root) + '\n')
+        (self.root / 'credentials/node-id').write_text(node + '\n')
+        task = '''root="$1" fixture_node="$2" image="$3" pods="$4" task_id="$5"
+fixture_template='{"metadata":{"uid":"fixture","resourceVersion":"1","generation":1},"spec":{"template":{}},"status":{"observedGeneration":1,"replicas":1,"updatedReplicas":1,"readyReplicas":1}}'
+LIVEPEER_UPGRADE_JOB=upgrade-fixture
+lock_installation() { :; }
+check_host_upgrade_paths() { :; }
+timeout() {
+  case "$*" in
+    *"containers list") printf 'CONTAINER IMAGE RUNTIME\nsandbox example.io/smoke io.containerd.runsc.v1\n';;
+    *"tasks list -q") printf '%s' "$task_id";;
+    *) return 1;;
+  esac
+}
+install_gvisor() { echo gvisor; }
+install_flux() { echo flux; }
+copy_templates() { :; }
+apply_flux() { echo controllers; }
+render_template() { :; }
+wait_traefik_release() { echo traefik; }
+gvisor_smoke_test() { echo smoke; }
+record_host_release() { echo receipt; }
+install() { :; }
+atomic_binary() { :; }
+atomic_write() { cat > "$1"; }
+kube() {
+  case "$*" in
+    "-n system-upgrade get plan livepeer-host-components "*) jq -nc --args '{spec:{upgrade:{args:$ARGS.positional,image:$ARGS.positional[3]}}}' "$root" "$fixture_node" v1.37.2+k3s1 "$image" '';;
+    "-n system-upgrade get plan livepeer-k3s -o json") printf '%s' '{"spec":{"nodeSelector":{}}}';;
+    "-n system-upgrade get job upgrade-fixture -o json") jq -nc '{status:{startTime:(now|todateiso8601)},spec:{activeDeadlineSeconds:3600}}';;
+    "get nodes "*) printf '%s' '{"items":[{"status":{"nodeInfo":{"kubeletVersion":"v1.37.2+k3s1"},"conditions":[{"type":"Ready","status":"True"}]}}]}';;
+    "get pods -A -o json") printf '%s' "$pods";;
+    "-n livepeer delete pod/livepeer-gvisor-smoke "*) :;;
+    *"-n flux-system get deployment livepeer-http-source -o json") printf '%s' "$fixture_template";;
+    *"-n flux-system get pods -l app=livepeer-http-source -o json") jq -nc --arg image "$image" '{items:[{metadata:{name:"source"},spec:{containers:[{image:$image}]},status:{conditions:[{type:"Ready",status:"True"}]}}]}';;
+    "-n flux-system patch deployment livepeer-http-source "*"--dry-run=server -o json") printf '%s' "$fixture_template";;
+    "-n flux-system patch deployment livepeer-http-source "*) echo runtime;;
+    *"get --raw="*"/proxy/published") :;;
+    *) echo "unexpected kube call: $*" >&2; return 1;;
+  esac
+}
+upgrade_host_components "$root" "$fixture_node" v1.37.2+k3s1 "$image" ''
+'''
+        active = json.dumps({'items': [{'spec': {'runtimeClassName': 'gvisor'}, 'status': {'phase': 'Running'}}]})
+        result = self.shell(task, str(self.root), node, image, active, '')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('waiting for gVisor pods to drain', result.stderr)
+        self.assertEqual(result.stdout, '')
+        result = self.shell(task, str(self.root), node, image, '{"items":[]}', 'sandbox')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('waiting for host runsc tasks to stop', result.stderr)
+        self.assertEqual(result.stdout, '')
+        result = self.shell(task, str(self.root), node, image, '{"items":[]}', '')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [
+            'gvisor', 'flux', 'controllers', 'traefik', 'smoke', 'runtime', 'receipt',
+        ])
+
+    def test_repair_receipt_requires_a_timestamp_later_than_cutoff(self):
+        (self.root / 'bin').mkdir()
+        software = self.root / 'volumes/installed-software'
+        software.mkdir(parents=True)
+        recorder = self.root / 'bin/livepeer-record-version'
+        recorder.write_text('#!/bin/bash\nexit 0\n')
+        recorder.chmod(0o755)
+        (software / 'software.json').write_text(json.dumps({'flux_cli': 'v2.10.0', 'gvisor': 'test-release'}))
+        task = '''INSTALL_DIR="$1" probe_time="$2" REPAIR_AFTER="2026-12-01T00:00:01.000000000Z"
+FLUX_VERSION=v2.10.0 GVISOR_VERSION=test-release RUNTIME_IMAGE="$3"
+require_current_host_plan() { :; }
+date() { printf '%s' "$probe_time"; }
+record_host_release
+'''
+        image = 'registry.invalid/livepeer/runtime@sha256:' + 'f' * 64
+        for seconds in (0, 1, 2):
+            timestamp = f'2026-12-01T00:00:{seconds:02d}.000000000Z'
+            result = self.shell(task, str(self.root), timestamp, image)
+            receipt = software / 'host-release.json'
+            if seconds < 2:
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('waiting for the host clock', result.stderr)
+                self.assertFalse(receipt.exists())
+            else:
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(receipt.read_text())['recorded_at'], timestamp)
 
     def test_k3s_repairs_to_recorded_version_instead_of_downgrading(self):
         (self.root / 'state').mkdir()

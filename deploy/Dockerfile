@@ -9,8 +9,15 @@ COPY schema ./schema
 COPY secrets ./secrets
 COPY runtime ./runtime
 ARG COMMIT=unknown
+ARG RUNTIME_DIGEST
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
-    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X github.com/livepeer/control-center/api/internal/controlplane.buildRevision=${COMMIT}" -o /controlcenter ./api/cmd/controlcenter
+    K3S_RELEASE="$(sed -nE "s/^K3S_VERSION='(v[0-9]+[.][0-9]+[.][0-9]+[+]k3s[0-9]+)'$/\1/p" runtime/bootstrap-livepeer.sh)" \
+    && read -r K3S_IMAGE_RELEASE K3S_UPGRADE_IMAGE < runtime/config/k3s-upgrade-image \
+    && test -n "$K3S_RELEASE" && test "$K3S_RELEASE" = "$K3S_IMAGE_RELEASE" \
+    && printf '%s\n' "$K3S_UPGRADE_IMAGE" | grep -Eq '^rancher/k3s-upgrade@sha256:[a-f0-9]{64}$' \
+    && CGO_ENABLED=0 go build -trimpath \
+      -ldflags="-s -w -X github.com/livepeer/control-center/api/internal/controlplane.buildRevision=${COMMIT} -X github.com/livepeer/control-center/api/internal/controlplane.buildK3sRelease=$K3S_RELEASE -X github.com/livepeer/control-center/api/internal/controlplane.buildK3sUpgradeImage=$K3S_UPGRADE_IMAGE -X github.com/livepeer/control-center/api/internal/controlplane.buildRuntimeDigest=${RUNTIME_DIGEST}" \
+      -o /controlcenter ./api/cmd/controlcenter
 
 FROM alpine:3.24 AS api
 ARG COMMIT=unknown

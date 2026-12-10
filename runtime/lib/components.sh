@@ -117,3 +117,200 @@ install_components() {
     die 'K3s kernel configuration check failed'
   }
 }
+
+apply_flux() {
+  "$INSTALL_DIR/bin/flux" install --version "$FLUX_VERSION" \
+    --components source-controller,kustomize-controller --export > "$INSTALL_DIR/manifests/flux/flux.yaml"
+  kube apply --server-side --field-manager=livepeer-bootstrap -k "$INSTALL_DIR/manifests/flux"
+  kube wait --for=condition=Established crd/externalartifacts.source.toolkit.fluxcd.io --timeout=120s
+  kube -n flux-system rollout status deployment/source-controller --timeout=300s
+  kube -n flux-system rollout status deployment/kustomize-controller --timeout=300s
+}
+
+invalidate_host_release() {
+  local receipt="$INSTALL_DIR/volumes/installed-software/host-release.json" previous updated
+  if [[ -f "$receipt" ]]; then
+    previous=$(cat -- "$receipt")
+    if updated=$(jq -ec 'select(type == "object") | .invalidated = true' <<< "$previous"); then
+      atomic_write "$receipt" 0644 <<< "$updated"
+    else
+      rm -- "$receipt"
+      sync -- "${receipt%/*}"
+    fi
+  fi
+}
+
+record_host_release() {
+  local dir="$INSTALL_DIR/volumes/installed-software" recorded_at receipt
+  "$INSTALL_DIR/bin/livepeer-record-version" "$INSTALL_DIR/bin/k3s" "$INSTALL_DIR/state/k3s-version" "$SCRIPT_DIR/lib/recovery.sh" "$INSTALL_DIR"
+  jq -e --arg flux "$FLUX_VERSION" --arg gvisor "$GVISOR_VERSION" \
+    '.flux_cli == $flux and .gvisor == $gvisor' "$dir/software.json" >/dev/null ||
+    die 'could not verify the installed gVisor and Flux versions'
+  require_current_host_plan
+  recorded_at=$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)
+  [[ "$recorded_at" > "$REPAIR_AFTER" ]] || die 'waiting for the host clock to advance past the repair cutoff'
+  receipt=$(jq -nc --arg release "${RUNTIME_IMAGE##*@sha256:}" --arg at "$recorded_at" \
+    --arg flux "$FLUX_VERSION" --arg gvisor "$GVISOR_VERSION" \
+    '{release:$release,recorded_at:$at,flux_cli:$flux,gvisor:$gvisor}')
+  atomic_write "$dir/host-release.json" 0644 <<< "$receipt"
+}
+
+wait_traefik_release() {
+  local release=${RUNTIME_IMAGE##*@sha256:} attempt
+  for (( attempt=0; attempt<120; attempt++ )); do
+    if [[ $(kube -n kube-system get deployment traefik -o json |
+      jq -r '.metadata.annotations["livepeer.io/host-release"] // ""') == "$release" ]]; then break; fi
+    sleep 5
+  done
+  (( attempt < 120 )) || die 'Traefik did not apply the host release'
+  kube -n kube-system rollout status deployment/traefik --timeout=300s
+}
+
+check_host_upgrade_paths() {
+  local part
+  check_install_ancestors
+  for part in state state/install-dir bin bin/k3s credentials credentials/node-id config config/kubeconfig.yaml \
+    download download/gvisor "download/gvisor/$GVISOR_VERSION" download/flux "download/flux/$FLUX_VERSION" \
+    runtimes runtimes/gvisor manifests manifests/flux logs k3s k3s/server k3s/server/manifests volumes volumes/installed-software; do
+    if [[ -e "$INSTALL_DIR/$part" || -L "$INSTALL_DIR/$part" ]]; then
+      require_host_path "$INSTALL_DIR/$part"
+    fi
+  done
+}
+
+require_current_host_plan() {
+  kube -n system-upgrade get plan livepeer-host-components -o json |
+    jq -e --arg dir "$INSTALL_DIR" --arg node "$NODE_ID" --arg target "$K3S_TARGET" --arg image "$RUNTIME_IMAGE" --arg repair "$REPAIR_AFTER" '
+      .spec.upgrade | .image == $image and .args == [$dir,$node,$target,$image,$repair]' >/dev/null ||
+    die 'host upgrade was superseded'
+}
+
+require_gvisor_drained() {
+  local containers tasks
+  kube -n livepeer delete pod/livepeer-gvisor-smoke --ignore-not-found --wait=true --timeout=120s >/dev/null
+  kube get pods -A -o json | jq -e 'all(.items[];
+    .spec.runtimeClassName != "gvisor" or .status.phase == "Failed" or .status.phase == "Succeeded")' >/dev/null ||
+    die 'waiting for gVisor pods to drain'
+  containers=$(timeout 30 "$INSTALL_DIR/bin/k3s" ctr -n k8s.io containers list)
+  tasks=$(timeout 30 "$INSTALL_DIR/bin/k3s" ctr -n k8s.io tasks list -q)
+  printf '%s\n' "$containers" | awk -v tasks="$tasks" '
+    BEGIN { split(tasks, ids, "\n"); for (i in ids) live[ids[i]]=1 }
+    $3 == "io.containerd.runsc.v1" && $1 in live { exit 1 }
+  ' || die 'waiting for host runsc tasks to stop'
+}
+
+restore_http_source() {
+  local checkpoint="$1" saved live rollback
+  [[ -f "$checkpoint" ]] || return 0
+  saved=$(jq -ec 'select((.uid | type) == "string" and (.previous | type) == "object" and (.attempted | type) == "object")' "$checkpoint") ||
+    die 'cannot validate the saved HTTP source rollback template'
+  live=$(kube -n flux-system get deployment livepeer-http-source -o json)
+  if jq -e --argjson saved "$saved" '
+    .metadata.uid == $saved.uid and .spec.template == $saved.attempted
+  ' <<< "$live" >/dev/null; then
+    rollback=$(jq -c '[
+      {op:"test",path:"/metadata/uid",value:.uid},
+      {op:"test",path:"/spec/template",value:.attempted},
+      {op:"replace",path:"/spec/template",value:.previous}]' <<< "$saved")
+    kube -n flux-system patch deployment livepeer-http-source --type=json --patch "$rollback"
+    kube -n flux-system rollout status deployment/livepeer-http-source --timeout=300s
+  fi
+  rm -- "$checkpoint"
+}
+
+upgrade_http_source() {
+  local checkpoint="$1" update before preview after pod deadline rollback
+  kube -n system-upgrade get job "$LIVEPEER_UPGRADE_JOB" -o json |
+    jq -e '(.status.startTime | fromdateiso8601) + .spec.activeDeadlineSeconds - now > 720' >/dev/null ||
+    die 'waiting for a Job with enough time to switch and restore the HTTP source'
+  before=$(kube -n flux-system get deployment livepeer-http-source -o json)
+  update=$(jq -c --arg image "$RUNTIME_IMAGE" --arg dir "$INSTALL_DIR/volumes/installed-software" '{
+    metadata:{resourceVersion:.metadata.resourceVersion},spec:{template:{spec:{
+      containers:[{name:"livepeer-http-source",image:$image,volumeMounts:[
+        {name:"installed-software",mountPath:"/installed-software",readOnly:true}]}],
+      volumes:[{name:"installed-software",hostPath:{path:$dir,type:"DirectoryOrCreate"}}]
+    }}}
+  }' <<< "$before")
+  preview=$(kube -n flux-system patch deployment livepeer-http-source --type=strategic --patch "$update" --dry-run=server -o json)
+  rollback=$(jq -ec --argjson before "$before" '
+    {uid:$before.metadata.uid,previous:$before.spec.template,attempted:.spec.template}
+  ' <<< "$preview")
+  atomic_write "$checkpoint" <<< "$rollback"
+  deadline=$(( SECONDS + 300 ))
+  kube -n flux-system patch deployment livepeer-http-source --type=strategic --patch "$update"
+  while (( SECONDS < deadline )); do
+    if after=$(kube --request-timeout=5s -n flux-system get deployment livepeer-http-source -o json); then
+      jq -e --slurpfile saved "$checkpoint" '
+        .metadata.uid == $saved[0].uid and .spec.template == $saved[0].attempted
+      ' <<< "$after" >/dev/null || die 'HTTP source replacement was superseded'
+      if jq -e '
+        .metadata.generation == .status.observedGeneration and
+        .status.replicas == 1 and .status.updatedReplicas == 1 and .status.readyReplicas == 1
+      ' <<< "$after" >/dev/null &&
+        pod=$(kube --request-timeout=5s -n flux-system get pods -l app=livepeer-http-source -o json |
+          jq -er --arg image "$RUNTIME_IMAGE" '[
+            .items[] | select(.metadata.deletionTimestamp == null and any(.spec.containers[]; .image == $image) and
+              any(.status.conditions[]?; .type == "Ready" and .status == "True")) | .metadata.name
+          ] | select(length == 1) | .[0]') &&
+        kube --request-timeout=5s get --raw="/api/v1/namespaces/flux-system/pods/$pod:8080/proxy/published" >/dev/null 2>&1; then
+        rm -- "$checkpoint"
+        return
+      fi
+    fi
+    sleep 5
+  done
+  restore_http_source "$checkpoint"
+  die 'replacement HTTP source failed to publish'
+}
+
+upgrade_host_components() {
+  local K3S_TARGET="$3" REPAIR_AFTER="$5" node plan running release checkpoint
+  INSTALL_DIR=$1 NODE_ID=$2 RUNTIME_IMAGE=$4 CONFIG_URL=''
+  checkpoint="$INSTALL_DIR/state/host-source-template.json"
+  [[ "$NODE_ID" =~ ^[a-z2-7]{26}$ && "$RUNTIME_IMAGE" =~ ^[a-zA-Z0-9./:_-]+@sha256:[a-f0-9]{64}$ ]] ||
+    die 'invalid host upgrade identity'
+  lock_installation
+  check_host_upgrade_paths
+  export K3S_DATA_DIR="$INSTALL_DIR/k3s"
+  managed_installation && [[ $(cat "$INSTALL_DIR/credentials/node-id") == "$NODE_ID" ]] ||
+    die 'the host upgrade belongs to another enrollment'
+  [[ ! -e "$INSTALL_DIR/state/credential-transition.json" ]] ||
+    die 'waiting for the interrupted credential transition to finish'
+  require_current_host_plan
+  restore_http_source "$checkpoint"
+  release=${RUNTIME_IMAGE##*@sha256:}
+  if jq -e --arg release "$release" --arg repair "$REPAIR_AFTER" --slurpfile installed "$INSTALL_DIR/volumes/installed-software/software.json" '
+    .release == $release and .recorded_at > $repair and .invalidated != true and
+    .flux_cli == $installed[0].flux_cli and .gvisor == $installed[0].gvisor
+  ' "$INSTALL_DIR/volumes/installed-software/host-release.json" >/dev/null 2>&1; then
+    return
+  fi
+  node=$(kube get nodes -l "livepeer.io/node-id=$NODE_ID" -o json |
+    jq -ec '.items | select(length == 1) | .[0] | select(.spec.unschedulable != true)
+           | select(any(.status.conditions[]; .type == "Ready" and .status == "True"))') ||
+    die 'waiting for the node to be ready and schedulable'
+  running=$(jq -r '.status.nodeInfo.kubeletVersion' <<< "$node")
+  version_at_least "$running" "$K3S_TARGET" || die "waiting for K3s $K3S_TARGET to be ready"
+  plan=$(kube -n system-upgrade get plan livepeer-k3s -o json)
+  jq -e --arg version "${K3S_TARGET//+/-}" --argjson node "$node" '
+    (.spec.upgrade.image // "" | contains("@sha256:") | not) or
+    (.status.latestVersion == $version and (.status.applying // [] | length) == 0 and
+      .status.latestHash != null and .status.latestHash == $node.metadata.labels["plan.upgrade.cattle.io/livepeer-k3s"])
+  ' <<< "$plan" >/dev/null || die 'waiting for the K3s upgrade Job to finish'
+  require_gvisor_drained
+  require_current_host_plan
+  invalidate_host_release
+  install_gvisor
+  install_flux
+  copy_templates "$SCRIPT_DIR/manifests/flux" "$INSTALL_DIR/manifests/flux"
+  apply_flux
+  render_template "$SCRIPT_DIR/config/traefik.yaml" "$INSTALL_DIR/k3s/server/manifests/livepeer-traefik-config.yaml"
+  wait_traefik_release
+  gvisor_smoke_test
+  require_current_host_plan
+  install -d -m 0755 "$INSTALL_DIR/volumes/installed-software"
+  upgrade_http_source "$checkpoint"
+  atomic_binary "$SCRIPT_DIR/lib/record-version.sh" "$INSTALL_DIR/bin/livepeer-record-version"
+  printf '%s\n' "$RUNTIME_IMAGE" | atomic_write "$INSTALL_DIR/state/runtime-image"
+  record_host_release
+}

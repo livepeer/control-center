@@ -52,6 +52,10 @@ func run(ctx context.Context, args []string) error {
 		return nil
 	case "http-source":
 		return httpSource(ctx, args[1:])
+	case "host-upgrade":
+		return hostUpgrade(ctx, args[1:])
+	case "retry-upgrades":
+		return retryUpgrades(ctx)
 	case "app-reconciler":
 		return appReconciler(ctx, args[1:])
 	case "telemetry-relay":
@@ -215,7 +219,7 @@ func appReconciler(ctx context.Context, args []string) error {
 }
 func httpSource(ctx context.Context, args []string) error {
 	flags := flag.NewFlagSet("http-source", flag.ContinueOnError)
-	signingKey := flags.String("signing-key-file", "", "Enrolled runtime private key")
+	signingKey := flags.String("signing-key-file", "/credentials/runtime-key.pem", "Enrolled runtime private key")
 	configURL := flags.String("url", "", "Control Center machine configuration URL")
 	token := flags.String("token-file", "", "Machine credential file")
 	identity := flags.String("identity-file", "", "Installed enrollment identity")
@@ -265,7 +269,16 @@ func httpSource(ctx context.Context, args []string) error {
 	}()
 	go reportsLoop(ctx, "connector", 5*time.Second, integration.Report)
 	go reportsLoop(ctx, "runtime", 20*time.Second, source.Report)
-	err = serve(ctx, *listen, store, func(ctx context.Context) {
+	handler := http.NewServeMux()
+	handler.Handle("/", store)
+	handler.HandleFunc("/published", func(w http.ResponseWriter, _ *http.Request) {
+		if _, published := source.Desired(); !published {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+	err = serve(ctx, *listen, handler, func(ctx context.Context) {
 		ticker := time.NewTicker(*interval)
 		defer ticker.Stop()
 		for {

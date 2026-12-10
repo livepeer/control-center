@@ -22,6 +22,10 @@ type Machine struct {
 type State struct {
 	ConnectorImage          string    `json:"connector_image,omitempty"`
 	HeldUpgradePlan         string    `json:"held_upgrade_plan,omitempty"`
+	HeldDrainRequested      bool      `json:"held_drain_requested,omitempty"`
+	K3sUpgradeTarget        string    `json:"k3s_upgrade_target,omitempty"`
+	HostRepairKey           string    `json:"host_repair_key,omitempty"`
+	HostReceiptKey          string    `json:"host_receipt_key,omitempty"`
 	ApplyingConfigDigest    string    `json:"applying_config_digest,omitempty"`
 	ApplyingUpgradeVersion  string    `json:"applying_upgrade_version,omitempty"`
 	Lifecycle               string    `json:"lifecycle"`
@@ -75,6 +79,13 @@ type Desired struct {
 	RuntimeImage            string
 	NodeDrainTimeout        *time.Duration
 	NodeImage               string
+	K3sUpgrade              bool
+	K3sUpgradeImage         string
+	K3sObserved             bool
+	HostUpgrade             bool
+	HostUpgraded            bool
+	HostRepairKey           string
+	HostReceiptKey          string
 	StopSignals             bool
 	AppPayload              *appbundle.Payload
 	AppsError               string
@@ -118,6 +129,7 @@ type Report struct {
 	BundleSHA256        string                  `json:"bundle_sha256,omitempty"`
 	ConfigDigest        string                  `json:"config_digest,omitempty"`
 	K3sVersion          string                  `json:"k3s_version,omitempty"`
+	HostUpgradeHash     string                  `json:"host_upgrade_hash,omitempty"`
 	ProviderVersion     int64                   `json:"provider_version,omitempty"`
 	TokenGeneration     int64                   `json:"token_generation,omitempty"`
 	Ready               bool                    `json:"ready"`

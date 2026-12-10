@@ -75,6 +75,30 @@ func kustomize(resources ...string) []byte {
 
 // addSystemWorkloads defines independent inventories for management workloads.
 func addSystemWorkloads(files map[string][]byte, m Desired) error {
+	if m.HostUpgrade {
+		const controller = "system/upgrade-controller/kustomization.yaml"
+		files[controller] = append(files[controller], fmt.Sprintf(`- target:
+    kind: Deployment
+    name: system-upgrade-controller
+    namespace: system-upgrade
+  patch: |
+    - op: add
+      path: /spec/template/spec/containers/-
+      value:
+        name: retry-upgrades
+        image: '%s'
+        args: [retry-upgrades]
+        securityContext:
+          runAsNonRoot: true
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities: {drop: [ALL]}
+          seccompProfile: {type: RuntimeDefault}
+    - op: add
+      path: /spec/template/spec/tolerations/-
+      value: {key: node.kubernetes.io/unschedulable, effect: NoSchedule, operator: Exists}
+`, m.RuntimeImage)...)
+	}
 	for _, prefix := range []string{"", "terminal-cleanup/"} {
 		if files[prefix+"runtime.json"] == nil {
 			continue

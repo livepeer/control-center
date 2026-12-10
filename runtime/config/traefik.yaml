@@ -50,6 +50,9 @@ spec:
     ingressRoute:
       dashboard:
         enabled: false
+    deployment:
+      annotations:
+        livepeer.io/host-release: '@HOST_RELEASE@'
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

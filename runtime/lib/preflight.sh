@@ -7,6 +7,28 @@ managed_installation() {
   [[ -f "$INSTALL_DIR/state/install-dir" && "$(cat "$INSTALL_DIR/state/install-dir")" == "$INSTALL_DIR" ]]
 }
 
+require_host_path() {
+  local path="$1" ownership
+  [[ ! -L "$path" ]] || die "installation path is a symlink: $path"
+  ownership=$(stat -c '%u %a' -- "$path")
+  [[ $ownership =~ ^0\ ([0-7]{3,4})$ ]] && (( (8#${BASH_REMATCH[1]} & 022) == 0 )) ||
+    die "installation path must be controlled by root: $path"
+}
+
+check_install_ancestors() {
+  local directory=/ part
+  local -a parts
+  [[ $INSTALL_DIR =~ ^/[A-Za-z0-9_./-]+$ && $INSTALL_DIR != / && $(realpath -m -- "$INSTALL_DIR") == "$INSTALL_DIR" ]] ||
+    die 'invalid installation path'
+  IFS=/ read -r -a parts <<< "${INSTALL_DIR#/}"
+  for part in "${parts[@]}"; do
+    directory=${directory%/}/$part
+    if [[ -e "$directory" || -L "$directory" ]]; then
+      require_host_path "$directory"
+    fi
+  done
+}
+
 check_resources() {
   local parent="$INSTALL_DIR" memory free
   (( $(nproc --all) >= 2 )) || die 'at least 2 CPUs are required'
@@ -158,11 +180,12 @@ preflight() {
   [[ "$ID" == debian || "$ID" == ubuntu ]] || die 'only Debian and Ubuntu are supported'
   for tool in openssl base64 tail cut date jq hostname curl tar bzip2 gzip sha256sum sha512sum install systemctl ip ss modprobe \
     flock realpath chown tee cmp ln readlink awk head chmod cat mv sleep sysctl sed timeout \
-    cp nproc df grep tr od sort wc ls dirname uname mktemp sync rm rmdir diff find nft; do
+    cp nproc df grep tr od sort wc ls dirname uname mktemp sync rm rmdir diff find nft stat; do
     command -v "$tool" >/dev/null || die "missing command: $tool; install the README prerequisites"
   done
   if [[ ! -d /run/systemd/system ]] || ! systemctl show-environment >/dev/null; then die 'systemd must be running on the host'; fi
   [[ ! -e "$INSTALL_DIR" || -d "$INSTALL_DIR" ]] || die 'installation root must be a directory'
+  check_install_ancestors
   check_resources
   check_kernel
   check_existing_installation
