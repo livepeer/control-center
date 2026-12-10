@@ -1,4 +1,4 @@
-# The builder needs only the Go source closure, never an installed Runtime tree.
+# Include the Go source closure and the host installer assets.
 **
 !go.mod
 !go.sum
@@ -7,6 +7,11 @@
 !runtime/
 !runtime/**/
 !runtime/**/*.go
+!runtime/bootstrap-livepeer.sh
+!runtime/lib/*.sh
+!runtime/config/traefik.yaml
+!runtime/manifests/flux/kustomization.yaml
+!runtime/manifests/gvisor-smoke.yaml
 
 !secrets/
 !secrets/*.go

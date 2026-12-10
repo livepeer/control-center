@@ -653,7 +653,11 @@ func TestSoftwareObservations(t *testing.T) {
 		return nil
 	}
 	o := f.source.software(t.Context(), "host")
-	if n, i := find(o, "livepeer-node"), find(o, "gvisor"); n == nil || n.Commit != "abcdef123" || i == nil || i.Scope != "installed" || !i.RecordedAt.Equal(installed.RecordedAt) || len(o) != 9 {
+	nodeSoftware := find(o, "livepeer-node")
+	gvisor := find(o, "gvisor")
+	if nodeSoftware == nil || nodeSoftware.Commit != "abcdef123" ||
+		gvisor == nil || gvisor.Scope != "installed" || !gvisor.RecordedAt.Equal(installed.RecordedAt) ||
+		find(o, "host-components-missing") == nil {
 		t.Fatalf("lost observations: %+v", o)
 	}
 	if c := find(o, "livepeer/orchestrator/orchestrator"); c == nil || c.ImageID != "containerd://sha256:actual" || find(o, "kube-system/coredns/orchestrator") == nil || find(o, "system-upgrade/livepeer-k3s-upgrade/drain") == nil {
@@ -672,6 +676,49 @@ func TestSoftwareObservations(t *testing.T) {
 	o = f.source.software(t.Context(), "host")
 	if find(o, "gvisor") != nil || find(o, "livepeer-node") == nil {
 		t.Fatal("missing installation record contaminated live observations")
+	}
+}
+
+func TestHostReleaseReportsRepairAfterConfirmedDrift(t *testing.T) {
+	dir := t.TempDir()
+	source := Source{InstalledSoftwareFile: filepath.Join(dir, "software.json")}
+	release := strings.Repeat("a", 64)
+	recorded := time.Now().Add(-time.Hour).UTC()
+	receipt := map[string]any{"release": release, "recorded_at": recorded, "flux_cli": "v2.10.0", "gvisor": "release-installed"}
+	writeReceipt := func() {
+		t.Helper()
+		b, _ := json.Marshal(receipt)
+		if err := os.WriteFile(filepath.Join(dir, "host-release.json"), b, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeReceipt()
+	probed := recorded.Add(time.Minute)
+	for _, tc := range []struct {
+		installed installedRecord
+		component string
+	}{
+		{installedRecord{RecordedAt: probed}, "host-components"},
+		{installedRecord{RecordedAt: recorded.Add(-time.Second), GVisor: "older-probe"}, "host-components"},
+		{installedRecord{RecordedAt: probed, GVisor: "different-release"}, "host-components-repair"},
+	} {
+		got := source.hostRelease(tc.installed)
+		if got == nil || got.Component != tc.component || got.Version != release || !got.RecordedAt.Equal(recorded) {
+			t.Fatalf("unexpected receipt for %+v: %+v", tc.installed, got)
+		}
+	}
+	receipt["invalidated"] = true
+	writeReceipt()
+	if got := source.hostRelease(installedRecord{}); got == nil || got.Component != "host-components-repair" {
+		t.Fatalf("manual repair did not invalidate the receipt: %+v", got)
+	}
+	receipt["invalidated"] = false
+	for _, invalid := range []any{"invalid", time.Time{}, time.Now().Add(time.Hour)} {
+		receipt["recorded_at"] = invalid
+		writeReceipt()
+		if got := source.hostRelease(installedRecord{}); got == nil || got.Component != "host-components-missing" {
+			t.Fatalf("unusable timestamp %v did not request receipt recovery: %+v", invalid, got)
+		}
 	}
 }
 

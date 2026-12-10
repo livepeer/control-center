@@ -44,5 +44,6 @@ func (w appliedWorkload) hold(state *State) {
 	state.HeldOnchain = onchainJSON(w.Onchain)
 	if state.HeldUpgradePlan == "" {
 		state.HeldUpgradePlan = w.upgradePlan
+		state.HeldDrainRequested = w.DrainRequested
 	}
 }

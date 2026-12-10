@@ -54,7 +54,11 @@ func Build(m Desired) ([]byte, string, error) {
 		if err != nil {
 			return err
 		}
-		data = []byte(renderMachineTemplate(string(data), m))
+		if path == "templates/upgrade-plan/plan.yaml" {
+			data = []byte(upgradePlan(m))
+		} else {
+			data = []byte(renderMachineTemplate(string(data), m))
+		}
 		if bytes.Contains(data, []byte("@INSTALL_DIR@")) || bytes.Contains(data, []byte("@NODE_ID@")) {
 			return fmt.Errorf("unresolved template value")
 		}

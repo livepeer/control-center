@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -96,13 +97,32 @@ func (s *Source) software(ctx context.Context, node string) []contract.SoftwareI
 	if n := s.nodeBuild(ctx, node); n != nil {
 		o = append(o, *n)
 	}
+	var installed installedRecord
 	if f, err := os.Open(s.InstalledSoftwareFile); err == nil {
 		defer f.Close()
 		b, err := io.ReadAll(io.LimitReader(f, 8193))
-		var i installedRecord
-		if err == nil && len(b) <= 8192 && transport.Decode(b, &i) == nil && !i.RecordedAt.IsZero() && !i.RecordedAt.After(time.Now().Add(5*time.Second)) {
-			o = append(o, contract.SoftwareIdentity{Component: "flux-cli", Scope: "installed", Version: i.FluxCLI, RecordedAt: &i.RecordedAt}, contract.SoftwareIdentity{Component: "gvisor", Scope: "installed", Version: i.GVisor, RecordedAt: &i.RecordedAt})
+		if err == nil &&
+			len(b) <= 8192 &&
+			transport.Decode(b, &installed) == nil &&
+			!installed.RecordedAt.IsZero() &&
+			!installed.RecordedAt.After(time.Now().Add(5*time.Second)) {
+			o = append(o, contract.SoftwareIdentity{
+				Component:  "flux-cli",
+				Scope:      "installed",
+				Version:    installed.FluxCLI,
+				RecordedAt: &installed.RecordedAt,
+			}, contract.SoftwareIdentity{
+				Component:  "gvisor",
+				Scope:      "installed",
+				Version:    installed.GVisor,
+				RecordedAt: &installed.RecordedAt,
+			})
+		} else {
+			installed = installedRecord{}
 		}
+	}
+	if receipt := s.hostRelease(installed); receipt != nil {
+		o = append(o, *receipt)
 	}
 	if record, ok := s.hostFeatureRecord(); ok {
 		names := make([]string, 0, len(record.Features))
@@ -117,6 +137,54 @@ func (s *Source) software(ctx context.Context, node string) []contract.SoftwareI
 	return o
 }
 
+var hostReleasePattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
+
+func (s *Source) hostRelease(installed installedRecord) *contract.SoftwareIdentity {
+	if s.InstalledSoftwareFile == "" {
+		return nil
+	}
+	f, err := os.Open(filepath.Join(filepath.Dir(s.InstalledSoftwareFile), "host-release.json"))
+	if os.IsNotExist(err) {
+		return &contract.SoftwareIdentity{Component: "host-components-missing", Scope: "installed"}
+	}
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	var receipt struct {
+		Release     string    `json:"release"`
+		RecordedAt  time.Time `json:"recorded_at"`
+		FluxCLI     string    `json:"flux_cli"`
+		GVisor      string    `json:"gvisor"`
+		Invalidated bool      `json:"invalidated,omitempty"`
+	}
+	b, err := io.ReadAll(io.LimitReader(f, 1025))
+	if err != nil {
+		return nil
+	}
+	if len(b) > 1024 ||
+		transport.Decode(b, &receipt) != nil ||
+		!hostReleasePattern.MatchString(receipt.Release) ||
+		receipt.RecordedAt.IsZero() ||
+		receipt.RecordedAt.After(time.Now().Add(5*time.Second)) ||
+		receipt.FluxCLI == "" ||
+		receipt.GVisor == "" {
+		return &contract.SoftwareIdentity{Component: "host-components-missing", Scope: "installed"}
+	}
+	component := "host-components"
+	fluxChanged := installed.FluxCLI != "" && installed.FluxCLI != receipt.FluxCLI
+	gvisorChanged := installed.GVisor != "" && installed.GVisor != receipt.GVisor
+	if receipt.Invalidated || (installed.RecordedAt.After(receipt.RecordedAt) && (fluxChanged || gvisorChanged)) {
+		component = "host-components-repair"
+	}
+	return &contract.SoftwareIdentity{
+		Component:  component,
+		Scope:      "installed",
+		Version:    receipt.Release,
+		RecordedAt: &receipt.RecordedAt,
+	}
+}
+
 func systemWorkload(ns string, labels map[string]string) string {
 	app := labels["app"]
 	if ns == "kube-system" && labels["k8s-app"] == "kube-dns" {
@@ -127,12 +195,25 @@ func systemWorkload(ns string, labels map[string]string) string {
 	}
 	if ns == "system-upgrade" {
 		app = labels["app.kubernetes.io/name"]
-		if labels["upgrade.cattle.io/plan"] == "livepeer-k3s" {
-			app = "livepeer-k3s-upgrade"
+		switch labels["upgrade.cattle.io/plan"] {
+		case "livepeer-k3s", "livepeer-host-components":
+			app = labels["upgrade.cattle.io/plan"] + "-upgrade"
 		}
 	}
 	switch ns + "/" + app {
-	case "livepeer/ingress-auth", "kube-system/traefik", "livepeer/orchestrator", "flux-system/livepeer-http-source", "flux-system/livepeer-app-reconciler", "flux-system/livepeer-tunnel", "flux-system/source-controller", "flux-system/kustomize-controller", "kube-system/coredns", "kube-system/local-path-provisioner", "system-upgrade/system-upgrade-controller", "system-upgrade/livepeer-k3s-upgrade":
+	case "livepeer/ingress-auth",
+		"kube-system/traefik",
+		"livepeer/orchestrator",
+		"flux-system/livepeer-http-source",
+		"flux-system/livepeer-app-reconciler",
+		"flux-system/livepeer-tunnel",
+		"flux-system/source-controller",
+		"flux-system/kustomize-controller",
+		"kube-system/coredns",
+		"kube-system/local-path-provisioner",
+		"system-upgrade/system-upgrade-controller",
+		"system-upgrade/livepeer-k3s-upgrade",
+		"system-upgrade/livepeer-host-components-upgrade":
 		return app
 	}
 	return ""

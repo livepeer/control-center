@@ -82,6 +82,9 @@ class SoftwareRecordingTests(TempTest):
             binary.chmod(0o755)
         startup = self.root / 'bash-env'
         startup.write_text('timeout() { shift; "$@"; }\n')
+        release = 'a' * 64
+        receipt = self.root / 'volumes/installed-software/host-release.json'
+        receipt.write_text(json.dumps({'release': release, 'recorded_at': '2026-12-01T00:00:00Z'}))
         def record():
             result = subprocess.run(['bash', str(PROJECT / 'lib/record-version.sh'), str(self.root / 'bin/k3s'), str(self.root / 'k3s-version'), str(helper), str(self.root)],
                                     env={**os.environ, 'BASH_ENV': str(startup)}, capture_output=True, text=True)
@@ -92,7 +95,9 @@ class SoftwareRecordingTests(TempTest):
         self.assertEqual(observed['flux_cli'], 'v2.7.0')
         self.assertEqual(observed['gvisor'], 'release-observed')
         (self.root / 'bin/flux').write_text('#!/bin/sh\nexit 1\n')
-        self.assertEqual(record()['flux_cli'], '')
+        missing = record()
+        self.assertEqual(missing['flux_cli'], '')
+        self.assertEqual(json.loads(receipt.read_text())['release'], release)
 
 
 class ShellTests(TempTest):
@@ -164,7 +169,7 @@ check_ports
         for directory in ('state', 'config', 'systemd', 'k3s/server'):
             (target / directory).mkdir(parents=True, exist_ok=True)
         (target / 'state/install-dir').write_text(str(target) + '\n')
-        (target / 'state/k3s-version').write_text('v1.37.2+k3s1\n')
+        (target / 'state/k3s-version').write_text('v1.37.3+k3s1\n')
         generated = target / 'config/k3s.yaml'
         generated.write_text('data-dir: ' + str(target / 'k3s') + '\n')
         (target / 'state/host-config.sha256').write_text(
@@ -187,7 +192,7 @@ check_ports
         self.assertFalse(accepted())
         (target / 'state/k3s-version').unlink()
         self.assertFalse(accepted())
-        (target / 'state/k3s-version').write_text('v1.37.2+k3s1\n')
+        (target / 'state/k3s-version').write_text('v1.37.3+k3s1\n')
         (target / 'state/install-dir').unlink()
         self.assertFalse(accepted())
 
@@ -305,9 +310,9 @@ main --install-dir "$1"
         result = self.shell('verify_sum 256 "$1/SHA256SUMS" binary "$1"', str(self.root))
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('checksum failed', result.stderr)
-        for version, good in [('v1.37.2+k3s1', True), ('v1.37.10+k3s1', True),
-                              ('v1.38.0+k3s1', True), ('v1.37.2+k3s10', True),
-                              ('v1.37.1+k3s1', False), ('v1.36.9+k3s1', False), ('unknown', False)]:
+        for version, good in [('v1.37.3+k3s1', True), ('v1.37.10+k3s1', True),
+                              ('v1.38.0+k3s1', True), ('v1.37.3+k3s10', True),
+                              ('v1.37.2+k3s1', False), ('v1.36.9+k3s1', False), ('unknown', False)]:
             result = self.shell('version_at_least "$1" "$K3S_VERSION"', version)
             self.assertEqual(result.returncode == 0, good, version)
 
@@ -638,7 +643,32 @@ check_ports
 
 
 class RecoveryTests(TempTest):
-    shell = ShellTests.shell
+    def setUp(self):
+        super().setUp()
+        self.env['BOOTSTRAP_TEST_ROOT'] = str(self.root)
+
+    def shell(self, commands, *args):
+        # Fixtures run without root. Treat their owner as root, while still
+        # checking permissions and symlink handling with find.
+        fixture_ownership = '''
+find() {
+  if [[ " $* " != *' ! -uid 0 '* ]]; then command find "$@"; return; fi
+  [[ $1 == "$BOOTSTRAP_TEST_ROOT" || $1 == "$BOOTSTRAP_TEST_ROOT/"* ]] || return 0
+  if [[ -n ${unowned_path:-} &&
+    ( $1 == "$unowned_path" || ( $unowned_path == "$1/"* && " $* " != *' -maxdepth 0 '* ) ) ]]; then
+    printf '%s\n' "$unowned_path"
+    return
+  fi
+  local index arguments=("$@")
+  for (( index=1; index < $#; index++ )); do
+    if [[ ${arguments[index]} == -uid ]]; then
+      command find "${arguments[@]:0:index+2}" ! -uid "$(id -u)" "${arguments[@]:index+2}"
+      return
+    fi
+  done
+}
+'''
+        return ShellTests.shell(self, fixture_ownership + commands, *args)
 
     def test_interrupted_publication_resumes_for_absent_and_empty_root(self):
         for existing in (False, True):
@@ -757,6 +787,34 @@ install_k3s
                         self.assertEqual((path.read_bytes(), path.stat().st_ino, path.stat().st_mtime_ns), original)
                     self.assertFalse((target / 'state/k3s-restart-required').exists())
 
+    def test_identical_executables_and_assets_replace_untrusted_matches(self):
+        upstream = self.root / 'upstream'
+        upstream.write_text('verified content')
+        sums = self.root / 'checksums'
+        sums.write_text(hashlib.sha256(upstream.read_bytes()).hexdigest() + '  asset\n')
+        for mode in ('symlink', 'writable', 'unowned'):
+            with self.subTest(mode=mode):
+                directory = self.root / mode
+                directory.mkdir()
+                for name in ('asset', 'binary'):
+                    installed = directory / name
+                    if mode == 'symlink':
+                        installed.symlink_to(upstream)
+                    else:
+                        installed.write_bytes(upstream.read_bytes())
+                        installed.chmod(0o775 if mode == 'writable' else 0o755)
+                    inode = installed.lstat().st_ino
+                    result = self.shell('''directory=$1
+if [[ $4 == unowned ]]; then unowned_path="$directory/$5"; fi
+download() { cp "$1" "$2"; }
+if [[ $5 == binary ]]; then atomic_binary "$2" "$directory/binary"
+else verified_asset "$2" "$directory/asset" 256 "$3"; fi
+''', str(directory), str(upstream), str(sums), mode, name)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertFalse(installed.is_symlink())
+                    self.assertNotEqual(installed.stat().st_ino, inode)
+                    self.assertEqual(installed.read_bytes(), upstream.read_bytes())
+
     def test_gvisor_installer_replaces_partial_tree_and_reuses_complete_generation(self):
         upstream = self.root / 'upstream'
         upstream.mkdir()
@@ -772,33 +830,283 @@ install_k3s
                 tar.add(path, arcname=path.name)
         (upstream / 'SHA512SUMS').write_text(hashlib.sha512(archive.read_bytes()).hexdigest() + '  ' + archive.name + '\n')
         (self.root / 'bin').mkdir()
+        gvisor_parent = self.root / 'runtimes/gvisor'
+        gvisor_parent.mkdir(parents=True)
         generations = []
-        for fault in ('missing-helper', 'not-executable'):
+        for fault in ('missing-helper', 'not-executable', 'writable-helper', 'unowned-generation', 'external-generation'):
             with self.subTest(fault=fault):
-                damaged = self.root / fault
+                damaged = (self.root if fault == 'external-generation' else gvisor_parent) / fault
                 shutil.copytree(tree, damaged)
                 helper = damaged / 'gvisor-bin/helper'
                 if fault == 'missing-helper':
                     helper.unlink()
-                else:
+                elif fault == 'not-executable':
                     helper.chmod(0o644)
+                elif fault == 'writable-helper':
+                    helper.chmod(0o775)
                 for name in ('runsc', 'containerd-shim-runsc-v1'):
                     link = self.root / 'bin' / name
                     link.unlink(missing_ok=True)
                     link.symlink_to(damaged / name)
                 result = self.shell('''INSTALL_DIR="$1"
+unowned_path=$2
 download() { cp "$INSTALL_DIR/upstream/${1##*/}" "$2"; }
 install_gvisor
 first=$(readlink -f "$INSTALL_DIR/bin/runsc")
 install_gvisor
 [[ "$first" == "$(readlink -f "$INSTALL_DIR/bin/runsc")" ]]
-''', str(self.root))
+''', str(self.root), str(damaged) if fault == 'unowned-generation' else '')
                 self.assertEqual(result.returncode, 0, result.stderr)
                 installed = (self.root / 'bin/runsc').resolve().parent
                 self.assertNotEqual(installed, damaged)
                 self.assertTrue(os.access(installed / 'gvisor-bin/helper', os.X_OK))
                 generations.extend((damaged, installed))
         self.assertTrue(all(path.exists() for path in generations))
+
+    def test_k3s_prepare_requires_root_control_of_installation_path(self):
+        ancestor = self.root / 'parent'
+        install = ancestor / 'installation'
+        binary = install / 'bin/k3s'
+        binary.parent.mkdir(parents=True)
+        binary.touch()
+        task = '''unowned_path=$2 fixture_startup=${3:-}
+systemctl() { printf '%s\n' "$fixture_startup"; }
+INSTALL_DIR=$1 check_host_upgrade_paths
+'''
+        result = self.shell(task, str(install), '')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for writable in (ancestor, binary.parent, binary):
+            with self.subTest(writable=writable):
+                writable.chmod(0o775)
+                result = self.shell(task, str(install), '')
+                writable.chmod(0o755)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f'installation path must be controlled by root: {writable}', result.stderr)
+        result = self.shell(task, str(install), str(binary))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f'installation path must be controlled by root: {binary}', result.stderr)
+        target = binary.with_name('other-k3s')
+        binary.rename(target)
+        binary.symlink_to(target)
+        result = self.shell(task, str(install), '')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f'installation path must be controlled by root: {binary}', result.stderr)
+        (install / 'config').mkdir()
+        (install / 'config/kubeconfig.yaml').touch()
+        target.chmod(0o755)
+        result = self.shell('''INSTALL_DIR=$1
+kube() { echo unexpected-kube-invocation; }
+diagnostics
+''', str(install))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('unexpected-kube-invocation', result.stdout + result.stderr)
+        self.assertIn(f'installation path must be controlled by root: {binary}', result.stderr)
+        binary.unlink()
+        target.rename(binary)
+
+        lookup = binary.parent / 'awk'
+        lookup.symlink_to(binary)
+        result = self.shell(task, str(install), '')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f'installation path must be controlled by root: {lookup}', result.stderr)
+        lookup.unlink()
+
+        recorder = binary.parent / 'livepeer-record-version'
+        recovery = install / 'lib/recovery.sh'
+        for missing in (recorder, recovery):
+            result = self.shell(task, str(install), '', str(recorder))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('K3s restart helpers are missing', result.stderr)
+            missing.parent.mkdir(parents=True, exist_ok=True)
+            missing.touch()
+            missing.chmod(0o755 if missing == recorder else 0o644)
+        result = self.shell(task, str(install), '', str(recorder))
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        generation = install / 'runtimes/gvisor/generation'
+        generation.mkdir(parents=True)
+        for name in ('runsc', 'containerd-shim-runsc-v1'):
+            executable = generation / name
+            executable.touch()
+            (binary.parent / name).symlink_to(executable)
+        result = self.shell(task, str(install), '')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        (generation / 'runsc').chmod(0o775)
+        result = self.shell(task, str(install), '')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('uncontrolled gVisor executable:', result.stderr)
+
+    def test_host_components_wait_for_sandboxes_and_record_after_rollout(self):
+        node = 'a' * 26
+        image = 'registry.invalid/livepeer/runtime@sha256:' + 'f' * 64
+        for directory in ('state', 'credentials', 'volumes/installed-software'):
+            (self.root / directory).mkdir(parents=True)
+        (self.root / 'state/install-dir').write_text(str(self.root) + '\n')
+        (self.root / 'credentials/node-id').write_text(node + '\n')
+        receipt = self.root / 'volumes/installed-software/host-release.json'
+        task = '''root="$1" fixture_node="$2" image="$3" pods="$4" task_id="$5" publication="$6" repair_cutoff="${7:-}"
+deployment="$root/source.json"
+checkpoint="$root/state/host-source-template.json"
+fixture_template='{"metadata":{"uid":"fixture","resourceVersion":"1","generation":1},"spec":{"template":{"image":"previous"}},"status":{"observedGeneration":1,"replicas":1,"updatedReplicas":1,"readyReplicas":1}}'
+if [[ -f "$checkpoint" ]]; then
+  jq --arg image "$image" '.spec.template.image = $image' <<< "$fixture_template" > "$deployment"
+else
+  printf '%s' "$fixture_template" > "$deployment"
+fi
+LIVEPEER_UPGRADE_JOB=upgrade-fixture
+lock_installation() { :; }
+check_host_upgrade_paths() { :; }
+sleep() { SECONDS=$((SECONDS + 300)); }
+timeout() {
+  case "$*" in
+    *"containers list") printf 'CONTAINER IMAGE RUNTIME\nsandbox example.io/smoke io.containerd.runsc.v1\n';;
+    *"tasks list -q") printf '%s' "$task_id";;
+    *) return 1;;
+  esac
+}
+install_gvisor() {
+  jq -e '.spec.template.image == "previous"' "$deployment" >/dev/null
+  echo gvisor
+}
+install_flux() { echo flux; }
+copy_templates() { :; }
+apply_flux() { echo controllers; }
+render_template() { :; }
+wait_traefik_release() { echo traefik; }
+gvisor_smoke_test() { echo smoke; }
+record_host_release() { echo receipt; echo verified > "$root/volumes/installed-software/host-release.json"; }
+install() { :; }
+atomic_binary() { :; }
+atomic_write() { cat > "$1"; }
+kube() {
+  case "$*" in
+    "-n system-upgrade get plan livepeer-host-components "*) jq -nc --args '{spec:{upgrade:{args:$ARGS.positional,image:$ARGS.positional[3]}}}' "$root" "$fixture_node" v1.37.2+k3s1 "$image" "$repair_cutoff";;
+    "-n system-upgrade get plan livepeer-k3s -o json") printf '%s' '{"spec":{"nodeSelector":{}}}';;
+    "-n system-upgrade get job upgrade-fixture -o json") jq -nc '{status:{startTime:(now|todateiso8601)},spec:{activeDeadlineSeconds:3600}}';;
+    "get nodes "*) printf '%s' '{"items":[{"status":{"nodeInfo":{"kubeletVersion":"v1.37.2+k3s1"},"conditions":[{"type":"Ready","status":"True"}]}}]}';;
+    "get pods -A -o json") printf '%s' "$pods";;
+    "-n livepeer delete pod/livepeer-gvisor-smoke "*) :;;
+    *"-n flux-system get deployment livepeer-http-source -o json") cat "$deployment";;
+    *"-n flux-system get pods -l app=livepeer-http-source -o json") jq -nc --arg image "$image" '{items:[{metadata:{name:"source"},spec:{containers:[{image:$image}]},status:{conditions:[{type:"Ready",status:"True"}]}}]}';;
+    "-n flux-system patch deployment livepeer-http-source "*"--dry-run=server -o json")
+      jq --arg image "$image" '.spec.template.image = $image' "$deployment";;
+    "-n flux-system patch deployment livepeer-http-source --type=strategic "*)
+      jq --arg image "$image" '.spec.template.image = $image' <<< "$fixture_template" > "$deployment"
+      echo runtime;;
+    "-n flux-system patch deployment livepeer-http-source --type=json "*)
+      jq -e --argjson patch "$8" '
+        select($patch[0].value == .metadata.uid and $patch[1].value == .spec.template) |
+        .spec.template = $patch[2].value
+      ' "$deployment" > "$deployment.rollback"
+      mv "$deployment.rollback" "$deployment";;
+    "-n flux-system rollout status deployment/livepeer-http-source "*) :;;
+    *"get --raw="*"/proxy/published") [[ "$publication" == ready ]];;
+    *) echo "unexpected kube call: $*" >&2; return 1;;
+  esac
+}
+upgrade_host_components "$root" "$fixture_node" v1.37.2+k3s1 "$image" "$repair_cutoff"
+'''
+        active = json.dumps({'items': [{'spec': {'runtimeClassName': 'gvisor'}, 'status': {'phase': 'Running'}}]})
+        result = self.shell(task, str(self.root), node, image, active, '', 'ready')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('waiting for gVisor pods to drain', result.stderr)
+        self.assertEqual(result.stdout, '')
+        result = self.shell(task, str(self.root), node, image, '{"items":[]}', 'sandbox', 'ready')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('waiting for host runsc tasks to stop', result.stderr)
+        self.assertEqual(result.stdout, '')
+        result = self.shell(task, str(self.root), node, image, '{"items":[]}', '', 'failed')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('replacement HTTP source failed to publish', result.stderr)
+        self.assertEqual(json.loads((self.root / 'source.json').read_text())['spec']['template'], {'image': 'previous'})
+        self.assertFalse((self.root / 'state/host-source-template.json').exists())
+        self.assertFalse(receipt.exists())
+
+        (self.root / 'state/host-source-template.json').write_text(json.dumps({
+            'uid': 'fixture', 'previous': {'image': 'previous'}, 'attempted': {'image': image},
+        }))
+        result = self.shell(task, str(self.root), node, image, '{"items":[]}', '', 'ready')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [
+            'gvisor', 'flux', 'controllers', 'traefik', 'smoke', 'runtime', 'receipt',
+        ])
+        self.assertTrue(receipt.exists())
+
+        versions = {'flux_cli': 'v2.10.0', 'gvisor': 'release-fixture'}
+        (receipt.parent / 'software.json').write_text(json.dumps(versions))
+        for recorded_at, cutoff, reusable in (
+            ('2000-01-02T00:00:00.000000000Z', '2000-01-01T00:00:00.000000000Z', True),
+            ('2000-01-01T00:00:00.000000000Z', '2000-01-01T00:00:00.000000000Z', False),
+            ('2000-01-01T00:00:00.000000000Z\n', '2000-01-01T00:00:00.000000000Z', False),
+            ('invalid', '', False),
+            ('2000-02-30T00:00:00.000000000Z', '', False),
+            ('0001-01-01T00:00:00.000000000Z', '', False),
+            ('2999-01-01T00:00:00.000000000Z', '', False),
+        ):
+            with self.subTest(recorded_at=recorded_at, cutoff=cutoff):
+                receipt.write_text(json.dumps({'release': image.split('@sha256:')[1],
+                                               'recorded_at': recorded_at, **versions}))
+                result = self.shell(task, str(self.root), node, image, active, '', 'ready', cutoff)
+                self.assertEqual(result.returncode == 0, reusable, result.stderr)
+                if not reusable:
+                    self.assertIn('waiting for gVisor pods to drain', result.stderr)
+
+    def test_http_source_recovers_only_the_attempt_recorded_in_its_checkpoint(self):
+        previous, attempted = {'image': 'previous'}, {'image': 'attempted'}
+        checkpoint = self.root / 'host-source-template.json'
+        task = '''checkpoint="$1" fixture="$2"
+kube() {
+  case "$*" in
+    "-n flux-system get deployment livepeer-http-source -o json") printf '%s' "$fixture";;
+    "-n flux-system patch deployment livepeer-http-source --type=json "*) printf '%s' "$8";;
+    "-n flux-system rollout status deployment/livepeer-http-source "*) :;;
+    *) return 1;;
+  esac
+}
+restore_http_source "$checkpoint"
+'''
+        for uid, template in [('original', attempted), ('new-uid', attempted), ('original', {'image': 'edited'})]:
+            with self.subTest(uid=uid, template=template):
+                checkpoint.write_text(json.dumps({'uid': 'original', 'previous': previous, 'attempted': attempted}))
+                deployment = json.dumps({'metadata': {'uid': uid}, 'spec': {'template': template}})
+                result = self.shell(task, str(checkpoint), deployment)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse(checkpoint.exists())
+                if uid == 'original' and template == attempted:
+                    self.assertEqual(json.loads(result.stdout), [
+                        {'op': 'test', 'path': '/metadata/uid', 'value': 'original'},
+                        {'op': 'test', 'path': '/spec/template', 'value': attempted},
+                        {'op': 'replace', 'path': '/spec/template', 'value': previous},
+                    ])
+                else:
+                    self.assertEqual(result.stdout, '')
+
+    def test_repair_receipt_requires_a_timestamp_later_than_cutoff(self):
+        (self.root / 'bin').mkdir()
+        software = self.root / 'volumes/installed-software'
+        software.mkdir(parents=True)
+        recorder = self.root / 'bin/livepeer-record-version'
+        recorder.write_text('#!/bin/bash\nexit 0\n')
+        recorder.chmod(0o755)
+        (software / 'software.json').write_text(json.dumps({'flux_cli': 'v2.10.0', 'gvisor': 'test-release'}))
+        task = '''INSTALL_DIR="$1" probe_time="$2" REPAIR_AFTER="2026-12-01T00:00:01.000000000Z"
+FLUX_VERSION=v2.10.0 GVISOR_VERSION=test-release RUNTIME_IMAGE="$3"
+require_current_host_plan() { :; }
+date() { printf '%s' "$probe_time"; }
+record_host_release
+'''
+        image = 'registry.invalid/livepeer/runtime@sha256:' + 'f' * 64
+        for seconds in (0, 1, 2):
+            timestamp = f'2026-12-01T00:00:{seconds:02d}.000000000Z'
+            result = self.shell(task, str(self.root), timestamp, image)
+            receipt = software / 'host-release.json'
+            if seconds < 2:
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('waiting for the host clock', result.stderr)
+                self.assertFalse(receipt.exists())
+            else:
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(receipt.read_text())['recorded_at'], timestamp)
 
     def test_k3s_repairs_to_recorded_version_instead_of_downgrading(self):
         (self.root / 'state').mkdir()
@@ -936,6 +1244,7 @@ smoke_test
         result = self.shell('''INSTALL_DIR="$1"
 authenticate_node
 atomic_symlink() { :; }
+check_host_upgrade_paths() { :; }
 systemctl() {
   case "$*" in
     'start livepeer-firewall.service') return 1 ;;
