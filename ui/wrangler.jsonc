@@ -1,12 +1,5 @@
 // Cloudflare Workers Static Assets deployment for the Control Center UI.
 // Build first (`npm run build`); wrangler uploads ./dist and worker/index.ts.
-//
-//   npx wrangler deploy --env-file /dev/null                     workers.dev smoke instance
-//   npx wrangler deploy --env-file /dev/null --env production    controlcenter.livepeer.live
-//   npx wrangler deploy --env-file /dev/null --env staging       controlcenter-staging.livepeer.live
-//                                                                (build with --mode staging)
-//
-// See deploy/README.md for the release, rollback and bootstrap runbook.
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "controlcenter-ui",

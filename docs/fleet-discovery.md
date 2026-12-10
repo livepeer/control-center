@@ -14,7 +14,7 @@ The aggregate is public. Each machine's `/discovery` requires a machine-bound be
 
 ## Source selection and polling
 
-The config worker derives sources from the tunnel ledger at startup, on committed changes, and every `ConfigReconcileInterval` (default `1m`), with no manual list. Failed DB reads keep the prior selection, confirmed removals drop the source and cache immediately, and empty selections are valid.
+A fleet refresh worker derives sources from the tunnel ledger at startup, on committed changes, and every `ConfigReconcileInterval` (default `1m`), with no manual list. It runs apart from the per-machine configuration pass, so a slow pass doesn't leave the selection stale. Failed DB reads keep the prior selection, confirmed removals drop the source and cache immediately, and empty selections are valid.
 
 Selection excludes unverified provisioning generations, removed enrollments, and blocked ingress. Approved offline generations stay selected across restarts, and draining sources stay selected to observe withdrawals. Follow [tunnel cleanup order](machine-tunnels.md#rotate-connectors-drain-and-remove-machines) before retirement.
 

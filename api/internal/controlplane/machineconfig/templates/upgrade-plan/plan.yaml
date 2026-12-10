@@ -9,14 +9,14 @@ spec:
   serviceAccountName: system-upgrade
   nodeSelector:
     matchLabels:
-      livepeer.io/allow-upgrade: 'true'
+      @K3S_UPGRADE_SELECTOR@
     matchExpressions:
     - key: node-role.kubernetes.io/control-plane
-      operator: Exists
+      operator: Exists@K3S_UPGRADE_GUARD@
   cordon: true
   drain:
     force: true
     deleteEmptydirData: true
     ignoreDaemonSets: true
   upgrade:
-    image: rancher/k3s-upgrade
+    image: @K3S_UPGRADE_IMAGE@

@@ -327,11 +327,11 @@ func (l *tunnelLease) provision(ctx context.Context) error {
 	if e != nil && !errors.Is(e, sql.ErrNoRows) {
 		return e
 	}
-	if !runtime.Ready || runtime.Generation != l.state.Generation || runtime.ConfigDigest != l.desiredDigest() || time.Since(at) > p.TunnelStatusTTL {
+	if !runtime.Ready || runtime.Generation != l.state.Generation || runtime.ConfigDigest != l.desiredDigest(ctx) || time.Since(at) > p.TunnelStatusTTL {
 		l.state.Ready = false
 		return l.save(ctx)
 	}
-	expectedIngress := l.desired(l.state).IngressConfigDigest()
+	expectedIngress := l.desired(ctx, l.state).IngressConfigDigest()
 	if expectedIngress == "" || !runtime.IngressReady || runtime.IngressConfigDigest != expectedIngress {
 		l.state.Ready = false
 		l.state.Reason = "ingress_pending"
@@ -371,7 +371,7 @@ func (l *tunnelLease) provision(ctx context.Context) error {
 	l.state.Ready = p.CloudflareIngressApproved
 	l.state.ReadyGeneration = l.state.Generation
 	l.state.VerifiedAt = time.Now().UTC()
-	l.state.IngressAuthDigest = l.desired(l.state).IngressConfigDigest()
+	l.state.IngressAuthDigest = l.desired(ctx, l.state).IngressConfigDigest()
 	l.state.Reason = "ingress_validation_required"
 	if l.state.Ready {
 		l.state.Reason = "ready"

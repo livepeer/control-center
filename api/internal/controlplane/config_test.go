@@ -2,6 +2,7 @@ package controlplane
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"maps"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/j0sh/boa/pkg/boa"
+	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/livepeer/control-center/api/internal/controlplane/machineconfig"
 )
 
@@ -119,6 +121,18 @@ RedeemerUpstreamURL = "http://redeemer:8941"
 	if err := (boa.Cmd[Params]{Params: &p, RawArgs: []string{"--config", filepath.Join(dir, "config.toml"), "--listen", "localhost:43000"}}).Validate(); err != nil {
 		t.Fatal(err)
 	}
+	// Assistant access is off until the client ID is given, which the
+	// deployment does through the environment; an empty one leaves it off.
+	if p.AssistantClientID != "" || p.AssistantMetricsURL != "http://mcp-metrics:8080" || p.AssistantLogsURL != "http://mcp-logs:8080" {
+		t.Fatalf("assistant settings without a client ID: %q %q %q", p.AssistantClientID, p.AssistantMetricsURL, p.AssistantLogsURL)
+	}
+	for given, want := range map[string]string{"": "", "0a1b2c3d-assistants": "0a1b2c3d-assistants"} {
+		t.Setenv("ASSISTANT_OAUTH_CLIENT_ID", given)
+		var with Params
+		if err := (boa.Cmd[Params]{Params: &with, RawArgs: []string{"--config", filepath.Join(dir, "config.toml"), "--listen", "localhost:43000"}}).Validate(); err != nil || with.AssistantClientID != want {
+			t.Fatalf("ASSISTANT_OAUTH_CLIENT_ID=%q gave %q: %v", given, with.AssistantClientID, err)
+		}
+	}
 	if p.PGConnstr != files["connection"] || p.PGPassword != files["password"] || p.jwtKey == nil || p.JWTSigningPrivateKeyFile != filepath.Join(dir, "enrollment") || p.MachineTokenSecret != files["machine"] || p.OnchainWebhookSecret != files["webhook"] {
 		t.Fatal("secret files were not resolved relative to TOML")
 	}
@@ -197,7 +211,7 @@ func TestDrainTimeouts(t *testing.T) {
 				DrainTimeout:     p.DrainTimeout,
 				NodeDrainTimeout: &p.RuntimeAppDrainTimeout,
 			}, machineconfig.Dependencies{})
-			desired := manager.Desired(machineconfig.Machine{}, machineconfig.State{
+			desired := manager.Desired(t.Context(), machineconfig.Machine{}, machineconfig.State{
 				DrainRequested: true,
 				DrainStartedAt: started,
 			}, nil)
@@ -284,5 +298,25 @@ func TestConfigValidation(t *testing.T) {
 		if validate(p, flag) == nil {
 			t.Fatalf("accepted explicit empty setting %s", flag)
 		}
+	}
+}
+
+func TestPGMaxConnsBoundsTheAPIPool(t *testing.T) {
+	for _, n := range []int{0, 51} {
+		p := testParams()
+		p.TunnelParams = testTunnelParams()
+		p.PGMaxConns = n
+		if err := p.PreValidate(); err == nil || !strings.Contains(err.Error(), "PGMaxConns") {
+			t.Fatalf("PGMaxConns=%d: got %v", n, err)
+		}
+	}
+	db, err := sql.Open("pgx", "postgres://example@localhost/test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ConfigurePool(db, 7)
+	if got := db.Stats().MaxOpenConnections; got != 7 {
+		t.Fatal("pool size", got)
 	}
 }

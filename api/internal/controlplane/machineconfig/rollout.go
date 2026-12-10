@@ -28,9 +28,18 @@ func (s *Manager) Gate(ctx context.Context, m Machine, state *State, desired Des
 	if desired.OnchainError != nil {
 		return false, desired.OnchainError
 	}
+	if s.config.K3sRelease != "" && !desired.K3sObserved {
+		return false, errors.New("waiting for a current K3s version observation")
+	}
 	old, err := s.applied(ctx, m)
 	if err != nil {
 		return false, err
+	}
+	if desired.HostRepairKey != "" {
+		state.HostRepairKey = desired.HostRepairKey
+	}
+	if desired.HostReceiptKey != "" {
+		state.HostReceiptKey = desired.HostReceiptKey
 	}
 	desired.State = *state
 	desired.State.HeldOrchestrator = ""
@@ -80,9 +89,19 @@ func (s *Manager) Gate(ctx context.Context, m Machine, state *State, desired Des
 				state.RolloutReason = "rollout_pending"
 				return false, nil
 			}
-			if (desired.Onchain.Onchain() && !desired.OnchainReady) || !report.Ready || report.Generation != state.Generation || report.ConfigDigest != digest || report.K3sVersion != state.ApplyingUpgradeVersion || time.Since(at) > s.config.StatusTTL {
+			receipt := acceptedHostReceipt(desired, report.Software, "")
+			if (desired.Onchain.Onchain() && !desired.OnchainReady) ||
+				!report.Ready ||
+				report.Generation != state.Generation ||
+				report.ConfigDigest != digest ||
+				report.K3sVersion != state.ApplyingUpgradeVersion ||
+				time.Since(at) > s.config.StatusTTL ||
+				(desired.HostUpgrade && receipt == "") {
 				state.RolloutReason = "rollout_pending"
 				return false, nil
+			}
+			if desired.HostUpgrade {
+				state.HostReceiptKey = receipt
 			}
 			state.ApplyingConfigDigest = ""
 			state.ApplyingUpgradeVersion = ""
@@ -134,6 +153,9 @@ func (s *Manager) Gate(ctx context.Context, m Machine, state *State, desired Des
 	state.HeldUpgradePlan = ""
 	state.ApplyingConfigDigest = digest
 	state.ApplyingUpgradeVersion = upgradeVersion(desired)
+	if desired.K3sUpgrade {
+		state.K3sUpgradeTarget = desired.K3sVersion
+	}
 	if state.Target != "" {
 		state.Target = ""
 		if state.ForcedDrainTarget != "" {
@@ -150,6 +172,9 @@ func (s *Manager) Gate(ctx context.Context, m Machine, state *State, desired Des
 func (s *Manager) StageTarget(ctx context.Context, m Machine, state *State, desired Desired, target string) (bool, error) {
 	if desired.OnchainError != nil {
 		return false, desired.OnchainError
+	}
+	if s.config.K3sRelease != "" && !desired.K3sObserved {
+		return false, errors.New("waiting for a current K3s version observation")
 	}
 	old, err := s.applied(ctx, m)
 	if err != nil {

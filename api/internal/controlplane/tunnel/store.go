@@ -59,6 +59,8 @@ type tunnelLease struct {
 
 	retryAt            time.Time
 	initial, published publishedConfig
+	// observer reads the onchain configuration and runtime report once per lease.
+	observer *machineconfig.Observer
 }
 
 func (s *Manager) claimTunnel(ctx context.Context, m Machine) (*tunnelLease, error) {
@@ -66,7 +68,7 @@ func (s *Manager) claimTunnel(ctx context.Context, m Machine) (*tunnelLease, err
 	if err != nil {
 		return nil, err
 	}
-	l := &tunnelLease{Lease: lease, s: s, state: Snapshot{State: lease.State}}
+	l := &tunnelLease{Lease: lease, s: s, state: Snapshot{State: lease.State}, observer: s.rollout.Observer()}
 	if err := requireMigratedRouting(lease.Routing); err != nil {
 		lease.Release(ctx)
 		return nil, err

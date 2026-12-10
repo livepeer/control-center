@@ -411,7 +411,7 @@ func TestTelemetryTokenAndRevocation(t *testing.T) {
 func TestTelemetryStorageOverridesSpoofedIdentity(t *testing.T) {
 	vmBinary, vlBinary := os.Getenv("VICTORIAMETRICS_BINARY"), os.Getenv("VICTORIALOGS_BINARY")
 	if vmBinary == "" || vlBinary == "" {
-		t.Skip("set VICTORIAMETRICS_BINARY and VICTORIALOGS_BINARY to the pinned v1.155.0 and v1.53.0 releases")
+		t.Skip("set VICTORIAMETRICS_BINARY and VICTORIALOGS_BINARY to the pinned v1.158.0 and v1.55.0 releases")
 	}
 	metricsURL, logsURL := startVictoria(t, vmBinary), startVictoria(t, vlBinary)
 	s, _ := telemetryServer(t)
@@ -428,7 +428,7 @@ func TestTelemetryStorageOverridesSpoofedIdentity(t *testing.T) {
 		Metric map[string]string `json:"metric"`
 	}
 	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(250 * time.Millisecond) {
-		get(t, metricsURL+"/internal/force_flush")
+		flushStore(t, metricsURL)
 		if body := get(t, metricsURL+"/api/v1/export?"+url.Values{"match[]": {"telemetry_probe"}}.Encode()); len(bytes.TrimSpace(body)) > 0 {
 			if err := json.Unmarshal(body, &series); err != nil {
 				t.Fatal(err)
@@ -503,6 +503,20 @@ func victoriaCounter(t *testing.T, base, name string) string {
 		}
 	}
 	return strings.Join(lines, "; ")
+}
+
+// flushStore makes just-written samples or log lines visible to queries. The
+// stores accept only POST on their state-changing endpoints.
+func flushStore(t *testing.T, base string) {
+	t.Helper()
+	resp, err := http.Post(base+"/internal/force_flush", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		t.Fatal("flush", resp.Status)
+	}
 }
 
 func get(t *testing.T, raw string) []byte {
@@ -656,7 +670,7 @@ func (g relayGrants) Request(context.Context, string, any, int64) ([]byte, http.
 func TestTelemetryVmagentThroughRelay(t *testing.T) {
 	vmagent, vmBinary := os.Getenv("VMAGENT_BINARY"), os.Getenv("VICTORIAMETRICS_BINARY")
 	if vmagent == "" || vmBinary == "" {
-		t.Skip("set VMAGENT_BINARY and VICTORIAMETRICS_BINARY to the pinned v1.155.0 releases")
+		t.Skip("set VMAGENT_BINARY and VICTORIAMETRICS_BINARY to the pinned vmagent v1.155.0 and VictoriaMetrics v1.158.0 releases")
 	}
 	metricsURL := startVictoria(t, vmBinary)
 	s, _ := telemetryServer(t)
@@ -698,7 +712,7 @@ func TestTelemetryVmagentThroughRelay(t *testing.T) {
 		Metric map[string]string `json:"metric"`
 	}
 	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline) && series.Metric == nil; time.Sleep(500 * time.Millisecond) {
-		get(t, metricsURL+"/internal/force_flush")
+		flushStore(t, metricsURL)
 		if body := bytes.TrimSpace(get(t, metricsURL+"/api/v1/export?"+url.Values{"match[]": {"relay_probe"}}.Encode())); len(body) > 0 {
 			if err := json.Unmarshal(bytes.SplitN(body, []byte("\n"), 2)[0], &series); err != nil {
 				t.Fatal(err)
@@ -719,7 +733,7 @@ func TestTelemetryVmagentThroughRelay(t *testing.T) {
 func TestTelemetryVmagentDropsBlocksOverIngestLimit(t *testing.T) {
 	vmagent, vmBinary := os.Getenv("VMAGENT_BINARY"), os.Getenv("VICTORIAMETRICS_BINARY")
 	if vmagent == "" || vmBinary == "" {
-		t.Skip("set VMAGENT_BINARY and VICTORIAMETRICS_BINARY to the pinned v1.155.0 releases")
+		t.Skip("set VMAGENT_BINARY and VICTORIAMETRICS_BINARY to the pinned vmagent v1.155.0 and VictoriaMetrics v1.158.0 releases")
 	}
 	metricsURL := startVictoria(t, vmBinary)
 	s, _ := telemetryServer(t)
@@ -770,7 +784,7 @@ func TestTelemetryVmagentDropsBlocksOverIngestLimit(t *testing.T) {
 	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
 	arrived := false
 	for deadline := time.Now().Add(45 * time.Second); time.Now().Before(deadline) && !arrived; time.Sleep(500 * time.Millisecond) {
-		get(t, metricsURL+"/internal/force_flush")
+		flushStore(t, metricsURL)
 		arrived = len(bytes.TrimSpace(get(t, metricsURL+"/api/v1/export?"+url.Values{"match[]": {"after_oversize"}}.Encode()))) > 0
 	}
 	if !arrived {

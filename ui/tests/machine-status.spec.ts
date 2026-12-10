@@ -13,7 +13,8 @@ const orchestratorStatusPath = `/orchestrators/${address}/machines/${node}/statu
 const revision = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 const digest = `sha256:${'a'.repeat(64)}`
 const session = { access_token: `${Buffer.from('{}').toString('base64url')}.${Buffer.from(JSON.stringify({ sub: user, exp: Math.floor(Date.now() / 1000) + 3600 })).toString('base64url')}.fixture`, refresh_token: 'fixture', token_type: 'bearer', expires_at: Math.floor(Date.now() / 1000) + 3600, expires_in: 3600, user: { id: user, email: 'owner@example.invalid', aud: 'authenticated', role: 'authenticated', app_metadata: {}, user_metadata: {}, created_at: '2026-11-09T00:00:00Z' } }
-const machine = { node_id: node, hostname: 'worker-status', k3s_version: 'v1.37.2+k3s1', orchestrator_address: user, created_at: '2026-11-09T00:00:00Z', last_config_fetch_at: null, report_state: 'observed', terminal: false }
+const lastObservedAt = '2026-12-01T20:41:00Z'
+const machine = { node_id: node, hostname: 'worker-status', k3s_version: 'v1.37.2+k3s1', orchestrator_address: user, created_at: '2026-11-09T00:00:00Z', last_config_fetch_at: null, last_observed_at: lastObservedAt, report_state: 'observed', terminal: false }
 
 function evidence(): MachineObservation {
   const stamp = new Date().toISOString(), expires = new Date(Date.now() + 120000).toISOString()
@@ -338,6 +339,46 @@ for (const admin of [false, true]) test(`${admin ? 'administrator' : 'owner'} se
     expect(await summary.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
   }
   expect(state.writes.filter(path => path !== '/api/bootstrap-token')).toEqual([])
+})
+
+for (const admin of [false, true]) test(`${admin ? 'administrator' : 'owner'} sees a machine that stopped reporting as offline since its last report`, async ({ page }) => {
+  const state = await setup(page, admin, 'stale', false, false)
+  const since = await page.evaluate(at => `since ${new Date(at).toLocaleString()}`, lastObservedAt)
+  const row = page.getByRole('row').filter({ hasText: 'worker-status' })
+  const badge = row.locator('.machine-status')
+  await expect(badge).toHaveText('Offline')
+  await expect(badge).toHaveClass('machine-status unverified')
+  await expect(row.getByText(since, { exact: true })).toBeVisible()
+  await expect(row.getByText('Readiness unverified', { exact: true })).toHaveCount(0)
+  await expect(row.getByText('Status stale', { exact: true })).toHaveCount(0)
+
+  const runtime = state.view.components[0]
+  Object.assign(runtime, { fresh: false, observed_at: lastObservedAt, received_at: '2026-12-01T20:41:02Z', expires_at: '2026-12-01T20:43:00Z' })
+  await openRuntimeStatus(page, admin)
+  const summary = page.getByRole('region', { name: 'Work readiness', exact: true })
+  await expect(summary.getByRole('heading')).toHaveText(`Offline ${since}`)
+  await expect(summary).toContainText('The runtime has no fresh report, so work readiness is unverified.')
+
+  runtime.clock_uncertain = true
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  await expect(summary.getByRole('heading')).toHaveText('Work readiness unverified')
+})
+
+test('an offline machine with a blocker still reads amber, not red', async ({ page }) => {
+  const state = await mockMachines(page, { reportState: 'stale' })
+  // No apps assigned classifies as blocked.
+  const blocked: ReadinessEvidence = { node: { state: 'unverified' }, apps: { requested: 0, complete: true, applied: true, admitted: 0 } }
+  state.readiness = blocked
+  state.view.readiness_evidence = blocked
+  Object.assign(state.view.components[0], { fresh: false, observed_at: lastObservedAt, received_at: '2026-12-01T20:41:02Z', expires_at: '2026-12-01T20:43:00Z' })
+  await page.goto('/')
+  const badge = page.getByRole('row').filter({ hasText: 'worker-status' }).locator('.machine-status')
+  await expect(badge).toHaveText('Offline')
+  await expect(badge).toHaveClass('machine-status unverified')
+  await openRuntimeStatus(page, false)
+  const summary = page.getByRole('region', { name: 'Work readiness', exact: true })
+  await expect(summary).toHaveClass('work-readiness unverified')
+  await expect(summary.getByRole('listitem').filter({ hasText: 'Apps' }).first()).toContainText('No apps assigned')
 })
 
 test('an older detail response keeps readiness unverified', async ({ page }) => {

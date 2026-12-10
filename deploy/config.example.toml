@@ -21,6 +21,9 @@ PublicAPIURL = "https://controlcenter-api.livepeer.live"
 # The UI is a separate origin and calls PublicAPIURL with CORS.
 AllowedOrigins = ["https://controlcenter.livepeer.live"]
 ConfigReconcileInterval = "1m"
+# API database connections (1-50). Keep the total across services within the
+# database's max_connections.
+PGMaxConns = 20
 
 # Publish both images to the bundled registry and use the returned digests.
 RuntimeImage = "controlcenter-registry.livepeer.live/controlcenter/runtime@sha256:<RUNTIME_DIGEST>"

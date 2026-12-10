@@ -7,9 +7,9 @@ ENROLLMENT_TOKEN=${LIVEPEER_ENROLLMENT_TOKEN:-}
 unset LIVEPEER_ENROLLMENT_TOKEN
 set -Eeuo pipefail
 
-K3S_VERSION='v1.37.2+k3s1'
-FLUX_VERSION='v2.10.0'
-GVISOR_VERSION='release-20261102.0'
+K3S_VERSION='v1.37.3+k3s1'
+FLUX_VERSION='v2.10.1'
+GVISOR_VERSION='release-20261207.2'
 INSTALL_DIR='/opt/livepeer'
 CHECK_ONLY=0
 STATUS_ONLY=0
@@ -154,6 +154,7 @@ render_template() {
   temporary=$(mktemp "${2}.render.XXXXXX")
   sed -e "s|@INSTALL_DIR@|$INSTALL_DIR|g" -e "s|@NODE_ID@|$NODE_ID|g" \
     -e "s|@RUNTIME_IMAGE@|$RUNTIME_IMAGE|g" \
+    -e "s|@HOST_RELEASE@|${RUNTIME_IMAGE##*@sha256:}|g" \
     -e "s|@CONFIG_URL@|$CONFIG_URL|g" \
     -e "s|@CONTROL_TRANSPORT@|$(control_transport)|g" \
     -e "s|@MODPROBE@|$(command -v modprobe)|g" -e "s|@SYSCTL@|$(command -v sysctl)|g" \
@@ -247,6 +248,7 @@ write_host_configuration() {
   atomic_symlink "$INSTALL_DIR/systemd/$UNIT" "/etc/systemd/system/$UNIT"
   atomic_symlink "$INSTALL_DIR/systemd/livepeer-firewall.service" /etc/systemd/system/livepeer-firewall.service
   systemctl daemon-reload
+  check_host_upgrade_paths
   systemctl enable livepeer-firewall.service
   if ! systemctl start livepeer-firewall.service || ! systemctl reload livepeer-firewall.service; then
     systemctl stop "$UNIT" || true
@@ -284,12 +286,7 @@ bootstrap_cluster() {
   (( ready )) || die "K3s API did not become ready; inspect $INSTALL_DIR/logs/k3s.log"
   kube wait node --all --for=condition=Ready --timeout=300s
   kube apply -f "$SCRIPT_DIR/manifests/runtimeclass.yaml"
-  "$INSTALL_DIR/bin/flux" install --version "$FLUX_VERSION" \
-    --components source-controller,kustomize-controller --export > "$INSTALL_DIR/manifests/flux/flux.yaml"
-  kube apply --server-side --field-manager=livepeer-bootstrap -k "$INSTALL_DIR/manifests/flux"
-  kube wait --for=condition=Established crd/externalartifacts.source.toolkit.fluxcd.io --timeout=120s
-  kube -n flux-system rollout status deployment/source-controller --timeout=300s
-  kube -n flux-system rollout status deployment/kustomize-controller --timeout=300s
+  apply_flux
   kube apply -f "$INSTALL_DIR/manifests/bootstrap/namespaces.yaml"
   install_machine_secret
   kube -n livepeer create secret generic runner-bootstrap \
@@ -308,6 +305,10 @@ smoke_test() {
   # Secrets identity recovery must restore the signer before onchain readiness.
   kube -n livepeer wait --for=create deployment/orchestrator --timeout=300s
   kube -n livepeer rollout status deployment/orchestrator --timeout=300s
+  gvisor_smoke_test
+}
+
+gvisor_smoke_test() {
   kube -n livepeer delete pod/livepeer-gvisor-smoke --ignore-not-found --wait=true >/dev/null
   kube -n livepeer apply -f "$SCRIPT_DIR/manifests/gvisor-smoke.yaml"
   kube -n livepeer wait pod/livepeer-gvisor-smoke --for=jsonpath='{.status.phase}'=Succeeded --timeout=180s
@@ -317,7 +318,8 @@ smoke_test() {
 
 diagnostics() {
   log "Bootstrap failed. State is preserved under $INSTALL_DIR."
-  if [[ -f "$INSTALL_DIR/config/kubeconfig.yaml" && -x "$INSTALL_DIR/bin/k3s" ]]; then
+  if [[ -f "$INSTALL_DIR/config/kubeconfig.yaml" && -x "$INSTALL_DIR/bin/k3s" ]] &&
+    (check_host_paths bin bin/k3s config config/kubeconfig.yaml); then
     kube get pods -A -o wide >&2 || true
     kube -n flux-system get externalartifact,kustomization >&2 || true
     kube get events -A --field-selector type=Warning --sort-by=.lastTimestamp >&2 || true
@@ -326,7 +328,7 @@ diagnostics() {
 }
 
 lock_installation() {
-  exec 9>/run/lock/livepeer-bootstrap.lock
+  exec 9>>/run/lock/livepeer-bootstrap.lock
   flock -n 9 || die 'another Livepeer bootstrap is running'
 }
 
@@ -364,6 +366,7 @@ main() {
   trap diagnostics ERR
   prepare_installation
   exec > >(tee -a "$INSTALL_DIR/logs/bootstrap.log") 2>&1
+  invalidate_host_release
   run_phase components install_components
   run_phase manifests stage_manifests
   run_phase host write_host_configuration
@@ -375,7 +378,7 @@ main() {
   log "Ready. Kubeconfig: $INSTALL_DIR/config/kubeconfig.yaml"
   log "Configuration is managed by the Livepeer API; Flux polls every minute."
   log "Runner bootstrap credential: $INSTALL_DIR/credentials/runner-bootstrap.secret"
-  log 'K3s upgrades require explicit opt-in with the livepeer.io/allow-upgrade=true node label.'
+  log 'Control Center delivers K3s release upgrades through the managed drain and upgrade plan.'
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then

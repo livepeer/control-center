@@ -86,44 +86,65 @@ func (s *Server) fleetNodes(ctx context.Context, orchestrator string) ([]string,
 	return nodes[:min(len(nodes), telemetryMaxFleetMachines)], truncated, nil
 }
 
+// fleetAccess is an authorized read of one orchestrator's telemetry. The
+// caller must release its slot.
+type fleetAccess struct {
+	user         UserIdentity
+	orchestrator string
+	nodes        []string
+	truncated    bool
+	release      func()
+}
+
+// fleetTelemetryAccess authenticates the caller, charges its read budget,
+// requires membership of the orchestrator, lists the orchestrator's machines
+// and takes a read slot.
+func (s *Server) fleetTelemetryAccess(w http.ResponseWriter, r *http.Request) (*fleetAccess, bool) {
+	u, err := s.user(r.Context(), bearer(r))
+	if err != nil {
+		s.respondError(w, err)
+		return nil, false
+	}
+	if !s.params.TelemetryEnabled {
+		s.respondError(w, problem(404, "telemetry_disabled", "Telemetry is not enabled."))
+		return nil, false
+	}
+	if !s.allowTelemetryRead(w, u) {
+		return nil, false
+	}
+	address, err := s.orchestrator(r, u.ID)
+	if err != nil {
+		s.respondError(w, err)
+		return nil, false
+	}
+	nodes, truncated, err := s.fleetNodes(r.Context(), address)
+	if err != nil {
+		s.databaseError(w, err)
+		return nil, false
+	}
+	release, ok := s.telemetryReadSlot(w, r)
+	if !ok {
+		return nil, false
+	}
+	return &fleetAccess{user: u, orchestrator: address, nodes: nodes, truncated: truncated, release: release}, true
+}
+
 func (s *Server) fleetTelemetry(w http.ResponseWriter, r *http.Request) {
 	name, span, err := telemetryRange(r, telemetryMetricRanges, "6h")
 	if err != nil {
 		s.respondError(w, err)
 		return
 	}
-	u, err := s.user(r.Context(), bearer(r))
-	if err != nil {
-		s.respondError(w, err)
-		return
-	}
-	if !s.params.TelemetryEnabled {
-		s.respondError(w, problem(404, "telemetry_disabled", "Telemetry is not enabled."))
-		return
-	}
-	if !s.allowTelemetryRead(w, u) {
-		return
-	}
-	address, err := s.orchestrator(r, u.ID)
-	if err != nil {
-		s.respondError(w, err)
-		return
-	}
-	nodes, truncated, err := s.fleetNodes(r.Context(), address)
-	if err != nil {
-		s.databaseError(w, err)
-		return
-	}
-	release, ok := s.telemetryReadSlot(w, r)
+	access, ok := s.fleetTelemetryAccess(w, r)
 	if !ok {
 		return
 	}
-	defer release()
-	s.logger.Info("telemetry read", "view", "fleet_metrics", "user_id", u.ID, "orchestrator", address, "range", name)
+	defer access.release()
+	s.logger.Info("telemetry read", "view", "fleet_metrics", "user_id", access.user.ID, "orchestrator", access.orchestrator, "range", name)
 	ctx, cancel := context.WithTimeout(r.Context(), telemetryReadTimeout)
 	defer cancel()
-	view := s.readFleetTelemetry(ctx, address, nodes, name, span)
-	view.MachinesTruncated = truncated
+	view := s.readFleetTelemetry(ctx, access.orchestrator, access.nodes, name, span)
+	view.MachinesTruncated = access.truncated
 	respond(w, http.StatusOK, view)
 }
 
@@ -192,9 +213,13 @@ func (s *Server) readFleetTelemetry(ctx context.Context, orchestrator string, no
 	return view
 }
 
-// vectorByNode reads an instant VictoriaMetrics result keyed by node_id,
-// keeping only enrolled machines.
-func vectorByNode(body []byte, enrolled map[string]bool) (map[string]float64, error) {
+type vectorSample struct {
+	metric map[string]string
+	value  float64
+}
+
+// instantVector decodes an instant VictoriaMetrics result.
+func instantVector(body []byte) ([]vectorSample, error) {
 	var out struct {
 		Status string `json:"status"`
 		Data   struct {
@@ -208,12 +233,8 @@ func vectorByNode(body []byte, enrolled map[string]bool) (map[string]float64, er
 	if err := json.Unmarshal(body, &out); err != nil || out.Status != "success" || out.Data.ResultType != "vector" {
 		return nil, errTelemetryDecode
 	}
-	values := map[string]float64{}
+	samples := make([]vectorSample, 0, len(out.Data.Result))
 	for _, result := range out.Data.Result {
-		node := result.Metric["node_id"]
-		if !enrolled[node] {
-			continue
-		}
 		if len(result.Value) != 2 {
 			return nil, errTelemetryDecode
 		}
@@ -222,7 +243,23 @@ func vectorByNode(body []byte, enrolled map[string]bool) (map[string]float64, er
 			return nil, errTelemetryDecode
 		}
 		if v, err := strconv.ParseFloat(text, 64); err == nil {
-			values[node] = v
+			samples = append(samples, vectorSample{metric: result.Metric, value: v})
+		}
+	}
+	return samples, nil
+}
+
+// vectorByNode reads an instant VictoriaMetrics result keyed by node_id,
+// keeping only enrolled machines.
+func vectorByNode(body []byte, enrolled map[string]bool) (map[string]float64, error) {
+	samples, err := instantVector(body)
+	if err != nil {
+		return nil, err
+	}
+	values := map[string]float64{}
+	for _, sample := range samples {
+		if node := sample.metric["node_id"]; enrolled[node] {
+			values[node] = sample.value
 		}
 	}
 	return values, nil

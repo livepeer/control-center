@@ -5,14 +5,16 @@ import (
 	"github.com/livepeer/control-center/api/internal/controlplane/machineconfig"
 )
 
-func (l *tunnelLease) desired(state Snapshot) machineconfig.Desired {
-	return l.s.rollout.Desired(l.Machine, state.State, state.Exposure())
+func (l *tunnelLease) desired(ctx context.Context, state Snapshot) machineconfig.Desired {
+	return l.observer.Desired(ctx, l.Machine, state.State, state.Exposure())
 }
-func (l *tunnelLease) desiredDigest() string { return machineconfig.Digest(l.desired(l.state)) }
+func (l *tunnelLease) desiredDigest(ctx context.Context) string {
+	return machineconfig.Digest(l.desired(ctx, l.state))
+}
 
 func (l *tunnelLease) gateNodeConfiguration(ctx context.Context) (bool, error) {
 	before := l.state.State
-	waiting, err := l.s.rollout.Gate(ctx, l.Machine, &l.state.State, l.desired(l.state))
+	waiting, err := l.s.rollout.Gate(ctx, l.Machine, &l.state.State, l.desired(ctx, l.state))
 	if l.state.State != before {
 		l.state.Ready = false
 		if l.state.RolloutReason != "" {
@@ -32,7 +34,7 @@ func (l *tunnelLease) stageEndpoints(ctx context.Context, desired Snapshot) (boo
 	candidate := l.state
 	candidate.ServiceURL = desired.ServiceURL
 	candidate.ProxyURLTemplate = desired.ProxyURLTemplate
-	waiting, err := l.s.rollout.StageTarget(ctx, l.Machine, &l.state.State, l.desired(candidate), desired.ServiceURL)
+	waiting, err := l.s.rollout.StageTarget(ctx, l.Machine, &l.state.State, l.desired(ctx, candidate), desired.ServiceURL)
 	l.state.Ready = false
 	if l.state.RolloutReason != "" {
 		l.state.Reason = l.state.RolloutReason

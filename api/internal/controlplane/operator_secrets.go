@@ -382,10 +382,7 @@ func (s *Server) operatorPolicy(w http.ResponseWriter, r *http.Request) {
 		fail(w, 503, "policy pending")
 		return
 	}
-	select {
-	case s.reconcileWake <- struct{}{}:
-	default:
-	}
+	s.requestReconcile()
 	respond(w, 200, map[string]any{"generation": gen + 1, "changed": true})
 }
 func applyOwnerPolicy(ctx context.Context, tx *sql.Tx, node, owner, name string, denied bool) error {

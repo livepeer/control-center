@@ -1,10 +1,10 @@
-/* Telemetry views: machine charts and logs, and the fleet table. Loaded with
-   the telemetry module only when one of those views opens. */
+/* Telemetry views: machine charts and logs, the fleet table and app
+   performance. Loaded with the telemetry module only when one of those views opens. */
 .telemetry{margin:28px 0;padding:24px;border:1px solid #dce1dc;border-radius:12px;background:#fff}
 .telemetry .section-heading{margin-bottom:10px}
 .telemetry-filters{display:flex;flex-wrap:wrap;align-items:flex-end;gap:12px;margin:4px 0 16px}
-.telemetry-field{display:flex;flex-direction:column;align-items:flex-start;gap:6px;margin:0;font-size:10px;font-weight:600;color:#505c4b}
-.telemetry-field select{min-height:34px;padding:6px 10px;border:1px solid #dce3d5;border-radius:7px;background:#fff;color:#273b2d;font:inherit;font-size:11px;font-weight:400;cursor:pointer}
+.telemetry-field{display:flex;flex-direction:column;align-items:flex-start;gap:6px;min-width:0;max-width:100%;margin:0;font-size:10px;font-weight:600;color:#505c4b}
+.telemetry-field select{max-width:100%;min-height:34px;padding:6px 10px;border:1px solid #dce3d5;border-radius:7px;background:#fff;color:#273b2d;font:inherit;font-size:11px;font-weight:400;cursor:pointer}
 .telemetry-field input{height:34px;min-width:0;margin:0;font-size:11px;font-weight:400}
 .telemetry-field select:focus-visible{outline:2px solid #82aa60;outline-offset:1px}
 .log-search{flex:1 1 220px}
@@ -30,7 +30,7 @@
 .chart-table summary{padding:6px 0;font-size:10px;font-weight:600;color:#657e50}
 .telemetry th{padding:9px 12px;font-size:8px}
 .telemetry td{padding:9px 12px;font-size:10px;color:#5d6a56;font-variant-numeric:tabular-nums}
-.chart-note{margin:4px 0 8px;font-size:10px;color:#778078}
+.chart-note{margin:4px 0 8px;font-size:10px;color:#778078;overflow-wrap:anywhere}
 .chart-empty{margin:0;padding:28px 0;text-align:center;font-size:11px;color:#778078}
 .telemetry-logs{margin-top:28px}
 .telemetry-logs>h4{margin:0 0 12px;font-size:14px;font-weight:600}
@@ -39,7 +39,6 @@
 .log-lines li:last-child{border-bottom:0}
 .log-meta{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:9px;color:#7d8972}
 .log-message{margin:4px 0 0;font-family:'IBM Plex Mono',monospace;font-size:11px;line-height:1.6;color:#2d3d28;white-space:pre-wrap;overflow-wrap:anywhere}
-.fleet-panel>summary{padding:18px 22px;font-size:14px;font-weight:600}
 .fleet-telemetry{margin:0;padding:4px 22px 22px;border:0;border-radius:0;background:transparent}
 .fleet-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin:0 0 16px}
 .fleet-stats>div{padding:12px 14px;border:1px solid #e3e9da;border-radius:9px;background:#fff}
@@ -52,4 +51,20 @@
 .fleet-usage{display:flex;align-items:center;gap:8px}
 .sparkline{flex-shrink:0;width:90px;height:24px}
 .fleet-silent{display:inline-flex;align-items:center;gap:5px;font-weight:600;color:#845700}
+.performance-heading{margin:26px 0 10px;font-size:13px;font-weight:600;color:#2d3d28}
+.performance-charts{margin-top:26px}
+.performance-table td{vertical-align:top}
+.performance-table td strong{display:block;font-size:11px;font-weight:550;color:#526744}
+.performance-table td code{display:block;margin-top:4px;font-size:8px;color:#66705f;overflow-wrap:anywhere}
+.performance-pick{padding:0;border:0;background:none;color:#445d38;font:inherit;font-weight:600;text-align:left;text-decoration:underline;text-underline-offset:2px;overflow-wrap:anywhere;cursor:pointer}
+.performance-pick:hover{color:#273b2d}
+.delta{position:relative;display:flex;align-items:center;gap:4px;margin-top:3px;font-size:10px;font-weight:400;color:#66705f}
+.delta svg{flex-shrink:0}
+.delta.worse{font-weight:600;color:#845700}
+.delta.better{font-weight:600;color:#006c10}
+.stat-detail{display:block;margin-top:2px;font-size:9px;color:#66705f}
+.telemetry-check{display:inline-flex;align-items:center;gap:8px;min-height:34px;margin:0;font-size:11px;color:#445d38}
+.telemetry-check input{width:auto;height:auto;margin:0}
+.event-scroll{max-height:560px;overflow:auto;border:1px solid #e3e9da;border-radius:9px}
+.telemetry .visually-hidden{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0}
 @media(max-width:600px){.telemetry{padding:16px}.fleet-telemetry{padding:4px 16px 16px}.telemetry-chart{padding:12px 12px 8px}}

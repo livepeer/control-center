@@ -40,7 +40,7 @@ initialize_installation() {
 
 atomic_binary() {
   local source="$1" target="$2"
-  if [[ -f "$target" ]] && cmp -s "$source" "$target"; then
+  if [[ -f "$target" ]] && root_controlled "$target" -maxdepth 0 && cmp -s "$source" "$target"; then
     chmod 0755 "$target"
     return
   fi

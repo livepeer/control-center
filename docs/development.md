@@ -4,7 +4,7 @@ Run commands from the repository root. The Go API, web UI, and host bootstrap li
 
 ## Run locally
 
-Use Go 1.27.4+, Node.js 22.12+, and TLS-enabled PostgreSQL 15+. Configure Supabase using [the API config example](../api/config.example.toml) and [initial setup](operations.md#initial-setup).
+Use Go 1.27.5+, Node.js 22.12+, and TLS-enabled PostgreSQL 15+. Configure Supabase using [the API config example](../api/config.example.toml) and [initial setup](operations.md#initial-setup).
 
 ```sh
 go mod download
@@ -41,7 +41,16 @@ CI runs `gofmt`, race tests (PostgreSQL, Node, cloudflared, Traefik, VictoriaMet
 
 [Build](../.github/workflows/build.yml) validates API, secrets, Runtime, and Grafana images on Linux `amd64`/`arm64` for PRs, `main`, and manual runs. After checks pass on a `main` push, [Publish images](../.github/workflows/publish.yml) builds each deployable `linux/amd64` image once and pushes it to GHCR as `ghcr.io/livepeer/controlcenter-<name>:sha-<commit>` (`api`, `secrets`, `grafana`, `runtime`, `connector`, `node`). The managed Node image uses the Node release in `go.mod`; CI checks that its binary reports that release and carries the runtime image's wrapper before pushing it. The run summary and `release` artifact list the digests. Machines pull runtime, connector, and node anonymously; the other packages are private. Published tags are never replaced, so reruns reuse existing images.
 
-After a green `main` build, [Request deploy](../.github/workflows/deploy-dispatch.yml) asks the deployer (livepeer/deploy-control-center) to deploy the commit when the deployer GitHub App is configured: to staging automatically; once staging succeeds, the deployer preflights the commit for prod, and a maintainer applies it by running its Deploy prod workflow by hand. Bootstrap activation follows [production deployment](../deploy/README.md). [Deploy UI](../.github/workflows/ui-deploy.yml) deploys the UI ([UI hosting](../deploy/README.md#ui-hosting)).
+After a successful `main` build, [Notify staging](../.github/workflows/deploy-dispatch.yml)
+signals the deployment repository through its GitHub App. The deployment repo
+releases the backend and UI together to staging. A maintainer manually starts
+**Deploy prod** there for production.
+
+Set the repository variable `DEPLOYER_APP_CLIENT_ID` and the
+`DEPLOYER_APP_PRIVATE_KEY` and `DEPLOYER_REPOSITORY` secrets in the main-only
+`deploy-dispatch` environment. Use the destination's repository name without its
+owner for `DEPLOYER_REPOSITORY`. Install the App on that destination with
+`Actions: write` so the notifier can start staging.
 
 ## Run Runtime and end-to-end tests
 

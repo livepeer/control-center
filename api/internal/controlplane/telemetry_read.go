@@ -40,7 +40,7 @@ const (
 	telemetryMaxSeries        = 20
 	telemetryMetricPoints     = 240
 	telemetryMinStep          = 30 * time.Second // the vmagent scrape interval
-	telemetryRateWindow       = 5 * time.Minute
+	telemetryRateWindow       = 5 * time.Minute  // shortest time a chart point looks back over
 	telemetryMaxResponseBytes = 10 << 20
 	telemetryLogLines         = 200
 	telemetryMaxLogLines      = 500
@@ -60,7 +60,8 @@ var nodeIDPattern = regexp.MustCompile(`^[a-z2-7]{26}$`)
 
 // telemetryMetricPanel is one chart. Queries are MetricsQL constants without
 // identity selectors: the storage-enforced filters scope them to one machine
-// or one orchestrator. {window} becomes the rate window.
+// or one orchestrator. {window} becomes the time each point looks back over,
+// and {seconds} its length in seconds.
 type telemetryMetricPanel struct {
 	id     string
 	labels []string // the only labels returned for each series
@@ -81,7 +82,8 @@ var machineMetricPanels = []telemetryMetricPanel{
 	{id: "pod_cpu", labels: []string{"namespace", "pod"}, query: `topk_max(20, sum by (namespace, pod) (rate(container_cpu_usage_seconds_total{job="kubelet-cadvisor",container!=""}[{window}])))`},
 	{id: "pod_memory", labels: []string{"namespace", "pod"}, query: `topk_max(20, sum by (namespace, pod) (container_memory_working_set_bytes{job="kubelet-cadvisor",container!=""}))`},
 	{id: "restarts", labels: []string{"namespace", "pod", "container"}, query: `topk_max(20, sum by (namespace, pod, container) (increase(kube_pod_container_status_restarts_total[1h])) > 0)`},
-	{id: "app_calls", labels: []string{"app", "outcome"}, query: `topk_max(20, sum by (app, outcome) (rate(livepeer_app_calls_total[{window}])))`},
+	// Counted per window, as the performance charts do: see performancePanels.
+	{id: "app_calls", labels: []string{"app", "outcome"}, query: `topk_max(20, sum by (app, outcome) (increase(livepeer_app_calls_total[{window}])) / {seconds})`},
 	{id: "ingress", labels: []string{"entrypoint", "code"}, query: `topk_max(20, sum by (entrypoint, code) (rate(traefik_entrypoint_requests_total[{window}])))`},
 }
 
@@ -402,7 +404,11 @@ func metricsFilter(labels ...string) string {
 // error on its own and does not fail the others. When nodes is set, series
 // for any other node_id are dropped.
 func (s *Server) metricPanels(ctx context.Context, limit chan struct{}, panels []telemetryMetricPanel, filter string, grid telemetryGrid, nodes map[string]bool, diagnostics, node string) []telemetryPanel {
-	window := strconv.FormatInt(max(grid.step, int64(telemetryRateWindow/time.Second)), 10) + "s"
+	// The window is a whole number of steps, so that every event is counted
+	// in the same number of points.
+	least := int64(telemetryRateWindow / time.Second)
+	seconds := strconv.FormatInt((least+grid.step-1)/grid.step*grid.step, 10)
+	window := strings.NewReplacer("{window}", seconds+"s", "{seconds}", seconds)
 	result := make([]telemetryPanel, len(panels))
 	var wg sync.WaitGroup
 	for i, panel := range panels {
@@ -411,7 +417,7 @@ func (s *Server) metricPanels(ctx context.Context, limit chan struct{}, panels [
 			defer func() { <-limit }()
 			result[i] = telemetryPanel{ID: panel.id, Series: []telemetrySeries{}}
 			body, err := s.telemetryQuery(ctx, s.params.TelemetryMetricsURL, "/api/v1/query_range", url.Values{
-				"query":           {strings.ReplaceAll(panel.query, "{window}", window)},
+				"query":           {window.Replace(panel.query)},
 				"start":           {strconv.FormatInt(grid.start, 10)},
 				"end":             {strconv.FormatInt(grid.end, 10)},
 				"step":            {strconv.FormatInt(grid.step, 10) + "s"},
@@ -686,31 +692,51 @@ func hitsSeries(body []byte, grid telemetryGrid) ([]telemetrySeries, error) {
 	return series[:min(len(series), telemetryMaxSeries)], nil
 }
 
-// logLines decodes VictoriaLogs JSON lines, newest first, and cleans every
-// field for plain-text display.
-func logLines(body []byte) ([]telemetryLogLine, error) {
-	lines := []telemetryLogLine{}
+// logRows decodes VictoriaLogs JSON lines in the order given, with each
+// row's time in UTC.
+func logRows(body []byte) ([]map[string]string, error) {
+	rows := []map[string]string{}
 	scanner := bufio.NewScanner(bytes.NewReader(body))
 	scanner.Buffer(make([]byte, 0, 64<<10), telemetryMaxResponseBytes)
 	for scanner.Scan() {
 		if len(bytes.TrimSpace(scanner.Bytes())) == 0 {
 			continue
 		}
-		var entry map[string]string
-		if err := json.Unmarshal(scanner.Bytes(), &entry); err != nil {
+		var row map[string]string
+		if err := json.Unmarshal(scanner.Bytes(), &row); err != nil {
 			return nil, errTelemetryDecode
 		}
-		at, err := time.Parse(time.RFC3339Nano, entry["_time"])
+		at, err := time.Parse(time.RFC3339Nano, row["_time"])
 		if err != nil {
 			return nil, errTelemetryDecode
 		}
-		line := telemetryLogLine{Time: at.UTC().Format(time.RFC3339Nano), Source: cleanTelemetryLabel(entry["source"]),
-			Namespace: cleanTelemetryLabel(entry["namespace"]), Pod: cleanTelemetryLabel(entry["pod"]), Container: cleanTelemetryLabel(entry["container"])}
-		line.Message, line.Truncated = cleanTelemetryText(entry["_msg"], telemetryMaxMessageRunes)
-		lines = append(lines, line)
+		row["_time"] = at.UTC().Format(time.RFC3339Nano)
+		rows = append(rows, row)
 	}
 	if scanner.Err() != nil {
 		return nil, errTelemetryDecode
+	}
+	return rows, nil
+}
+
+// logLine cleans every field of a log row for plain-text display.
+func logLine(row map[string]string) telemetryLogLine {
+	line := telemetryLogLine{Time: row["_time"], Source: cleanTelemetryLabel(row["source"]),
+		Namespace: cleanTelemetryLabel(row["namespace"]), Pod: cleanTelemetryLabel(row["pod"]), Container: cleanTelemetryLabel(row["container"])}
+	line.Message, line.Truncated = cleanTelemetryText(row["_msg"], telemetryMaxMessageRunes)
+	return line
+}
+
+// logLines decodes VictoriaLogs JSON lines, newest first, and cleans every
+// field for plain-text display.
+func logLines(body []byte) ([]telemetryLogLine, error) {
+	rows, err := logRows(body)
+	if err != nil {
+		return nil, err
+	}
+	lines := make([]telemetryLogLine, 0, len(rows))
+	for _, row := range rows {
+		lines = append(lines, logLine(row))
 	}
 	return lines, nil
 }

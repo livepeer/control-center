@@ -183,6 +183,11 @@ func (s *Server) enrollmentMetrics(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(w, "# TYPE control_deployment_info gauge\n"+
 		"control_deployment_info{revision=%q,runtime_image=%q,runtime_connector_image=%q,runtime_node_image=%q} 1\n",
 		d.Revision, d.RuntimeImage, d.RuntimeConnectorImage, d.RuntimeNodeImage)
+	if s.db != nil {
+		io.WriteString(w, databasePoolMetricsText(s.db.Stats()))
+	}
+	io.WriteString(w, s.configPass.metricsText())
 	io.WriteString(w, s.telemetryMetricsText())
+	io.WriteString(w, s.assistantMetricsText())
 	io.WriteString(w, s.tunnels.Metrics(r.Context()))
 }

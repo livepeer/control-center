@@ -1,20 +1,4 @@
-name: Request deploy
-
-# After a successful Build images run for a main push, which has published
-# that commit's images, asks livepeer/deploy-control-center to deploy the
-# commit: it starts the deployer's Deploy staging workflow with the commit and
-# propose checked. Deploy staging deploys it to staging without approval and,
-# when that succeeds, has Deploy prod preflight it. A maintainer applies it to
-# prod by running Deploy prod by hand. This is a separate workflow so that a
-# failed request never fails Build images, whose result also gates UI deploys.
-#
-# Repository configuration:
-#   - Variable DEPLOYER_APP_CLIENT_ID: client ID of a GitHub App installed only
-#     on livepeer/deploy-control-center, with Actions: write and no other
-#     repository permission, so that it can start the deployer's workflows but
-#     not change the deployer. Without it, nothing runs.
-#   - Environment deploy-dispatch, deployment branches limited to main, with
-#     the App's private key as the secret DEPLOYER_APP_PRIVATE_KEY.
+name: Notify staging
 
 on:
   workflow_run:
@@ -27,6 +11,8 @@ permissions: {}
 jobs:
   dispatch:
     name: Request deployment
+    # Skipped until the notification App's client ID is set, so builds before
+    # then report no failed notification.
     if: >-
       vars.DEPLOYER_APP_CLIENT_ID != ''
       && github.event.workflow_run.conclusion == 'success'
@@ -35,21 +21,23 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     environment: deploy-dispatch
+    env:
+      DEPLOYER_REPOSITORY: ${{ secrets.DEPLOYER_REPOSITORY }}
     steps:
+      - name: Validate staging destination
+        run: |
+          [[ $DEPLOYER_REPOSITORY =~ ^[A-Za-z0-9_-][A-Za-z0-9_.-]*$ ]] ||
+            { echo "::error::Set DEPLOYER_REPOSITORY to a single repository name."; exit 1; }
       - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         id: app
         with:
           client-id: ${{ vars.DEPLOYER_APP_CLIENT_ID }}
           private-key: ${{ secrets.DEPLOYER_APP_PRIVATE_KEY }}
           owner: livepeer
-          repositories: deploy-control-center
+          repositories: ${{ env.DEPLOYER_REPOSITORY }}
           permission-actions: write
       - name: Start Deploy staging
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
-          COMMIT: ${{ github.event.workflow_run.head_sha }}
         run: |
-          gh api --method POST repos/livepeer/deploy-control-center/actions/workflows/staging.yml/dispatches \
-            -f ref=main \
-            -f "inputs[ref]=$COMMIT" \
-            -f "inputs[propose]=true"
+          gh api --method POST "repos/livepeer/$DEPLOYER_REPOSITORY/actions/workflows/staging.yml/dispatches" -f ref=main
