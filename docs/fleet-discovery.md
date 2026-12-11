@@ -14,6 +14,8 @@ The aggregate is public. Each machine's `/discovery` requires a machine-bound be
 
 `orchestrator` is the orchestrator's Ethereum address when Node advertises it. `address` is its public HTTPS base URL. Use `GET /discovery?orchestrator=0x…` to filter by address. Matching ignores case, and repeated values match any supplied address. Malformed query strings return `400`.
 
+Use `GET /discovery?app=example` to return runners with that exact, case-sensitive app name. Repeat `app` to match any supplied name. Combine `app` and `orchestrator` to apply both filters. The response omits orchestrators with no matching runners.
+
 ## Source selection and polling
 
 A fleet refresh worker derives sources from the tunnel ledger at startup, on committed changes, and every `ConfigReconcileInterval` (default `1m`), with no manual list. It runs apart from the per-machine configuration pass, so a slow pass doesn't leave the selection stale. Failed DB reads keep the prior selection, confirmed removals drop the source and cache immediately, and empty selections are valid.

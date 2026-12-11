@@ -211,7 +211,7 @@ func (f *Manager) currentPublication() publication {
 	return p
 }
 
-func (p publication) filter(orchestrators []string) []shared.Entry[publishedRunner] {
+func (p publication) filterOrchestrators(orchestrators []string) []shared.Entry[publishedRunner] {
 	if len(orchestrators) == 0 {
 		return p.entries
 	}
@@ -232,6 +232,30 @@ func (p publication) filter(orchestrators []string) []shared.Entry[publishedRunn
 	return result
 }
 
+func filterApps(entries []shared.Entry[publishedRunner], apps []string) []shared.Entry[publishedRunner] {
+	if len(apps) == 0 {
+		return entries
+	}
+	wanted := make(map[string]bool, len(apps))
+	for _, app := range apps {
+		wanted[app] = true
+	}
+	result := make([]shared.Entry[publishedRunner], 0)
+	for _, entry := range entries {
+		var runners []publishedRunner
+		for _, runner := range entry.Runners {
+			if wanted[runner.App] {
+				runners = append(runners, runner)
+			}
+		}
+		if len(runners) > 0 {
+			entry.Runners = runners
+			result = append(result, entry)
+		}
+	}
+	return result
+}
+
 func (f *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil {
@@ -241,7 +265,8 @@ func (f *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	published := f.currentPublication()
 	f.mu.Unlock()
-	body, err := json.Marshal(published.filter(query["orchestrator"]))
+	entries := published.filterOrchestrators(query["orchestrator"])
+	body, err := json.Marshal(filterApps(entries, query["app"]))
 	if err != nil {
 		http.Error(w, "cannot encode discovery inventory", http.StatusInternalServerError)
 		return
