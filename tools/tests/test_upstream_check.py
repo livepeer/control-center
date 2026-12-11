@@ -349,6 +349,13 @@ class PinTests(unittest.TestCase):
                                      'spec has fields this check does not read: valuesSecrets'),
             'values that are not a string': (TRAEFIK_PIN.replace('valuesContent: |-', 'valuesContent:'),
                                              'valuesContent must be a string'),
+            # The chart's image helper takes these over image, also when image is not set.
+            'Traefik Hub': (TRAEFIK_PIN + '    hub: {token: traefik-hub-license}\n', 'hub can choose the chart\'s image'),
+            'Traefik Hub without an image': (unpinned + '    hub: {enabled: true}\n', 'hub can choose the chart\'s image'),
+            'OCI metadata': (TRAEFIK_PIN + '    oci_meta: {enabled: true}\n', 'oci_meta can choose the chart\'s image'),
+            'Azure': (unpinned + '    global: {azure: {enabled: true}}\n', 'global.azure can choose the chart\'s image'),
+            'another registry': (TRAEFIK_PIN.replace('      tag:', '      registry: ghcr.io\n      tag:'),
+                                 'image.registry ghcr.io is not Docker Hub'),
         }
         not_pinned = {
             'no image values': unpinned,
@@ -358,6 +365,7 @@ class PinTests(unittest.TestCase):
             # Helm reads these as keys of their own, not as the image's.
             'a dotted key': unpinned + '    image.tag: v3.7.21\n',
             'a tag outside image': unpinned + '    tag: v3.7.21\n',
+            'other global values': unpinned + '    global: {checkNewVersion: false}\n',
         }
         with tempfile.TemporaryDirectory() as directory:
             root = fixture_tree(Path(directory))
@@ -548,6 +556,8 @@ class VersionTests(unittest.TestCase):
                      ['source-controller']),
                     ('single quotes', install("--components 'source-controller,kustomize-controller'"),
                      ['source-controller', 'kustomize-controller']),
+                    ('a single-quoted binary', original.replace('"$INSTALL_DIR/bin/flux"', "'/opt/livepeer/bin/flux'"),
+                     ['source-controller', 'kustomize-controller']),
                     ('a command on one line', original.replace(' \\\n    --components', ' --components'),
                      ['source-controller', 'kustomize-controller']),
                     ('a comment', original + '# flux install --components notification-controller\n',
@@ -578,7 +588,13 @@ class VersionTests(unittest.TestCase):
                      'runtime/lib/components.sh'),
                     ('no version', install('--components source-controller', '').replace('--version ', ''),
                      'expected flux install --version "$FLUX_VERSION", found none'),
-                    ('no command', original.replace('install --version', 'version'), 'found none')]:
+                    ('no command', original.replace(FLUX_INSTALL, ''), 'found none'),
+                    # An install this check cannot recognize stops it rather than going unread.
+                    ('a binary in a variable', original + '"$FLUX" install --version "$FLUX_VERSION" --components y\n',
+                     'components.sh: "\\"$FLUX\\" install --version \\"$FLUX_VERSION\\" --components y" looks like '
+                     'a flux install that this check cannot read'),
+                    ('the install word dropped', original.replace('install --version', 'version'),
+                     'looks like a flux install that this check cannot read')]:
                 with self.subTest(label), self.assertRaisesRegex(CheckError, re.escape(message)):
                     path.write_text(text)
                     upstream_check.flux_controllers(root)

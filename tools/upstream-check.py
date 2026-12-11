@@ -257,6 +257,14 @@ def read_traefik(root):
     if len(loaded) > 1 or not isinstance(loaded[0] if loaded else {}, (dict, type(None))):
         raise CheckError(f'{TRAEFIK_CONFIG}: valuesContent must be one mapping of Helm values')
     values = (loaded[0] if loaded else None) or {}
+    # The chart takes its image from these instead of image when they are set:
+    # Traefik Hub's, a registry's OCI metadata, or Azure's.
+    other = [key for key in ('hub', 'oci_meta') if key in values]
+    if 'global' in values and (not isinstance(values['global'], dict) or 'azure' in values['global']):
+        other.append('global.azure')
+    if other:
+        raise CheckError(f'{TRAEFIK_CONFIG}: {", ".join(other)} can choose the chart\'s image; '
+                         'this check reads only image')
     if 'image' not in values:
         return None
     image = values['image']
@@ -270,6 +278,10 @@ def read_traefik(root):
             raise CheckError(f'{TRAEFIK_CONFIG}: image.{key} must be a string')
     if 'repository' in image and not TRAEFIK_REPOSITORY.fullmatch(image['repository']):
         raise CheckError(f'{TRAEFIK_CONFIG}: {image["repository"]} is not a Traefik image')
+    # Tags and digests are read as Docker Hub's.
+    if image.get('registry', 'docker.io') != 'docker.io':
+        raise CheckError(f'{TRAEFIK_CONFIG}: image.registry {image["registry"]} is not Docker Hub, '
+                         'whose images this check reads')
     tag = image.get('tag', '')
     version, _, digest = tag.partition('@')
     if version != version.strip() or not parse_version(version):
@@ -352,7 +364,10 @@ K3S_IMAGES = 'scripts/airgap/image-list.txt'
 BUNDLED_IMAGE = re.compile(r'^docker\.io/rancher/([a-z0-9.-]+):(\S+)$', re.M)
 # The bootstrap's scripts, which hold its one `flux install` command.
 FLUX_SCRIPTS = 'runtime'
-FLUX_INSTALL = re.compile(r'(?<![\w.-])flux"?[ \t]+install(?![\w-])')
+FLUX_INSTALL = re.compile(r'(?<![\w.-])flux["\']?[ \t]+install(?![\w-])')
+# A line that may install Flux some other way, such as with the binary in a
+# variable: it must be the install command that is read.
+FLUX_LIKE = re.compile(r'--components\b|--version[ \t=]+["\']?\$\{?FLUX_VERSION\b')
 FLUX_FLAGS = ('--version', '--components', '--components-extra')
 
 
@@ -705,7 +720,11 @@ def flux_controllers(root=ROOT):
             continue
         # A backslash at the end of a line continues the command.
         for line in _uncomment(path.read_text()).replace('\\\n', ' ').split('\n'):
-            commands += [(name, line[found.end():]) for found in FLUX_INSTALL.finditer(line)]
+            found = [(name, line[match.end():]) for match in FLUX_INSTALL.finditer(line)]
+            if not found and FLUX_LIKE.search(line):
+                raise CheckError(f'{name}: {json.dumps(line.strip()[:120])} looks like a flux install '
+                                 'that this check cannot read')
+            commands += found
     if len(commands) != 1:
         raise CheckError(f'expected one flux install command in {FLUX_SCRIPTS}/*.sh, found '
                          + (', '.join(name for name, _ in commands) or 'none'))
