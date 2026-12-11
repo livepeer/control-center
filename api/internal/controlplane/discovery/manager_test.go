@@ -155,7 +155,7 @@ func TestFleetFiltersByOrchestratorAndApp(t *testing.T) {
 	two.ServiceURL = "https://other.example"
 	b := &simulatedDiscoveryBackend{sources: []Source{one, two}}
 	f, _ := testFleet(t, b)
-	other := strings.NewReplacer(`"app":"test"`, `"app":"other"`, "/apps/a/", "/apps/b/").Replace(discoveryTestRecord)
+	other := strings.NewReplacer(`"app":"test"`, `"app":"Other"`, "/apps/a/", "/apps/b/").Replace(discoveryTestRecord)
 	group := func(address, orchestrator, runners string) string {
 		return fmt.Sprintf(`{"address":%q,"orchestrator":%q,"runners":[%s]}`, address, orchestrator, runners)
 	}
@@ -172,9 +172,9 @@ func TestFleetFiltersByOrchestratorAndApp(t *testing.T) {
 	reconcileFleet(t, f)
 	f.collector.Refresh(t.Context(), false)
 	for _, tc := range []struct{ query, groups string }{
-		{"app=test", testGroup},
-		{"app=other&app=test&app=test", firstGroup + "," + secondGroup},
-		{"app=TEST", ""},
+		{"app=TEST", testGroup},
+		{"app=other&app=TEST&app=test", firstGroup + "," + secondGroup},
+		{"app=missing", ""},
 		{"app=", ""},
 		{"app=test&orchestrator=" + strings.ToUpper(first), testGroup},
 		{"app=test&orchestrator=" + second, ""},

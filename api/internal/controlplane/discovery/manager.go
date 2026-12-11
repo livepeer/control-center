@@ -238,13 +238,13 @@ func filterApps(entries []shared.Entry[publishedRunner], apps []string) []shared
 	}
 	wanted := make(map[string]bool, len(apps))
 	for _, app := range apps {
-		wanted[app] = true
+		wanted[strings.ToLower(app)] = true
 	}
 	result := make([]shared.Entry[publishedRunner], 0)
 	for _, entry := range entries {
 		var runners []publishedRunner
 		for _, runner := range entry.Runners {
-			if wanted[runner.App] {
+			if wanted[strings.ToLower(runner.App)] {
 				runners = append(runners, runner)
 			}
 		}

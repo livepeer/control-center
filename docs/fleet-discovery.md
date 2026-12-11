@@ -14,7 +14,7 @@ The aggregate is public. Each machine's `/discovery` requires a machine-bound be
 
 `orchestrator` is the orchestrator's Ethereum address when Node advertises it. `address` is its public HTTPS base URL. Use `GET /discovery?orchestrator=0x…` to filter by address. Matching ignores case, and repeated values match any supplied address. Malformed query strings return `400`.
 
-Use `GET /discovery?app=example` to return runners with that exact, case-sensitive app name. Repeat `app` to match any supplied name. Combine `app` and `orchestrator` to apply both filters. The response omits orchestrators with no matching runners.
+Use `GET /discovery?app=example` to return runners whose app name matches regardless of case. Repeat `app` to match any supplied name. Combine `app` and `orchestrator` to apply both filters. The response omits orchestrators with no matching runners.
 
 ## Source selection and polling
 
