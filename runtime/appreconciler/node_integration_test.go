@@ -338,12 +338,13 @@ func TestMergedNodeSDKRestoredMembership(t *testing.T) {
 }
 
 func TestNativeNodeSharedAppsAndOwnedDrain(t *testing.T) {
+	const appCount = 1024
 	base := realNode(t, "750ms")
 	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "running") }))
 	defer app.Close()
 	definition := testutil.Assignment(t).Entries[0].Revision.Definition
 	definition.Runner.Mode = "persistent"
-	definition.Apps = make([]schema.App, 199)
+	definition.Apps = make([]schema.App, appCount)
 	for n := range definition.Apps {
 		definition.Apps[n] = schema.App{Name: fmt.Sprintf("app-%d", n), Path: fmt.Sprintf("/app/%d", n), Capacity: 2, Price: definition.Price}
 	}
@@ -373,7 +374,9 @@ func TestNativeNodeSharedAppsAndOwnedDrain(t *testing.T) {
 	if err = owner.Sync(t.Context(), request, hooks); err != nil {
 		t.Fatal(err)
 	}
-	awaitObservation(t, observations, func(o Observation) bool { return o.Accepted && len(o.Apps) == 199 && o.Apps[198].Status == "ready" })
+	awaitObservation(t, observations, func(o Observation) bool {
+		return o.Accepted && len(o.Apps) == appCount && o.Apps[appCount-1].Status == "ready"
+	})
 	response, err := http.Get(base + "/discovery")
 	if err != nil {
 		t.Fatal(err)
@@ -390,13 +393,13 @@ func TestNativeNodeSharedAppsAndOwnedDrain(t *testing.T) {
 	for _, entry := range listing {
 		count += len(entry.Runners)
 	}
-	if count != 199 {
+	if count != appCount {
 		t.Fatalf("discovered %d apps", count)
 	}
 	var session struct {
 		AppURL string `json:"app_url"`
 	}
-	route := base + "/apps/" + appID(i, 198) + "/session"
+	route := base + "/apps/" + appID(i, appCount-1) + "/session"
 	if status := nodePost(t, route, &session); status != 200 {
 		t.Fatal("last app reservation failed", status)
 	}

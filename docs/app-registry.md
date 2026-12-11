@@ -4,7 +4,7 @@ The app registry is Control Center's catalog of HTTP applications. App authors u
 
 ## Write a definition
 
-Definitions are UTF-8 TOML up to `64 KiB` with case-sensitive keys. Unknown keys, duplicate keys, and wrong types fail validation. Values are literal without env expansion or file loading, and exclude secrets.
+Definitions are UTF-8 TOML up to `256 KiB` with case-sensitive keys. Normalized JSON must fit within `512 KiB`. Unknown keys, duplicate keys, and wrong types fail validation. Values are literal without env expansion or file loading, and exclude secrets.
 
 ```toml
 name = "my-app"
@@ -36,6 +36,7 @@ Run images as a non-root user. If the image defaults to root, set `container.use
 | `resources.limits.memory` | **Required.** Quoted limit, e.g. `"1GiB"` |
 | `http.port` | **Required.** Integer `1`–`65535` |
 | `app_version` | Empty, max `128` bytes, duplicates allowed |
+| `openapi_url` | URL to an OpenAPI JSON document. Optional, omitted when empty. |
 | `container.platform` | Image default or `"linux/amd64"` |
 | `container.entrypoint`, `container.command`, `container.working_dir`, `container.user` | Image defaults. Nonempty literal string arrays for entrypoint/command. Absolute path for working dir. |
 | `container.environment` | Empty nonsecret string table |
@@ -62,7 +63,7 @@ Quote case-sensitive byte units (`"100MB"`, `"1GiB"`), whole-second durations (`
 
 Working dir and scratch paths start with `/` without repeated/trailing slashes or `.`/`..` segments. Working dir allows `/`, and scratch forbids `/` and overlaps with other mounts or system/secret paths. HTTP readiness paths are local absolute paths without query, fragment, or traversal.
 
-Shared deployments allow up to `256` public `[[apps]]` entries with `name`, private `path`, `capacity`, and `price` (unique, nonnested paths).
+Shared deployments allow up to `1024` public `[[apps]]` entries with `name`, private `path`, `capacity`, and `price` (unique, nonnested paths).
 
 Catalog prices stay generic and immutable. Assignment and registration check compatibility against the machine's desired and observed Node onchain settings. Publishing a price leaves Node onchain activation unchanged ([onchain payments](operations.md#operate-onchain-payments)).
 

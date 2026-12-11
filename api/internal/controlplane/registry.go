@@ -22,7 +22,7 @@ func definitionProblem(err error) error {
 	return err
 }
 func registryInput(r *http.Request, out any) error {
-	return boundedInput(r, out, 512<<10)
+	return boundedInput(r, out, 2<<20)
 }
 func (s *Server) validateApp(w http.ResponseWriter, r *http.Request, _ UserIdentity) {
 	var input struct {
@@ -41,7 +41,7 @@ func (s *Server) validateApp(w http.ResponseWriter, r *http.Request, _ UserIdent
 	}
 	b, err := schema.CanonicalBytes(d)
 	if err != nil {
-		s.respondError(w, err)
+		s.respondError(w, definitionProblem(err))
 		return
 	}
 	respond(w, 200, map[string]any{"definition": d, "canonical_format": schema.CanonicalFormat, "digest": schema.Digest(b)})

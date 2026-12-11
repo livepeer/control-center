@@ -63,7 +63,7 @@ func AppRegistrations(i *Instance, ready bool) ([]Registration, error) {
 		if err != nil {
 			return nil, err
 		}
-		options := runner.AppOptions{ID: appID(i, n), App: app.Name, Version: d.AppVersion, RunnerURL: privateURL(i.Name, d.HTTP.Port) + app.Path, Mode: d.Runner.Mode, PriceInfo: price, Capacity: app.Capacity, Status: status, Proxy: true}
+		options := runner.AppOptions{ID: appID(i, n), App: app.Name, Version: d.AppVersion, RunnerURL: privateURL(i.Name, d.HTTP.Port) + app.Path, OpenAPIURL: d.OpenAPIURL, Mode: d.Runner.Mode, PriceInfo: price, Capacity: app.Capacity, Status: status, Proxy: true}
 		entries[n] = Registration{InstanceID: i.ID, AppIndex: n, Registered: i.AppID != "", WithdrawalID: i.WithdrawalID, WithdrawnAt: i.WithdrawnAt, PodUID: i.PodUID, Options: options}
 	}
 	return entries, nil

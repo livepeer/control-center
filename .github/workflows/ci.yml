@@ -91,16 +91,16 @@ jobs:
       - name: Pin cloudflared fixture
         run: |
           curl --fail --location --retry 3 \
-            https://github.com/cloudflare/cloudflared/releases/download/2026.10.7/cloudflared-linux-amd64 \
+            https://github.com/cloudflare/cloudflared/releases/download/2026.12.0/cloudflared-linux-amd64 \
             --output "$CLOUDFLARED_BINARY"
-          echo "1f99fb518b83dec2ba8d870a7cc991d82a77e6196295a3d2754ba17ab9f91872  $CLOUDFLARED_BINARY" | sha256sum --check
+          echo "55a73f40dfac9bee4a3bde83d8e8ff9364ba35816c4921adca949dc4fb9ba3ef  $CLOUDFLARED_BINARY" | sha256sum --check
           chmod +x "$CLOUDFLARED_BINARY"
-      - name: Pin bundled Traefik fixture
+      - name: Pin Traefik fixture
         run: |
           curl --fail --location --retry 3 \
-            https://github.com/traefik/traefik/releases/download/v3.7.15/traefik_v3.7.15_linux_amd64.tar.gz \
+            https://github.com/traefik/traefik/releases/download/v3.7.21/traefik_v3.7.21_linux_amd64.tar.gz \
             --output "$RUNNER_TEMP/traefik.tar.gz"
-          echo "5b9f51199fcb7a3b5f7ae0f9dae8dcf01efadafd92c5fca96ea2822eca81f8e6  $RUNNER_TEMP/traefik.tar.gz" | sha256sum --check
+          echo "4e0b8decb7c4e8a8293672d437798c4550ef0c32a98237b4678be46eb156a445  $RUNNER_TEMP/traefik.tar.gz" | sha256sum --check
           tar -xzf "$RUNNER_TEMP/traefik.tar.gz" -C "$RUNNER_TEMP/bin" traefik
       - name: Pin telemetry storage fixtures
         run: |
@@ -169,7 +169,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
           cache: npm

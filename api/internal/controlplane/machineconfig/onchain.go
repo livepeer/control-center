@@ -35,7 +35,17 @@ func specializeOnchain(raw string, m Desired) string {
 	meta, _ := json.Marshal(c)
 	hash := sha256.Sum256(meta)
 	raw = strings.Replace(raw, "livepeer.io/config-sha256:", fmt.Sprintf("livepeer.io/onchain-sha256: '%x'\n        livepeer.io/config-sha256:", hash), 1)
-	settings := map[string]any{"RedeemerURL": map[string]string{"Scheme": endpoint.Scheme, "Host": endpoint.Host, "Path": endpoint.Path}, "Network": c.Network, "ChainID": c.ChainID, "Controller": c.Controller, "OrchestratorAddress": c.Recipient, "RPCURLFile": "/run/onchain/private/rpc", "RedeemerGrants": c.RedeemerGrants, "RedeemerHeadersFile": "/run/onchain/private/headers", "RedeemerDB": "/data/onchain.sqlite", "TicketFaceValue": c.TicketFaceValue, "TicketWinProb": c.TicketWinProb, "MaxPendingTickets": c.MaxPendingTickets, "MaxTicketsPerRecipient": c.MaxTicketsPerRecipient}
+	settings := map[string]any{"RedeemerURL": map[string]string{"Scheme": endpoint.Scheme, "Host": endpoint.Host, "Path": endpoint.Path}, "Network": c.Network, "ChainID": c.ChainID, "Controller": c.Controller, "OrchestratorAddress": c.Recipient, "RPCURLFile": "/run/onchain/private/rpc", "RedeemerGrants": c.RedeemerGrants, "RedeemerHeadersFile": "/run/onchain/private/headers", "RedeemerDB": "/data/onchain.sqlite", "TicketFaceValue": c.TicketFaceValue, "MaxPendingTickets": c.MaxPendingTickets, "MaxTicketsPerRecipient": c.MaxTicketsPerRecipient}
+	for key, value := range map[string]string{"TicketWinProb": c.TicketWinProb, "MaxTicketEV": c.MaxTicketEV, "MaxBatchEV": c.MaxBatchEV} {
+		if value != "" {
+			settings[key] = value
+		}
+	}
+	for key, value := range map[string]int64{"MeteredTicketSeconds": c.MeteredTicketSeconds, "PayerDepositMultiplier": c.PayerDepositMultiplier} {
+		if value > 0 {
+			settings[key] = value
+		}
+	}
 	if c.WeiPerUSD != "" {
 		settings["WeiPerUSD"] = c.WeiPerUSD
 	} else {

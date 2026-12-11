@@ -8,8 +8,8 @@
   "redeemer_url": "https://controlcenter-api.livepeer.live/redemption",
   "eth_usd_feed": "0x639Fe6ab55C921f74e7fac1ee960C0B6293ba612",
   "price_max_age": "2h",
-  "ticket_face_value": "1000000000000000",
-  "ticket_win_prob": "1000000000000000000000000000000000000000000000000000000000000000",
+  "ticket_face_value": "3500000000000000",
+  "ticket_win_prob": "285714285714285714285714285714285714285714285714285714285714285",
   "max_pending_tickets": 100000,
   "max_tickets_per_recipient": 10000
 }

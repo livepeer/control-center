@@ -114,6 +114,7 @@ func TestAutomaticOnchainConfigurationAndUpdates(t *testing.T) {
 		t.Fatal(err)
 	}
 	next.TicketFaceValue = "2000"
+	next.MaxTicketEV, next.MaxBatchEV = "30000000000000", "3000000000000000"
 	if err = os.WriteFile(s.params.OnchainConfigFile, onchainTemplateJSON(t, next), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -126,6 +127,8 @@ func TestAutomaticOnchainConfigurationAndUpdates(t *testing.T) {
 	}
 	if delivered := onchainMetadata(t, s, node).Onchain; delivered.Generation != 2 || delivered.TicketFaceValue != "2000" {
 		t.Fatal("template update was not delivered", delivered)
+	} else if delivered.TicketWinProb != c.TicketWinProb || delivered.MaxTicketEV != next.MaxTicketEV || delivered.MaxBatchEV != next.MaxBatchEV {
+		t.Fatal("ticket settings were not delivered", delivered)
 	}
 }
 

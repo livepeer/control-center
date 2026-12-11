@@ -1,6 +1,7 @@
 package schema
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"path"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/distribution/reference"
 	"github.com/j0sh/boa/pkg/boa"
+	"github.com/livepeer/node/destination"
 )
 
 var namePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
@@ -56,6 +58,11 @@ func validateSemantics(d DefinitionV1) error {
 		return n
 	}
 	check(cleanText(d.AppVersion, 128) && strings.TrimSpace(d.AppVersion) == d.AppVersion, "app_version", "Use an opaque string of at most 128 bytes, without surrounding whitespace or controls.")
+	if d.OpenAPIURL != "" {
+		_, err := destination.ParseURL(d.OpenAPIURL)
+		encoded, _ := json.Marshal(d.OpenAPIURL)
+		check(utf8.ValidString(d.OpenAPIURL) && err == nil && len(encoded)-2 <= 1024, "openapi_url", "Use an absolute HTTP or HTTPS URL in UTF-8, up to 1024 bytes after JSON escaping.")
+	}
 	ref, err := reference.Parse(d.Container.Image)
 	_, pinned := ref.(reference.Digested)
 	check(err == nil && pinned && digestPattern.MatchString(refDigest(ref)), "container.image", "Use a valid OCI image reference pinned by sha256 digest.")

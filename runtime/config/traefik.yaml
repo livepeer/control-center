@@ -3,6 +3,9 @@ kind: HelmChartConfig
 metadata: {name: traefik, namespace: kube-system}
 spec:
   valuesContent: |-
+    image:
+      repository: library/traefik
+      tag: v3.7.21@sha256:8771d62653c04d3de87c50268eae1a37506c4b3e70fa7a16cd2bfb5e45c38ee3
     service:
       spec:
         type: ClusterIP
@@ -50,6 +53,9 @@ spec:
     ingressRoute:
       dashboard:
         enabled: false
+    deployment:
+      annotations:
+        livepeer.io/host-release: '@HOST_RELEASE@'
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

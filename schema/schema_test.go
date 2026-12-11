@@ -94,11 +94,44 @@ func TestDefaultsAndIndependentModes(t *testing.T) {
 		}
 	}
 }
+
+func TestOpenAPIURLCanonicalRoundTrip(t *testing.T) {
+	const origin = "http://example.org/"
+	base := fixture(t)
+	withoutURL, err := schema.CanonicalBytes(parse(t, base))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, link := range []string{"", "https://example.org/releases/download/main-9e298cc/fal.openapi.json", origin + strings.Repeat("a", 1024-len(origin))} {
+		d := parse(t, fmt.Sprintf("openapi_url = %q\n%s", link, base))
+		b, err := schema.CanonicalBytes(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		decoded, err := schema.DecodeCanonical(b)
+		if err != nil || decoded.OpenAPIURL != link {
+			t.Fatalf("OpenAPI URL changed on round-trip: %q, %v", decoded.OpenAPIURL, err)
+		}
+		if (link == "") != bytes.Equal(b, withoutURL) {
+			t.Fatalf("unexpected canonical bytes for openapi_url %q: %s", link, b)
+		}
+	}
+	invalid := parse(t, base)
+	invalid.OpenAPIURL = origin + "\xff"
+	if _, err := schema.CanonicalBytes(invalid); err == nil {
+		t.Fatal("canonical encoding accepted a URL with invalid UTF-8")
+	}
+}
+
 func TestSourceValidation(t *testing.T) {
 	base := fixture(t)
 	cases := []struct{ name, old, new, path string }{
 		{"required schema", "schema_version = 1", "", "schema_version"}, {"schema", "schema_version = 1", "schema_version = 2", "schema_version"},
 		{"case", "name =", "Name =", "Name"}, {"unknown", "platform =", "privileged = true\nplatform =", "container.privileged"},
+		{"relative OpenAPI URL", "name =", "openapi_url = '/openapi.json'\nname =", "openapi_url"},
+		{"invalid OpenAPI URL type", "name =", "openapi_url = 1\nname =", "openapi_url"},
+		{"oversized OpenAPI URL", "name =", "openapi_url = 'https://example.org/" + strings.Repeat("a", 1025-len("https://example.org/")) + "'\nname =", "openapi_url"},
+		{"oversized escaped OpenAPI URL", "name =", "openapi_url = 'https://example.org/?" + strings.Repeat("a&", 200) + "'\nname =", "openapi_url"},
 		{"array unknown", "size = \"512MiB\"", "size = \"512MiB\"\nsecret = 'no'", "filesystem.scratch[0].secret"},
 		{"numeric price", "amount = \"0.001\"", "amount = 0.001", "price.amount"}, {"numeric cpu fraction", "cpu = 1", "cpu = 0.5", "resources.limits.cpu"},
 		{"bad decimal", "amount = \"0.001\"", "amount = '1/2'", "price.amount"}, {"exponent", "amount = \"0.001\"", "amount = '1e2'", "price.amount"},
@@ -228,6 +261,19 @@ func TestSourceSyntaxAndSizeFailures(t *testing.T) {
 	}
 }
 
+func TestLargeSharedAppList(t *testing.T) {
+	const count = 1024
+	var source strings.Builder
+	source.WriteString(fixture(t))
+	pathPrefix := "/applications/" + strings.Repeat("x", 90) + "/"
+	for i := range count {
+		fmt.Fprintf(&source, "\n[[apps]]\nname = 'app-%04d'\npath = '%s%04d'\n", i, pathPrefix, i)
+	}
+	if d := parse(t, source.String()); len(d.Apps) != count {
+		t.Fatalf("expected %d apps, got %d", count, len(d.Apps))
+	}
+}
+
 func TestCollectionBoundsAndErrorLimit(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -251,6 +297,13 @@ func TestCollectionBoundsAndErrorLimit(t *testing.T) {
 			d.Filesystem.Scratch = make([]schema.Scratch, n)
 			for i := range n {
 				d.Filesystem.Scratch[i] = schema.Scratch{Path: fmt.Sprintf("/scratch-%d", i), Size: "1048576B"}
+			}
+		}},
+		{"apps", 1024, func(d *schema.DefinitionV1, n int) {
+			d.Apps = make([]schema.App, n)
+			for i := range n {
+				name := fmt.Sprintf("app-%d", i)
+				d.Apps[i] = schema.App{Name: name, Path: "/" + name, Capacity: 1, Price: d.Price}
 			}
 		}},
 	} {
@@ -306,7 +359,7 @@ func TestPooledAppBoundaries(t *testing.T) {
 		{"duplicate name", func(d *schema.DefinitionV1) { d.Apps[1].Name = d.Apps[0].Name }},
 		{"escaped path", func(d *schema.DefinitionV1) { d.Apps[0].Path = "/apps/%2e%2e" }},
 		{"secret authority", func(d *schema.DefinitionV1) { d.Container.Secrets[0].Secret = "runner-bootstrap" }},
-		{"reserved environment", func(d *schema.DefinitionV1) { d.Container.Secrets[0].Name = "LIVEPEER_RUNTIME_INSTANCE_ID" }},
+		{"reserved environment", func(d *schema.DefinitionV1) { d.Container.Secrets[0].Name = "LIVEPEER_RUNTIME_RESERVED" }},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

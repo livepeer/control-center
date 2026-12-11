@@ -17,6 +17,10 @@ func metadata(p Payload) contract.Metadata {
 }
 func TestRenderedGroupsAndIncarnations(t *testing.T) {
 	set := fixture(t)
+	entry := &set.Entries[0]
+	d := &entry.Revision.Definition
+	d.Apps = []schema.App{{Name: "example", Path: "/jobs/run", Capacity: 1, Price: d.Price}}
+	testutil.Refresh(entry)
 	p, err := Render(set, Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -47,12 +51,18 @@ func TestRenderedGroupsAndIncarnations(t *testing.T) {
 	if spec["runtimeClassName"] != "gvisor" || spec["restartPolicy"] != "Never" || spec["automountServiceAccountToken"] != false || meta["finalizers"].([]any)[0] != Finalizer {
 		t.Fatal("isolation/finalizer policy")
 	}
+	if spec["enableServiceLinks"] != false {
+		t.Fatal("workload environment must omit namespace service links")
+	}
 	if spec["dnsPolicy"] != "None" || fmt.Sprint(spec["dnsConfig"].(map[string]any)["nameservers"]) != "[1.1.1.1 1.0.0.1]" {
 		t.Fatal("workload DNS must not use cluster services")
 	}
 	container := spec["containers"].([]any)[0].(map[string]any)
 	if container["image"] != set.Entries[0].Revision.Definition.Container.Image || container["securityContext"].(map[string]any)["readOnlyRootFilesystem"] != true {
 		t.Fatal("container mapping")
+	}
+	if env := container["env"].([]any); len(env) != len(d.Container.Environment)+len(d.Container.Secrets) {
+		t.Fatalf("expected only configured environment entries, got %v", env)
 	}
 	var svc map[string]any
 	json.Unmarshal(a["instances/"+name+"/service.json"], &svc)
@@ -161,10 +171,11 @@ func TestRegistrationBudgetCountsAppsAndReplicas(t *testing.T) {
 			t.Fatal("registration budget or physical grouping", admission, rendered, len(payload.Index.Groups))
 		}
 	}
-	check(2)
-	set.Entries[0].Replicas = 3
+	set.Entries[0].Replicas = 4
+	check(4)
+	set.Entries[0].Replicas = 5
 	check(-1)
-	set.Entries[0].Replicas = 2
+	set.Entries[0].Replicas = 4
 	extra := set.Entries[0]
 	extra.RevisionID = "33333333-3333-4333-8333-333333333333"
 	revision := *extra.Revision

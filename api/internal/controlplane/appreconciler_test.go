@@ -132,11 +132,29 @@ func TestManagementSurvivesUnsupportedAppRendering(t *testing.T) {
 func TestMaintenanceAdmissionFreezeEndsOnlyAtActualTarget(t *testing.T) {
 	s := newTestServer(t)
 	c := enroll(t, s, ownerA, strings.Repeat("e", 64))
-	s.configs = machineconfig.New(machineconfig.Config{RuntimeImage: "registry.invalid/runtime@sha256:" + strings.Repeat("a", 64), NodeImage: "registry.invalid/node@sha256:" + strings.Repeat("c", 64), DrainTimeout: new(time.Hour)}, machineconfig.Dependencies{DB: s.db, Logger: s.logger})
+	const k3sRelease = "v1.37.3+k3s1"
+	s.configs = machineconfig.New(machineconfig.Config{
+		RuntimeImage:  "registry.invalid/runtime@sha256:" + strings.Repeat("a", 64),
+		RuntimeDigest: "sha256:" + strings.Repeat("a", 64),
+		NodeImage:     "registry.invalid/node@sha256:" + strings.Repeat("c", 64),
+		K3sRelease:    k3sRelease,
+		DrainTimeout:  new(time.Hour),
+	}, machineconfig.Dependencies{
+		DB:     s.db,
+		Logger: s.logger,
+	})
 	if err := s.reconcile(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	runtime := machineconfig.Report{NodeID: c["node_id"], CredentialVersion: 1, Component: "runtime", Generation: 1, BundleFormat: contract.BundleFormat, Reason: "ready"}
+	runtime := machineconfig.Report{
+		NodeID:            c["node_id"],
+		CredentialVersion: 1,
+		Component:         "runtime",
+		Generation:        1,
+		BundleFormat:      contract.BundleFormat,
+		Reason:            "ready",
+		K3sVersion:        "v1.37.2+k3s1",
+	}
 	path := "/v1/nodes/" + c["node_id"] + "/status"
 	requireStatus(t, request(t, s, "POST", path, c["token"], currentReport(t, s, c["node_id"], runtime)), 200)
 	if err := s.reconcile(t.Context()); err != nil {
@@ -145,6 +163,9 @@ func TestMaintenanceAdmissionFreezeEndsOnlyAtActualTarget(t *testing.T) {
 	state, err := (machineconfig.Store{DB: s.db}).Load(t.Context(), c["node_id"])
 	if err != nil {
 		t.Fatal(err)
+	}
+	if state.HeldUpgradePlan == "" || strings.Contains(state.HeldUpgradePlan, k3sRelease) {
+		t.Fatal("new K3s plan published before the workload drained")
 	}
 	now := time.Now().UTC()
 	drain := machineconfig.Report{NodeID: c["node_id"], CredentialVersion: 1, Component: "runner", Generation: state.Generation, BundleFormat: contract.BundleFormat, Sequence: 1, Drained: true, Reason: "drain_pending", Apps: &contract.AppStatus{Instances: []contract.InstanceStatus{}}, Evidence: &contract.Evidence{Kind: "no_owner", Target: machineconfig.DrainTarget(c["node_id"], state.State), WithdrawalID: "withdrawal", ObservedAt: now, ExpiresAt: now.Add(30 * time.Second)}}
@@ -159,6 +180,9 @@ func TestMaintenanceAdmissionFreezeEndsOnlyAtActualTarget(t *testing.T) {
 	if state.HeldOrchestrator != "" || state.ApplyingConfigDigest == "" || !state.DrainRequested {
 		t.Fatal("delivery release reopened admission", state.State)
 	}
+	if state.ApplyingUpgradeVersion != k3sRelease {
+		t.Fatalf("applying K3s %q, want %s", state.ApplyingUpgradeVersion, k3sRelease)
+	}
 	runtime.Generation = state.Generation
 	runtime.Ready = true
 	runtime.ConfigDigest = state.ApplyingConfigDigest
@@ -172,6 +196,22 @@ func TestMaintenanceAdmissionFreezeEndsOnlyAtActualTarget(t *testing.T) {
 		t.Fatal("unobserved K3s target reopened admission")
 	}
 	runtime.K3sVersion = state.ApplyingUpgradeVersion
+	requireStatus(t, request(t, s, "POST", path, c["token"], currentReport(t, s, c["node_id"], runtime)), 200)
+	if err := s.reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	pending, _ = (machineconfig.Store{DB: s.db}).Load(t.Context(), c["node_id"])
+	if !pending.DrainRequested {
+		t.Fatal("K3s readiness reopened admission before the host update")
+	}
+	runtime.Software = []contract.SoftwareIdentity{
+		{
+			Component:  "host-components",
+			Scope:      "installed",
+			Version:    strings.Repeat("a", 64),
+			RecordedAt: new(time.Now().UTC()),
+		},
+	}
 	requireStatus(t, request(t, s, "POST", path, c["token"], currentReport(t, s, c["node_id"], runtime)), 200)
 	if err := s.reconcile(t.Context()); err != nil {
 		t.Fatal(err)

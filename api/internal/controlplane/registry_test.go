@@ -41,6 +41,35 @@ func revisionResponse(t *testing.T, s *Server, source, head string, create bool)
 	}
 	return body.Revision, w.Code
 }
+
+func TestRegistrySourceSizeLimit(t *testing.T) {
+	s := newTestServer(t)
+	adminA(t, s)
+	// A TOML comment keeps the definition small while its JSON encoding exceeds 512 KiB.
+	source := registryFixture(t) + "\n#"
+	source += strings.Repeat("<", (256<<10)-len(source))
+	requireStatus(t, request(t, s, "POST", "/api/admin/apps/validate", "session-a", map[string]string{"source_toml": source}), 200)
+	revision, status := revisionResponse(t, s, source, "", true)
+	if status != 201 || revision.SourceTOML != source {
+		t.Fatal("registry did not preserve the complete source", status, len(revision.SourceTOML))
+	}
+	args := strings.Repeat(`"`+strings.Repeat("<", 4096)+`",`, 24)
+	canonicalOverflow := strings.Replace(registryFixture(t), "[container]\n", "[container]\ncommand = ["+args+"]\n", 1)
+	for _, path := range []string{"/api/admin/apps/validate", "/api/admin/apps"} {
+		for _, tc := range []struct{ input, code, fieldMessage string }{
+			{source + "<", "invalid_definition", ""},
+			{source + strings.Repeat("<", 128<<10), "invalid_request", ""},
+			{canonicalOverflow, "invalid_definition", "Canonical definition exceeds 512 KiB."},
+		} {
+			w := request(t, s, "POST", path, "session-a", map[string]string{"source_toml": tc.input})
+			requireStatus(t, w, 400)
+			if body := w.Body.String(); !strings.Contains(body, `"code":"`+tc.code+`"`) || !strings.Contains(body, tc.fieldMessage) {
+				t.Fatalf("%s: expected %s %s, got %s", path, tc.code, tc.fieldMessage, body)
+			}
+		}
+	}
+}
+
 func TestRegistryLifecycleAndRoundTrip(t *testing.T) {
 	s := newTestServer(t)
 	adminA(t, s)

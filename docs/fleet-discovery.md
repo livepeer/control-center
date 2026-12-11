@@ -10,7 +10,9 @@ Control Center polls enrolled machines through their protected routes and publis
 
 The aggregate is public. Each machine's `/discovery` requires a machine-bound bearer token. Public app hosts and direct origins deny discovery and management paths.
 
-`GET /discovery` returns `503` when disabled and cached JSON when enabled. `200 []` means no advertised runners. Check collection separately. `/healthz` and `/readyz` report API and database health.
+`GET /discovery` returns `503` when disabled and cached JSON when enabled. An unfiltered `200 []` means no advertised runners. Check collection separately. `/healthz` and `/readyz` report API and database health.
+
+`orchestrator` is the orchestrator's Ethereum address when Node advertises it. `address` is its public HTTPS base URL. Use `GET /discovery?orchestrator=0x…` to filter by address. Matching ignores case, and repeated values match any supplied address. Malformed query strings return `400`.
 
 ## Source selection and polling
 
@@ -18,7 +20,7 @@ A fleet refresh worker derives sources from the tunnel ledger at startup, on com
 
 Selection excludes unverified provisioning generations, removed enrollments, and blocked ingress. Approved offline generations stay selected across restarts, and draining sources stay selected to observe withdrawals. Follow [tunnel cleanup order](machine-tunnels.md#rotate-connectors-drain-and-remove-machines) before retirement.
 
-Each poll signs a local discovery token ([verify ingress](discovery-auth.md#verify-discovery-ingress)), and signing failures deny that poll while healthy sources continue. Polling enforces verified HTTPS, `3s` timeout, zero env proxies/cookies/redirects, Node's destination policy, and `1 MiB` body limit.
+Each poll signs a local discovery token ([verify ingress](discovery-auth.md#verify-discovery-ingress)), and signing failures deny that poll while healthy sources continue. Polling enforces verified HTTPS, `3s` timeout, zero env proxies/cookies/redirects, Node's destination policy and shared response body limit.
 
 Control Center ignores peer metadata and never polls its own discovery endpoint. Credential updates apply on the next poll, and HTTP reads never trigger polls.
 
@@ -28,7 +30,7 @@ Control Center ignores peer metadata and never polls its own discovery endpoint.
 
 Node decodes envelopes, identities, and timestamps, then merges complete runner records with extensions, exact JSON numbers, and original observation times. The newest record wins, with deterministic source ordering on ties. The aggregate omits protected hostnames and peer metadata, blocks records from unexpected owners, and filters unsafe runner URLs individually. Fix public routes in Node's `ServiceURL`, `ProxyURLTemplate`, or proxy registration. The aggregate leaves published records unchanged.
 
-Admins inspect `GET /api/admin/discovery` for selection freshness, source lifecycle/generation, collection state (`uninitialized`, `healthy`, `retained`, `evicted`), last success, failures, cached records, bounded transport outcomes, signer availability, and blocked publication. Collection turns stale after `2 × DiscoveryRefreshInterval` and selection after `2 × ConfigReconcileInterval` without eviction. Responses over `1 MiB` log without truncation and consumers may reject them.
+Admins inspect `GET /api/admin/discovery` for selection freshness, source lifecycle/generation, collection state (`uninitialized`, `healthy`, `retained`, `evicted`), last success, failures, cached records, bounded transport outcomes, signer availability, and blocked publication. Collection turns stale after `2 × DiscoveryRefreshInterval` and selection after `2 × ConfigReconcileInterval` without eviction. Fleet responses over Node's shared body limit log a warning without truncation and may be rejected by consumers.
 
 Status correlates with assignment, bundle, and registration reports, while applied deployments and external reachability need separate checks. Status and logs omit credentials and source URLs, and metric labels omit session and credential identities.
 

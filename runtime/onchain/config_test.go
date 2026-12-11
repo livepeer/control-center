@@ -27,6 +27,34 @@ func TestCompleteOnchainConfigurationAndExplicitOffchain(t *testing.T) {
 	}
 }
 
+func TestAdaptiveTicketConfig(t *testing.T) {
+	c := validConfig()
+	c.MaxTicketEV, c.MaxBatchEV = "30000000000000", "3000000000000000"
+	c.MeteredTicketSeconds, c.PayerDepositMultiplier = 3, 1
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	c.TicketWinProb = ""
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for name, mutate := range map[string]func(*Config){
+		"invalid ticket limit":    func(c *Config) { c.MaxTicketEV = "0" },
+		"invalid batch limit":     func(c *Config) { c.MaxBatchEV = "invalid" },
+		"negative ticket seconds": func(c *Config) { c.MeteredTicketSeconds = -1 },
+		"negative multiplier":     func(c *Config) { c.PayerDepositMultiplier = -1 },
+		"offchain ticket limit":   func(c *Config) { *c = Offchain(); c.MaxTicketEV = "1" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			bad := c
+			mutate(&bad)
+			if bad.Validate() == nil {
+				t.Fatal("accepted invalid adaptive ticket configuration")
+			}
+		})
+	}
+}
+
 func TestEndpointPolicyMatchesNodeAndKeepsMetadataPrivate(t *testing.T) {
 	for _, ip := range []string{"100.64.0.1", "192.0.2.1", "198.18.0.1", "240.0.0.1", "2001:db8::1"} {
 		endpoint := "https://" + net.JoinHostPort(ip, "443")

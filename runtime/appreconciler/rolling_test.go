@@ -179,14 +179,14 @@ func TestRollingRetainsFreedRegistrationBudget(t *testing.T) {
 	c, input, k, _, _, _ := fixtureController(t)
 	set := *input.value.Payload.Intent
 	d := &set.Entries[0].Revision.Definition
-	d.Apps = make([]schema.App, 256)
+	d.Apps = make([]schema.App, schema.MaxRegistrations/2)
 	for n := range d.Apps {
 		d.Apps[n] = schema.App{Name: fmt.Sprintf("app-%d", n), Path: fmt.Sprintf("/app/%d", n), Capacity: 1, Price: d.Price}
 	}
 	testutil.Refresh(&set.Entries[0])
 	input.set(t, set)
 	registerApps(t, c, k)
-	if got := retainedRegistrations(c.Journal.View().Instances); got != 512 {
+	if got := retainedRegistrations(c.Journal.View().Instances); got != schema.MaxRegistrations {
 		t.Fatalf("initial registrations=%d", got)
 	}
 	source, target := stageReplacement(t, input, 2, true)

@@ -428,16 +428,17 @@ func TestDeniedAssignmentRetriesReserveRequestedBudget(t *testing.T) {
 	r := publishAssignmentRevision(t, s, registryFixture(t), "")
 	policy := "/api/operator/apps/" + r.Name + "/policy?orchestrator_address=" + orchA
 	requireStatus(t, request(t, s, "PUT", policy, "session-a", map[string]any{"denied": true, "expected_generation": 0}), 200)
-	requireStatus(t, putApp(t, s, c, r, 0, 100), 202)
-	requireStatus(t, putApp(t, s, c, r, 0, 100), 200)
-	for n := 0; n < 5; n++ {
+	requireStatus(t, putApp(t, s, c, r, 0, schema.MaxReplicas), 202)
+	requireStatus(t, putApp(t, s, c, r, 0, schema.MaxReplicas), 200)
+	remaining := schema.MaxRegistrations/schema.MaxReplicas - 1
+	for n := 0; n <= remaining; n++ {
 		second := publishAssignmentRevision(t, s, strings.Replace(registryFixture(t), `name = "whoami"`, fmt.Sprintf(`name = "other%d"`, n), 1), "")
 		requireStatus(t, request(t, s, "PUT", "/api/operator/apps/"+second.Name+"/policy?orchestrator_address="+orchA, "session-a", map[string]any{"denied": true, "expected_generation": 0}), 200)
 		want := 202
-		if n == 4 {
+		if n == remaining {
 			want = 400
 		}
-		requireStatus(t, putApp(t, s, c, second, 0, 100), want)
+		requireStatus(t, putApp(t, s, c, second, 0, schema.MaxReplicas), want)
 	}
 }
 
