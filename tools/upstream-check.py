@@ -3,10 +3,12 @@
 
 Dependabot updates Go modules, npm packages, GitHub Actions and Dockerfile base
 images. It does not see the K3s, Flux and gVisor releases that
-runtime/bootstrap-livepeer.sh installs on machines, the cloudflared release the
-tunnels run, the System Upgrade Controller image in the machine bundle, or the
-components that K3s bundles, such as Traefik. This tool reads those pins from
-the working tree and asks upstream two questions:
+runtime/bootstrap-livepeer.sh installs on machines, the K3s upgrade image that
+machines upgrade to, the cloudflared release the tunnels run, the System
+Upgrade Controller image in the machine bundle, the Flux controllers that the
+bootstrap's `flux install` deploys, or the components that K3s bundles, such as
+Traefik. This tool reads those pins from the working tree and asks upstream two
+questions:
 
 - Does a published security advisory cover a pinned version? It reads each
   upstream repository's own advisories, which can appear there days before
@@ -14,10 +16,11 @@ the working tree and asks upstream two questions:
   never reach either. It also reads GitHub's reviewed advisories for each
   component's Go module.
 - Is there a newer release, and does it stay on the pinned minor line (a patch)
-  or need a compatibility review?
+  or need a compatibility review? A date-versioned release, such as gVisor's,
+  has no minor line and is listed as a release.
 
 The Markdown report goes to stdout, or is appended to --summary. --sarif writes
-one code scanning result per advisory that covers a pin, at the pin's line.
+one code scanning result per advisory and pin it covers, at the pin's line.
 --updates writes the available updates as Markdown, an empty file when there
 are none.
 
@@ -28,19 +31,25 @@ not --updates, and the status is 2. An advisory
 that was checked by hand and does not apply can be listed in IGNORED, below.
 
 Everything is read strictly. A pin, a bundled image, a Flux controller release,
-a K3s release channel or a release list that cannot be read stops the check; an advisory range
-that cannot be read is reported, to be checked by hand. Neither is taken to
-mean "not affected" or "no update".
+a K3s release channel or a release list that cannot be read stops the check; an
+advisory range that cannot be read is reported, to be checked by hand. Neither
+is taken to mean "not affected" or "no update". A pin with an image digest
+names its release only in its tag, while the digest decides what runs, so the
+digest must be that tag's image on Docker Hub.
+
 Set GITHUB_TOKEN or GH_TOKEN for GitHub's authenticated rate limit; the token
 needs no scopes.
 """
 import argparse
 from dataclasses import dataclass, field
 from functools import cmp_to_key
+import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 from typing import NamedTuple
@@ -58,7 +67,15 @@ except ImportError:
 ROOT = Path(__file__).resolve().parents[1]
 API = 'https://api.github.com'
 K3S_CHANNELS = 'https://update.k3s.io/v1-release/channels'
+DOCKER_AUTH = 'https://auth.docker.io/token'
+DOCKER_REGISTRY = 'https://registry-1.docker.io'
+MANIFEST_TYPES = ', '.join(('application/vnd.oci.image.index.v1+json',
+                            'application/vnd.docker.distribution.manifest.list.v2+json',
+                            'application/vnd.oci.image.manifest.v1+json',
+                            'application/vnd.docker.distribution.manifest.v2+json'))
+DIGEST = re.compile(r'sha256:[0-9a-f]{64}')
 BOOTSTRAP = 'runtime/bootstrap-livepeer.sh'
+K3S_UPGRADE_IMAGE = 'runtime/config/k3s-upgrade-image'
 SUC = 'api/internal/controlplane/machineconfig/templates/system/upgrade-controller/suc.yaml'
 MAX_PAGES = 20
 
@@ -90,8 +107,12 @@ class Location:
     # Matched against the whole file, without comments, in multiline mode; it
     # must match once, and group 1 is the version.
     pattern: str = ''
-    # Instead of pattern: given the tree's root, returns the version and its
-    # line, or None when the file pins nothing.
+    # For an image reference: its Docker Hub repository. Group 2 of pattern is
+    # then the image's digest, if it has one, which must be the tag's.
+    image: str = ''
+    # Instead of pattern: given the tree's root, returns the Pin's fields
+    # (version and line, and image, tag and digest for a digest), or None when
+    # the file pins nothing.
     reader: object = None
 
 
@@ -190,8 +211,9 @@ def _files(root, directories):
 
 
 def read_traefik(root):
-    """The Traefik tag that runtime/config/traefik.yaml sets and its line, or
-    None when it sets no image, so K3s's bundled Traefik runs.
+    """The Traefik release that runtime/config/traefik.yaml sets, its line and
+    any image digest, or None when it sets no image, so K3s's bundled Traefik
+    runs.
 
     The file must hold the one HelmChartConfig that K3s applies to its Traefik
     chart, traefik in kube-system. No other file that reaches machines may hold
@@ -245,23 +267,51 @@ def read_traefik(root):
     if 'repository' in image and not TRAEFIK_REPOSITORY.fullmatch(image['repository']):
         raise CheckError(f'{TRAEFIK_CONFIG}: {image["repository"]} is not a Traefik image')
     tag = image.get('tag', '')
-    version = tag.split('@')[0]
+    version, _, digest = tag.partition('@')
     if version != version.strip() or not parse_version(version):
         raise CheckError(f'{TRAEFIK_CONFIG}: expected a Traefik version in image.tag, found '
                          + (json.dumps(tag) if tag else 'none'))
+    # The chart pulls image.digest when it is set, and a digest after the tag
+    # decides the image as well; the tag alone then only names a release.
+    digests = sorted({digest, image.get('digest', '')} - {''})
+    if len(digests) > 1:
+        raise CheckError(f'{TRAEFIK_CONFIG}: image.tag and image.digest name different digests')
+    digest = digests[0] if digests else ''
+    if digest and not DIGEST.fullmatch(digest):
+        raise CheckError(f'{TRAEFIK_CONFIG}: expected a sha256 image digest, found {json.dumps(digest)}')
+    if digest and 'repository' not in image:
+        raise CheckError(f'{TRAEFIK_CONFIG}: image.repository must be set to check the digest of image.tag')
+    repository = image.get('repository', '').removeprefix('docker.io/')
     tag_node = _child(_child(value_nodes[0], 'image'), 'tag')
-    return version, first + (tag_node.start_mark.line + 1 if literal and tag_node else 0)
+    return {'version': version, 'line': first + (tag_node.start_mark.line + 1 if literal and tag_node else 0),
+            'image': (repository if '/' in repository else 'library/' + repository) if digest else '',
+            'tag': version, 'digest': digest}
+
+
+def read_k3s_upgrade_image(root):
+    """The K3s release that machines upgrade to. The System Upgrade Controller
+    runs the rancher/k3s-upgrade image named in runtime/config/k3s-upgrade-image
+    by its release and digest; the image's tag spells the release with a -."""
+    text = (root / K3S_UPGRADE_IMAGE).read_text()
+    found = re.fullmatch(r'(v\S+) (rancher/k3s-upgrade)@(sha256:[0-9a-f]{64})\n?', text)
+    if not found or not parse_version(found[1]):
+        raise CheckError(f'{K3S_UPGRADE_IMAGE}: expected a K3s release and a rancher/k3s-upgrade image digest, found '
+                         + json.dumps(text[:200]))
+    return {'version': found[1], 'line': 1, 'image': found[2], 'tag': found[1].replace('+', '-'), 'digest': found[3]}
 
 
 TRAEFIK = Component(
     'Traefik', 'traefik/traefik', ('github.com/traefik/traefik',),
     (Location(TRAEFIK_CONFIG, reader=read_traefik),),
-    together=('.github/workflows/ci.yml', 'api/internal/controlplane/machineconfig/ingress_test.go'),
-    major_suffix=True)
+    together=('.github/workflows/ci.yml',), major_suffix=True)
 
 COMPONENTS = (
+    # The bootstrap's release is the one new machines install; the others
+    # upgrade to the upgrade image's. Both are checked, and the bundled
+    # components are read from the bootstrap's.
     Component('K3s', 'k3s-io/k3s', ('github.com/k3s-io/k3s', 'k3s-io/k3s'),
-              (Location(BOOTSTRAP, r"^K3S_VERSION='([^']+)'$"),),
+              (Location(BOOTSTRAP, r"^K3S_VERSION='([^']+)'$"),
+               Location(K3S_UPGRADE_IMAGE, reader=read_k3s_upgrade_image)),
               together=('runtime/tests/test_bootstrap.py',)),
     Component('Flux', 'fluxcd/flux2', ('github.com/fluxcd/flux2', 'github.com/fluxcd/flux2/v2'),
               (Location(BOOTSTRAP, r"^FLUX_VERSION='([^']+)'$"),)),
@@ -271,12 +321,14 @@ COMPONENTS = (
     Component('cloudflared', 'cloudflare/cloudflared', ('github.com/cloudflare/cloudflared',),
               (Location('runtime/services/Dockerfile.tunnel',
                         r'/cloudflare/cloudflared/releases/download/([^/\s]+)/cloudflared-linux-amd64'),
-               Location('deploy/compose.yaml', r'^\s+image: cloudflare/cloudflared:([^\s@]+)')),
+               Location('deploy/compose.yaml', r'^\s+image: cloudflare/cloudflared:([^\s@]+)(?:@(\S+))?\s*$',
+                        image='cloudflare/cloudflared')),
               together=('.github/workflows/ci.yml', 'api/internal/controlplane/tunnel/ingress_cli_test.go'),
               calendar=True),
     Component('System Upgrade Controller', 'rancher/system-upgrade-controller',
               ('github.com/rancher/system-upgrade-controller',),
-              (Location(SUC, r'^\s+image: rancher/system-upgrade-controller:([^\s@]+)'),),
+              (Location(SUC, r'^\s+image: rancher/system-upgrade-controller:([^\s@]+)(?:@(\S+))?\s*$',
+                        image='rancher/system-upgrade-controller'),),
               together=('api/internal/controlplane/machineconfig/bundle_test.go',)),
     TRAEFIK,
 )
@@ -294,8 +346,10 @@ BUNDLED = {
 }
 K3S_IMAGES = 'scripts/airgap/image-list.txt'
 BUNDLED_IMAGE = re.compile(r'^docker\.io/rancher/([a-z0-9.-]+):(\S+)$', re.M)
-FLUX_COMPONENTS = re.compile(r'--components[ =]([a-z,-]+)')
-FLUX_EXTRA = re.compile(r'--components-extra[ =]([a-z,-]+)')
+# The bootstrap's scripts, which hold its one `flux install` command.
+FLUX_SCRIPTS = 'runtime'
+FLUX_INSTALL = re.compile(r'(?<![\w.-])flux"?[ \t]+install(?![\w-])')
+FLUX_FLAGS = ('--version', '--components', '--components-extra')
 
 
 # Versions -------------------------------------------------------------------
@@ -405,37 +459,53 @@ def _next_link(header):
     return None
 
 
+def _decode(body, url):
+    try:
+        return json.loads(body)
+    except ValueError as error:
+        raise CheckError(f'{url}: not JSON: {error}') from error
+
+
+def _records(data, url):
+    """data, which must be a list of JSON objects, as GitHub lists things."""
+    if not isinstance(data, list) or not all(isinstance(item, dict) for item in data):
+        raise CheckError(f'{url}: expected a list of objects, found {json.dumps(data, default=str)[:200]}')
+    return data
+
+
 class Upstream:
-    """Reads GitHub's REST API and K3s's release channels."""
+    """Reads GitHub's REST API, K3s's release channels and Docker Hub."""
 
     def __init__(self, token=None):
         self.token = token
 
-    def _open(self, url, accept):
-        headers = {'Accept': accept, 'User-Agent': 'controlcenter-upstream-check'}
+    def _get(self, url, accept, headers=None):
+        """The body and headers of a GET. Anything that stops it, also a
+        connection that drops partway through the body, raises CheckError."""
+        headers = {'Accept': accept, 'User-Agent': 'controlcenter-upstream-check', **(headers or {})}
         if url.startswith(API):
             headers['X-GitHub-Api-Version'] = '2022-11-28'
             if self.token:
                 headers['Authorization'] = 'Bearer ' + self.token
         try:
-            return urlopen(Request(url, headers=headers), timeout=30)
+            with urlopen(Request(url, headers=headers), timeout=30) as response:
+                return response.read(), response.headers
         except HTTPError as error:
             raise CheckError(f'{url}: HTTP {error.code} {error.reason}') from error
-        except (URLError, TimeoutError) as error:
-            raise CheckError(f'{url}: {error}') from error
+        except (OSError, http.client.HTTPException) as error:
+            raise CheckError(f'{url}: {error or type(error).__name__}') from error
 
     def json(self, url, pages=MAX_PAGES):
         """GET a JSON document; a list follows the Link header for up to pages pages."""
         url = url if url.startswith('https://') else API + url
         items = []
         for _ in range(pages):
-            with self._open(url, 'application/vnd.github+json') as response:
-                data = json.load(response)
-                link = response.headers.get('Link')
+            body, headers = self._get(url, 'application/vnd.github+json')
+            data = _decode(body, url)
             if not isinstance(data, list):
                 return data
             items.extend(data)
-            url = _next_link(link)
+            url = _next_link(headers.get('Link'))
             if not url:
                 return items
         if pages == MAX_PAGES:
@@ -444,8 +514,30 @@ class Upstream:
 
     def file(self, repository, ref, path):
         url = f'{API}/repos/{repository}/contents/{path}?ref={quote(ref, safe="")}'
-        with self._open(url, 'application/vnd.github.raw') as response:
-            return response.read().decode()
+        return self._get(url, 'application/vnd.github.raw')[0].decode()
+
+    def digests(self, repository, tag):
+        """The digests that repository:tag has on Docker Hub: its manifest's,
+        and, for an index, the image's for each platform."""
+        scope = urlencode({'service': 'registry.docker.io', 'scope': f'repository:{repository}:pull'})
+        token = _decode(self._get(f'{DOCKER_AUTH}?{scope}', 'application/json')[0], DOCKER_AUTH)
+        if not isinstance(token, dict) or not isinstance(token.get('token'), str):
+            raise CheckError(f'{DOCKER_AUTH}: no token to read {repository}')
+        url = f'{DOCKER_REGISTRY}/v2/{repository}/manifests/{quote(tag, safe="")}'
+        body, _ = self._get(url, MANIFEST_TYPES, {'Authorization': 'Bearer ' + token['token']})
+        manifest = _decode(body, url)
+        if not isinstance(manifest, dict):
+            raise CheckError(f'{url}: not an image manifest')
+        # The digest is the manifest's own hash, so it is computed, not taken
+        # from a header. Attestations in an index have the platform unknown/unknown.
+        found = {'sha256:' + hashlib.sha256(body).hexdigest()}
+        listed = manifest.get('manifests')
+        for entry in listed if isinstance(listed, list) else []:
+            platform = entry.get('platform') if isinstance(entry, dict) else None
+            if isinstance(platform, dict) and platform.get('os') not in (None, 'unknown') \
+                    and isinstance(entry.get('digest'), str):
+                found.add(entry['digest'])
+        return found
 
 
 # Checks ---------------------------------------------------------------------
@@ -459,6 +551,11 @@ class Pin:
     # How the pin reaches machines when another pin brings it, such as
     # "bundled with K3s v1.37.2+k3s1".
     via: str = ''
+    # An image pinned by digest: its Docker Hub repository, the tag that names
+    # the release, and the digest, which must be that tag's.
+    image: str = ''
+    tag: str = ''
+    digest: str = ''
 
     @property
     def label(self):
@@ -560,7 +657,7 @@ def read_pins(root=ROOT):
             if location.reader:
                 found = location.reader(root)
                 if found:
-                    pins.append(Pin(component, found[0], location.path, found[1]))
+                    pins.append(Pin(component, path=location.path, **found))
                 continue
             text = _uncomment((root / location.path).read_text())
             matches = list(re.finditer(location.pattern, text, re.M))
@@ -568,18 +665,62 @@ def read_pins(root=ROOT):
                 raise CheckError(f'{location.path}: expected one {component.name} version, found '
                                  + (', '.join(match[1] for match in matches) or 'none'))
             match = matches[0]
-            pins.append(Pin(component, match[1], location.path, text.count('\n', 0, match.start(1)) + 1))
+            line = text.count('\n', 0, match.start(1)) + 1
+            digest = (match.groups()[1:2] or [None])[0] if location.image else None
+            if digest and not DIGEST.fullmatch(digest):
+                raise CheckError(f'{location.path}:{line}: expected a sha256 image digest, found {json.dumps(digest)}')
+            pins.append(Pin(component, match[1], location.path, line,
+                            image=location.image if digest else '', tag=match[1] if digest else '', digest=digest or ''))
     return pins
 
 
 def flux_controllers(root=ROOT):
-    """The controllers that `flux install` deploys: its --components list and
-    any --components-extra."""
-    text = _uncomment((root / BOOTSTRAP).read_text())
-    found = FLUX_COMPONENTS.findall(text)
-    if len(found) != 1:
-        raise CheckError(f'{BOOTSTRAP}: expected one flux install --components list')
-    return list(dict.fromkeys(name for names in found + FLUX_EXTRA.findall(text) for name in names.split(',') if name))
+    """The controllers that the bootstrap's `flux install` deploys: its
+    --components and any --components-extra.
+
+    The command is read wherever it is in the bootstrap's shell scripts, and
+    must be the only one there. It must install the pinned $FLUX_VERSION and
+    list its components; a name that is not plain text, such as a variable,
+    stops the check.
+    """
+    commands = []
+    for path in _files(root, (FLUX_SCRIPTS,)):
+        name = path.relative_to(root).as_posix()
+        if path.suffix != '.sh' or name.startswith(f'{FLUX_SCRIPTS}/tests/') or not path.is_file():
+            continue
+        # A backslash at the end of a line continues the command.
+        for line in _uncomment(path.read_text()).replace('\\\n', ' ').split('\n'):
+            found = FLUX_INSTALL.search(line)
+            if found:
+                commands.append((name, line[found.end():]))
+    if len(commands) != 1:
+        raise CheckError(f'expected one flux install command in {FLUX_SCRIPTS}/*.sh, found '
+                         + (', '.join(name for name, _ in commands) or 'none'))
+    name, arguments = commands[0]
+    lexer = shlex.shlex(arguments, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    words = []
+    for word in lexer:
+        # The command ends at a redirection, a pipe or a list operator.
+        if not word.strip('();<>|&'):
+            break
+        words.append(word)
+    flags = {flag: [] for flag in FLUX_FLAGS}
+    for index, word in enumerate(words):
+        flag, equals, value = word.partition('=')
+        if flag in flags:
+            flags[flag].append(value if equals else (words[index + 1] if index + 1 < len(words) else ''))
+    if flags['--version'] not in (['$FLUX_VERSION'], ['${FLUX_VERSION}']):
+        raise CheckError(f'{name}: expected flux install --version "$FLUX_VERSION", found '
+                         + (', '.join(map(json.dumps, flags['--version'])) or 'none'))
+    if not flags['--components']:
+        raise CheckError(f'{name}: expected flux install --components')
+    controllers = [part.strip() for value in flags['--components'] + flags['--components-extra']
+                   for part in value.split(',')]
+    unreadable = [json.dumps(part) for part in controllers if not re.fullmatch(r'[a-z][a-z-]*', part)]
+    if unreadable:
+        raise CheckError(f'{name}: flux install names components this check cannot read: ' + ', '.join(unreadable))
+    return list(dict.fromkeys(controllers))
 
 
 def bundled_pins(upstream, k3s, traefik_pinned):
@@ -605,33 +746,76 @@ def bundled_pins(upstream, k3s, traefik_pinned):
 
 
 def controller_pins(upstream, flux, controllers):
-    """The Flux controllers that `flux install --version` deploys."""
+    """The Flux controllers that `flux install --version` deploys.
+
+    Flux builds each controller from manifests/bases/<name> in its release:
+    the controller's Deployment, taken from the controller's own release, is
+    what runs. Its CRDs come from a release as well, which does not count.
+    """
     pins = []
     for name in controllers:
-        text = upstream.file('fluxcd/flux2', flux.version, f'manifests/bases/{name}/kustomization.yaml')
-        versions = set(re.findall(rf'/fluxcd/{re.escape(name)}/releases/download/(v[^/\s]+)/', text))
-        if len(versions) != 1 or not parse_version(next(iter(versions))):
-            raise CheckError(f'Flux {flux.version} does not name one {name} release with a version, found '
-                             + (', '.join(sorted(versions)) or 'none'))
+        path = f'manifests/bases/{name}/kustomization.yaml'
+        what = f'Flux {flux.version} {path}'
+        documents, _ = _load(upstream.file('fluxcd/flux2', flux.version, path), what)
+        base = documents[0] if len(documents) == 1 and isinstance(documents[0], dict) else {}
+        resources = base.get('resources')
+        if not isinstance(resources, list):
+            raise CheckError(f'{what}: expected a kustomization with resources')
+        deployment = re.compile(rf'https://github\.com/fluxcd/{re.escape(name)}/releases/download/'
+                                rf'([^/]+)/{re.escape(name)}\.deployment\.yaml')
+        versions = [found[1] for found in (deployment.fullmatch(resource) for resource in resources
+                                           if isinstance(resource, str)) if found]
+        if len(versions) != 1 or not parse_version(versions[0]):
+            raise CheckError(f'Flux {flux.version} does not deploy one {name} release with a version, found '
+                             + (', '.join(versions) or 'none'))
+        # Kustomize's images field would change the Deployment's image.
+        if 'images' in base:
+            raise CheckError(f'{what}: sets images, which this check does not read')
         component = Component(name, 'fluxcd/' + name, ('github.com/fluxcd/' + name,))
-        pins.append(Pin(component, versions.pop(), flux.path, flux.line, f'deployed by Flux {flux.version}'))
+        pins.append(Pin(component, versions[0], flux.path, flux.line, f'deployed by Flux {flux.version}'))
     return pins
 
 
+def verify_digests(upstream, pins):
+    """A digest, not the tag beside it, decides which image runs; the tag only
+    names the release that is checked. So the digest must be the tag's image."""
+    for pin in pins:
+        if pin.digest and pin.digest not in upstream.digests(pin.image, pin.tag):
+            raise CheckError(f'{pin.path}:{pin.line}: {pin.digest} is not {pin.image}:{pin.tag} on Docker Hub, '
+                             f'so it is not known to run {pin.label}')
+
+
 def _score(data):
-    severities = data.get('cvss_severities') or {}
+    """The CVSS score, or None to use the severity's."""
+    severities = data.get('cvss_severities')
+    severities = severities if isinstance(severities, dict) else {}
     for entry in (severities.get('cvss_v4'), severities.get('cvss_v3'), data.get('cvss')):
-        if entry and entry.get('score'):
-            return float(entry['score'])
+        score = entry.get('score') if isinstance(entry, dict) else None
+        if isinstance(score, (int, float)) and not isinstance(score, bool) and score:
+            return float(score)
     return None
 
 
+def _text(value, what):
+    if value is None or isinstance(value, str):
+        return value or ''
+    raise CheckError(f'{what}: expected text, found {json.dumps(value, default=str)[:200]}')
+
+
 def _advisory(data, repository=''):
-    ranges = [Range((entry.get('package') or {}).get('name') or '', entry.get('vulnerable_version_range') or '',
-                    entry.get('first_patched_version') or entry.get('patched_versions') or '', repository)
-              for entry in data.get('vulnerabilities') or []]
-    return Advisory(data['ghsa_id'], (data.get('severity') or 'unknown').lower(), data.get('summary') or '',
-                    data.get('html_url') or '', _score(data), ranges)
+    ghsa = _text(data.get('ghsa_id'), 'an advisory\'s ghsa_id')
+    if not ghsa:
+        raise CheckError('an advisory has no ghsa_id')
+    entries = data.get('vulnerabilities') or []
+    if not isinstance(entries, list) or not all(isinstance(entry, dict) and isinstance(entry.get('package') or {}, dict)
+                                                for entry in entries):
+        raise CheckError(f'{ghsa}: unexpected vulnerabilities: {json.dumps(entries, default=str)[:200]}')
+    ranges = [Range(_text((entry.get('package') or {}).get('name'), ghsa),
+                    _text(entry.get('vulnerable_version_range'), ghsa),
+                    _text(entry.get('first_patched_version') or entry.get('patched_versions'), ghsa), repository)
+              for entry in entries]
+    return Advisory(ghsa, (_text(data.get('severity'), ghsa) or 'unknown').lower(), _text(data.get('summary'), ghsa),
+                    _text(data.get('html_url'), ghsa), _score(data), ranges)
 
 
 def _merge(found, advisory):
@@ -652,8 +836,8 @@ def advisories(upstream, pins):
     """Advisories by GHSA ID, with the entries from both sources."""
     found = {}
     for repository in sorted({pin.component.upstream for pin in pins}):
-        for data in upstream.json(f'/repos/{repository}/security-advisories?'
-                                  + urlencode({'state': 'published', 'per_page': 100})):
+        url = f'/repos/{repository}/security-advisories?' + urlencode({'state': 'published', 'per_page': 100})
+        for data in _records(upstream.json(url), url):
             if not data.get('withdrawn_at'):
                 _merge(found, _advisory(data, repository))
     modules = set()
@@ -669,7 +853,7 @@ def advisories(upstream, pins):
     for start in range(0, len(modules), 20):
         query = urlencode({'type': 'reviewed', 'ecosystem': 'go', 'affects': ','.join(modules[start:start + 20]),
                            'per_page': 100})
-        for data in upstream.json('/advisories?' + query):
+        for data in _records(upstream.json('/advisories?' + query), '/advisories?' + query):
             if not data.get('withdrawn_at'):
                 _merge(found, _advisory(data))
     return found
@@ -761,10 +945,12 @@ def evaluate(pins, found):
 
 def _releases(upstream, repository):
     releases = []
-    for release in upstream.json(f'/repos/{repository}/releases?per_page=100'):
-        version = parse_version(release.get('tag_name') or '')
+    url = f'/repos/{repository}/releases?per_page=100'
+    for release in _records(upstream.json(url), url):
+        tag = _text(release.get('tag_name'), f'{repository} release')
+        version = parse_version(tag)
         if version and not version.pre and not release.get('draft') and not release.get('prerelease'):
-            releases.append((version, release['tag_name'], (release.get('published_at') or '')[:10]))
+            releases.append((version, tag, _text(release.get('published_at'), f'{repository} {tag}')[:10]))
     return releases
 
 
@@ -779,8 +965,11 @@ def updates(upstream, pins):
         component, current = pin.component, parse_version(pin.version)
         line = current.numbers[:2]
         if component.name == 'K3s':
-            channels = channels or {channel['name']: channel.get('latest')
-                                    for channel in upstream.json(K3S_CHANNELS)['data']}
+            if channels is None:
+                data = upstream.json(K3S_CHANNELS)
+                channels = {_text(channel.get('name'), K3S_CHANNELS): _text(channel.get('latest'), K3S_CHANNELS)
+                            for channel in
+                            _records(data.get('data') if isinstance(data, dict) else data, K3S_CHANNELS)}
             for name in ('v%d.%d' % line, 'stable'):
                 if not parse_version(channels.get(name) or ''):
                     raise CheckError(f'{K3S_CHANNELS} has no {name} release channel with a version')
@@ -809,8 +998,12 @@ def updates(upstream, pins):
 
 def check(upstream, root=ROOT):
     pins = read_pins(root)
-    by_name = {pin.component.name: pin for pin in pins}
+    verify_digests(upstream, pins)
+    by_name = {}
+    for pin in pins:
+        by_name.setdefault(pin.component.name, pin)
     traefik_pinned = TRAEFIK.name in by_name
+    # The bootstrap's K3s, which new machines install, brings the bundled components.
     pins += bundled_pins(upstream, by_name['K3s'], traefik_pinned)
     pins += controller_pins(upstream, by_name['Flux'], flux_controllers(root))
     result = Result(pins)
@@ -881,7 +1074,8 @@ def updates_markdown(result):
         return ''
     lines = ['Newer upstream releases exist for components that Control Center pins outside Dependabot '
              '(`tools/upstream-check.py`). A patch stays on the pinned minor line; **review** marks a new minor '
-             'or major line that needs a compatibility check first.', '',
+             'or major line that needs a compatibility check first; a date-versioned **release** has no minor line.',
+             '',
              '| Component | Pinned | Newer | Published | Kind | Change together |', '|---|---|---|---|---|---|']
     for update in result.updates:
         kind = 'review' if update.review else ('release' if update.component.calendar else 'patch')
@@ -892,6 +1086,9 @@ def updates_markdown(result):
 
 
 def sarif(result):
+    """One rule per advisory and component. Code scanning tells results apart
+    by rule and line, and the Flux controllers, or the components that K3s
+    bundles, share their pin's line; one advisory can cover several of them."""
     rules, results = {}, []
     for finding in result.findings:
         if finding.ignored:
@@ -899,9 +1096,10 @@ def sarif(result):
         advisory, pin = finding.advisory, finding.pin
         level = LEVEL.get(advisory.severity, 'warning') if finding.readable else 'warning'
         score = advisory.score or SEVERITY_SCORE.get(advisory.severity, 5.5)
-        rules.setdefault(advisory.ghsa, {
-            'id': advisory.ghsa,
-            'shortDescription': {'text': advisory.summary or advisory.ghsa},
+        rule = advisory.ghsa + '/' + re.sub(r'[^a-z0-9]+', '-', pin.component.name.lower()).strip('-')
+        rules.setdefault(rule, {
+            'id': rule,
+            'shortDescription': {'text': f'{pin.component.name}: {advisory.summary or advisory.ghsa}'},
             'helpUri': advisory.url,
             'help': {'text': f'{advisory.summary}\n{advisory.url}',
                      'markdown': f'[{advisory.ghsa}]({advisory.url}): {advisory.summary}'},
@@ -914,7 +1112,7 @@ def sarif(result):
         else:
             text = (f'{pin.label}{" (" + pin.via + ")" if pin.via else ""}: the range of {advisory.ghsa} '
                     f'({_ranges(finding.ranges)}) could not be read; check it by hand.')
-        results.append({'ruleId': advisory.ghsa, 'level': level, 'message': {'text': text},
+        results.append({'ruleId': rule, 'level': level, 'message': {'text': text},
                         'locations': [{'physicalLocation': {
                             'artifactLocation': {'uri': pin.path, 'uriBaseId': '%SRCROOT%'},
                             'region': {'startLine': pin.line}}}]})
@@ -932,7 +1130,7 @@ def main(argv=None):
     parser.add_argument('--updates', type=Path, metavar='FILE', help='write the available updates as Markdown')
     args = parser.parse_args(argv)
     try:
-        result = check(Upstream(default_token()))
+        result = check(Upstream(default_token()), ROOT)
     except FAILURES as error:
         print(f'upstream check failed: {error}', file=sys.stderr)
         return 2

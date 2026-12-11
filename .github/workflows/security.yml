@@ -92,8 +92,22 @@ jobs:
             } >> "$GITHUB_OUTPUT"
           fi
           exit "$status"
-      - name: Send advisories to code scanning
+      # A re-run scans its first run's commit again. Results of a commit that
+      # is no longer the branch's tip would replace those of the current one.
+      - name: Check that the scanned commit is current
+        id: current
         if: ${{ !cancelled() && steps.check.outputs.scanned == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tip=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/${GITHUB_REF#refs/}" --jq .object.sha)
+          if [[ $tip == "$GITHUB_SHA" ]]; then
+            echo current=true >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::$GITHUB_REF is now at $tip, not the scanned $GITHUB_SHA; the advisories are not sent to code scanning."
+          fi
+      - name: Send advisories to code scanning
+        if: ${{ !cancelled() && steps.current.outputs.current == 'true' }}
         uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           sarif_file: ${{ runner.temp }}/upstream.sarif
@@ -107,13 +121,26 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
+      contents: read
       issues: write
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
+      # A re-run scans its first run's commit again; only a scan of main's
+      # current commit may open, reopen or close the issues.
+      - name: Check that the scanned commit is current
+        id: current
+        run: |
+          tip=$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)
+          if [[ $tip == "$GITHUB_SHA" ]]; then
+            echo current=true >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::main is now at $tip, not the scanned $GITHUB_SHA; the issues are left as they are."
+          fi
       - name: Track scan failures
+        if: ${{ steps.current.outputs.current == 'true' }}
         env:
           GOVULNCHECK: ${{ needs.govulncheck.result }}
           UPSTREAM: ${{ needs.upstream.result }}
@@ -149,7 +176,7 @@ jobs:
             gh issue close "$number" --comment "The weekly vulnerability scan passed: $RUN_URL"
           fi
       - name: Track upstream updates
-        if: ${{ !cancelled() && needs.upstream.outputs.checked == 'true' }}
+        if: ${{ !cancelled() && steps.current.outputs.current == 'true' && needs.upstream.outputs.checked == 'true' }}
         env:
           UPDATES: ${{ needs.upstream.outputs.updates }}
         run: |
