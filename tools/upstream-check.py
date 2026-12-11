@@ -144,7 +144,11 @@ TRAEFIK_CONFIG = 'runtime/config/traefik.yaml'
 # bootstrap's files and the machine bundle that Flux applies. No file there but
 # traefik.yaml may hold a HelmChartConfig or name a Traefik image.
 HELM_CONFIG_DIRECTORIES = ('runtime', 'api/internal/controlplane/machineconfig')
-OTHER_TRAEFIK = re.compile(rb'HelmChartConfig|(?<![\w.-])(?:[\w.-]+/)*traefik(?::v?\d|@sha256:)')
+# An image whose name has traefik in it, such as rancher/mirrored-library-traefik,
+# with any tag or a digest. The part of the name with traefik in it has no dot,
+# unlike a service's host name before its port, such as
+# traefik.kube-system.svc.cluster.local:8080.
+OTHER_TRAEFIK = re.compile(rb'HelmChartConfig|(?<![\w.-])(?:[\w.-]+/)*[\w-]*traefik[\w-]*(?::\w[\w.-]*|@sha256:)')
 # The HelmChartConfig spec fields that K3s reads; valuesSecrets would bring
 # values this check cannot see.
 SPEC_KEYS = {'valuesContent', 'failurePolicy'}
@@ -674,14 +678,25 @@ def read_pins(root=ROOT):
     return pins
 
 
+def _unquote(word):
+    """A shell word without the quotes around all of it. Anything else that
+    quotes or escapes stays, so that the name does not read."""
+    if len(word) >= 2 and word[0] == word[-1] and word[0] in '"\'':
+        return word[1:-1]
+    return word
+
+
 def flux_controllers(root=ROOT):
     """The controllers that the bootstrap's `flux install` deploys: its
     --components and any --components-extra.
 
     The command is read wherever it is in the bootstrap's shell scripts, and
-    must be the only one there. It must install the pinned $FLUX_VERSION and
-    list its components; a name that is not plain text, such as a variable,
-    stops the check.
+    must be the only one there, also on its own line. Its words are read as
+    the shell splits them, with their quotes: a redirection and its target
+    are not arguments, and a pipe or list operator ends the command. It must
+    install the pinned "$FLUX_VERSION", as the shell expands it, and list its
+    components; a name that is not plain text, such as a variable, stops the
+    check.
     """
     commands = []
     for path in _files(root, (FLUX_SCRIPTS,)):
@@ -690,33 +705,36 @@ def flux_controllers(root=ROOT):
             continue
         # A backslash at the end of a line continues the command.
         for line in _uncomment(path.read_text()).replace('\\\n', ' ').split('\n'):
-            found = FLUX_INSTALL.search(line)
-            if found:
-                commands.append((name, line[found.end():]))
+            commands += [(name, line[found.end():]) for found in FLUX_INSTALL.finditer(line)]
     if len(commands) != 1:
         raise CheckError(f'expected one flux install command in {FLUX_SCRIPTS}/*.sh, found '
                          + (', '.join(name for name, _ in commands) or 'none'))
     name, arguments = commands[0]
-    lexer = shlex.shlex(arguments, posix=True, punctuation_chars=True)
+    # Not POSIX mode, so that each word keeps its quotes.
+    lexer = shlex.shlex(arguments, posix=False, punctuation_chars=True)
     lexer.whitespace_split = True
-    words = []
+    words, target = [], False
     for word in lexer:
-        # The command ends at a redirection, a pipe or a list operator.
         if not word.strip('();<>|&'):
+            if '<' in word or '>' in word:
+                target = True
+                continue
             break
-        words.append(word)
+        if not target:
+            words.append(word)
+        target = False
     flags = {flag: [] for flag in FLUX_FLAGS}
     for index, word in enumerate(words):
         flag, equals, value = word.partition('=')
         if flag in flags:
             flags[flag].append(value if equals else (words[index + 1] if index + 1 < len(words) else ''))
-    if flags['--version'] not in (['$FLUX_VERSION'], ['${FLUX_VERSION}']):
+    if flags['--version'] not in (['"$FLUX_VERSION"'], ['$FLUX_VERSION'], ['"${FLUX_VERSION}"'], ['${FLUX_VERSION}']):
         raise CheckError(f'{name}: expected flux install --version "$FLUX_VERSION", found '
-                         + (', '.join(map(json.dumps, flags['--version'])) or 'none'))
+                         + (', '.join(flags['--version']) or 'none'))
     if not flags['--components']:
         raise CheckError(f'{name}: expected flux install --components')
     controllers = [part.strip() for value in flags['--components'] + flags['--components-extra']
-                   for part in value.split(',')]
+                   for part in _unquote(value).split(',')]
     unreadable = [json.dumps(part) for part in controllers if not re.fullmatch(r'[a-z][a-z-]*', part)]
     if unreadable:
         raise CheckError(f'{name}: flux install names components this check cannot read: ' + ', '.join(unreadable))
@@ -806,7 +824,12 @@ def _advisory(data, repository=''):
     ghsa = _text(data.get('ghsa_id'), 'an advisory\'s ghsa_id')
     if not ghsa:
         raise CheckError('an advisory has no ghsa_id')
-    entries = data.get('vulnerabilities') or []
+    entries = data.get('vulnerabilities')
+    if entries is None or entries == []:
+        # It names no package or range. In a repository's own advisory that
+        # is an entry of the repository's with a range nobody can read, so it
+        # is reported, unless the reviewed database's entries decide.
+        entries = [{}]
     if not isinstance(entries, list) or not all(isinstance(entry, dict) and isinstance(entry.get('package') or {}, dict)
                                                 for entry in entries):
         raise CheckError(f'{ghsa}: unexpected vulnerabilities: {json.dumps(entries, default=str)[:200]}')
@@ -948,6 +971,9 @@ def _releases(upstream, repository):
     url = f'/repos/{repository}/releases?per_page=100'
     for release in _records(upstream.json(url), url):
         tag = _text(release.get('tag_name'), f'{repository} release')
+        # A release without a tag could be the newest one.
+        if not tag:
+            raise CheckError(f'{url}: a release has no tag_name')
         version = parse_version(tag)
         if version and not version.pre and not release.get('draft') and not release.get('prerelease'):
             releases.append((version, tag, _text(release.get('published_at'), f'{repository} {tag}')[:10]))

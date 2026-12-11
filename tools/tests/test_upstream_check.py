@@ -398,7 +398,11 @@ class PinTests(unittest.TestCase):
                     ('runtime/manifests/proxy.yaml', 'containers:\n- image: docker.io/library/traefik:v3.8.1\n',
                      'docker.io/library/traefik:v'),
                     ('api/internal/controlplane/machineconfig/ingress.go', 'const image = "traefik@sha256:abc"\n',
-                     'traefik@sha256:')]:
+                     'traefik@sha256:'),
+                    # K3s's mirror, and a tag that is no version.
+                    ('runtime/manifests/mirror.yaml', '- image: rancher/mirrored-library-traefik:v3.7.15\n',
+                     'rancher/mirrored-library-traefik:v3.7.15'),
+                    ('runtime/manifests/latest.yaml', '- image: "traefik:latest"\n', 'traefik:latest')]:
                 with self.subTest(name):
                     other = root / name
                     other.parent.mkdir(parents=True, exist_ok=True)
@@ -419,9 +423,10 @@ class PinTests(unittest.TestCase):
                     traefik(TRAEFIK_PIN)
                 subprocess.run(['git', '-C', str(root), 'rm', '-q', '--cached', str(cache)], check=True)
                 cache.unlink()
-            # Words such as Traefik's CRD group are not an image.
+            # Words such as Traefik's CRD group, or its service's host name and port, are not an image.
             other = root / 'api/internal/controlplane/machineconfig/ingress.go'
-            other.write_text('apiVersion: traefik.io/v1alpha1\nkind: IngressRoute\n')
+            other.write_text('apiVersion: traefik.io/v1alpha1\nkind: IngressRoute\n'
+                             'const api = "http://traefik.kube-system.svc.cluster.local:8080"\n')
             self.assertEqual(len(traefik(TRAEFIK_PIN)), 1)
             other.unlink()
             # The line is the tag's, also where a merge key brings it.
@@ -533,8 +538,16 @@ class VersionTests(unittest.TestCase):
                     ('a list given twice', install('--components source-controller --components kustomize-controller'),
                      ['source-controller', 'kustomize-controller']),
                     ('braces', install('--components source-controller', '"${FLUX_VERSION}"'), ['source-controller']),
-                    ('a redirection without a space', install('--components source-controller --export>/x --components y'),
+                    # A redirection and its target are not arguments, but the command goes on after them.
+                    ('a redirection', install('--components source-controller --export>/x --components-extra '
+                                              'image-reflector-controller 2>&1'),
+                     ['source-controller', 'image-reflector-controller']),
+                    ('a redirection between a flag and its value', install('--components > "$OUT" source-controller'),
                      ['source-controller']),
+                    ('a pipe', install('--components source-controller | tee flux.yaml --components y'),
+                     ['source-controller']),
+                    ('single quotes', install("--components 'source-controller,kustomize-controller'"),
+                     ['source-controller', 'kustomize-controller']),
                     ('a command on one line', original.replace(' \\\n    --components', ' --components'),
                      ['source-controller', 'kustomize-controller']),
                     ('a comment', original + '# flux install --components notification-controller\n',
@@ -552,7 +565,17 @@ class VersionTests(unittest.TestCase):
                     ('an empty name', install('--components source-controller,'),
                      'flux install names components this check cannot read: ""'),
                     ('another version', install('--components source-controller', 'v2.9.0'),
-                     'expected flux install --version "$FLUX_VERSION", found "v2.9.0"'),
+                     'expected flux install --version "$FLUX_VERSION", found v2.9.0'),
+                    # Bash passes a single-quoted $FLUX_VERSION as it is, not the pinned release.
+                    ('a single-quoted version', install('--components source-controller', "'$FLUX_VERSION'"),
+                     "expected flux install --version \"$FLUX_VERSION\", found '$FLUX_VERSION'"),
+                    ('an escaped version', install('--components source-controller', '\\$FLUX_VERSION'),
+                     'found \\$FLUX_VERSION'),
+                    ('a quote inside a name', install('--components source-"controller"'),
+                     'cannot read: "source-\\"controller\\""'),
+                    ('a second install on the line', original.replace('--export >', '--export; flux install --components y >'),
+                     'expected one flux install command in runtime/*.sh, found runtime/lib/components.sh, '
+                     'runtime/lib/components.sh'),
                     ('no version', install('--components source-controller', '').replace('--version ', ''),
                      'expected flux install --version "$FLUX_VERSION", found none'),
                     ('no command', original.replace('install --version', 'version'), 'found none')]:
@@ -684,6 +707,9 @@ class CheckTests(unittest.TestCase):
                  'expected a list of objects, found ["2026.10.7"]'),
                 ('a tag that is not text', Upstream(releases={'cloudflare/cloudflared': [{'tag_name': 2026}]}),
                  'cloudflare/cloudflared release: expected text, found 2026'),
+                # It could be the newest.
+                ('a release without a tag', Upstream(releases={'cloudflare/cloudflared': [release('2026.10.7'), {'tag_name': None}]}),
+                 'releases?per_page=100: a release has no tag_name'),
                 ('channels that are not a list', Upstream({'stable': 'v99.1.0+k3s1'}),
                  f'{upstream_check.K3S_CHANNELS}: expected a list of objects'),
                 ('a channel that is not text', Upstream([{'name': line, 'latest': 1}]),
@@ -715,6 +741,19 @@ class CheckTests(unittest.TestCase):
                 self.fake.repository_advisories['traefik/traefik'] = [dict(traefik[0], cvss_severities=severities)]
                 finding = next(f for f in check(self.fake).findings if f.advisory.ghsa == 'GHSA-aaaa-traefik')
                 self.assertIsNone(finding.advisory.score)
+
+    def test_an_advisory_that_names_no_package_is_reported(self):
+        traefik = self.fake.repository_advisories['traefik/traefik']
+        for vulnerabilities in (None, []):
+            with self.subTest(vulnerabilities=vulnerabilities):
+                self.fake.repository_advisories['traefik/traefik'] = [dict(traefik[0], vulnerabilities=vulnerabilities)]
+                found = {(f.pin.label, f.advisory.ghsa, f.readable) for f in check(self.fake).findings}
+                # Its own repository's component, at a version nobody can tell.
+                self.assertIn(('Traefik 3.7.15', 'GHSA-aaaa-traefik', False), found)
+                self.assertEqual({label for label, ghsa, _ in found if ghsa == 'GHSA-aaaa-traefik'}, {'Traefik 3.7.15'})
+        # The reviewed database's entries decide when they can be read.
+        self.fake.database.append(advisory('GHSA-aaaa-traefik', 'high', [('github.com/traefik/traefik/v3', '< 3.7.0', '3.7.0')]))
+        self.assertNotIn('GHSA-aaaa-traefik', {f.advisory.ghsa for f in check(self.fake).findings})
 
     def test_an_unreadable_range_is_reported_not_skipped(self):
         unreadable = [(f.pin.label, f.advisory.ghsa) for f in self.result.findings if not f.readable]
