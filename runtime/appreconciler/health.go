@@ -26,6 +26,7 @@ type health struct {
 }
 type probeResult struct {
 	id, uid string
+	health  *health
 	success bool
 	at      time.Time
 }
@@ -93,7 +94,7 @@ func (p *Probes) Poll(ctx context.Context, instances map[string]*Instance, view 
 		case r := <-p.results:
 			h := p.values[r.id]
 			i := instances[r.id]
-			if h == nil || i == nil || h.uid != r.uid {
+			if h == nil || h != r.health || i == nil || h.uid != r.uid {
 				continue
 			}
 			h.pending = false
@@ -174,15 +175,24 @@ consumed:
 					}
 				}
 			}
-			select {
-			case p.results <- probeResult{id: id, uid: uid, success: ok, at: time.Now().UTC()}:
-			case <-ctx.Done():
-				// A canceled reconciliation tick must not strand the probe slot.
+			clearPending := func() {
 				p.mu.Lock()
 				if p.values[id] == h {
 					h.pending = false
 				}
 				p.mu.Unlock()
+			}
+			if ctx.Err() != nil {
+				// A canceled caller context must not record a spurious probe failure
+				// or strand the probe slot.
+				clearPending()
+				return
+			}
+			select {
+			case p.results <- probeResult{id: id, uid: uid, health: h, success: ok, at: time.Now().UTC()}:
+			case <-ctx.Done():
+				// A canceled caller context must not strand the probe slot.
+				clearPending()
 			}
 		}()
 	}

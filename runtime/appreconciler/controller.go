@@ -199,6 +199,7 @@ func (c *Controller) observe(o Observation) error {
 // Tick never interprets an unavailable input, failed observation or missing object as an empty desired set.
 // Only this loop makes lifecycle decisions; SDK callbacks commit identity and fresh observations.
 func (c *Controller) Tick(ctx context.Context) error {
+	probeCtx := ctx
 	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
 	now := c.now()
@@ -214,14 +215,14 @@ func (c *Controller) Tick(ctx context.Context) error {
 		if err != nil || closeErr != nil {
 			return errors.Join(ErrClock, err, closeErr)
 		}
-		safetyErr := c.safety(ctx)
+		safetyErr := c.safety(ctx, probeCtx)
 		// The clock flag forbids completion evidence; this reports only a fault,
 		// never a fresh absence observation from safety's synthetic view.
 		return errors.Join(ErrClock, safetyErr, c.report(ctx, map[string]bool{}, View{}, now))
 	}
 	view, err := c.Cluster.Read(ctx)
 	if err != nil {
-		return errors.Join(err, c.safety(ctx))
+		return errors.Join(err, c.safety(ctx, probeCtx))
 	}
 	if before.InputDigest == "" && (view.Artifact != "" || len(view.Pods) != 0 || len(view.Services) != 0) {
 		return ErrStateLost
@@ -302,7 +303,7 @@ func (c *Controller) Tick(ctx context.Context) error {
 	// Consume fresh endpoint eligibility and pending probe results before rolling
 	// decisions can rely on a successor's earlier ready observation.
 	c.Probes.Configure(before.Instances, view)
-	c.Probes.Poll(ctx, before.Instances, view, now)
+	c.Probes.Poll(probeCtx, before.Instances, view, now)
 	err = c.Journal.Update(func(s *State) error {
 		s.LastClock = now
 		s.ClockUncertain = false
@@ -517,7 +518,7 @@ func (c *Controller) Tick(ctx context.Context) error {
 		return errors.Join(inputErr, c.report(ctx, map[string]bool{}, view, now))
 	}
 	c.Probes.Configure(s.Instances, view)
-	ready := c.Probes.Poll(ctx, s.Instances, view, now)
+	ready := c.Probes.Poll(probeCtx, s.Instances, view, now)
 	if err := c.Journal.Update(func(s *State) error {
 		for id := range ready {
 			if c.Probes.Started(id, s.Instances[id].PodUID) && s.Instances[id].Phase == "starting" {
@@ -905,7 +906,7 @@ func (c *Controller) retireOwner(ctx context.Context, s State) error {
 // A Kubernetes outage cannot turn a failed probe into perpetual ready heartbeats.
 // Only already registered immutable endpoints can resume here; no workloads,
 // publication, cleanup proof or new registrations are inferred from cached state.
-func (c *Controller) safety(ctx context.Context) error {
+func (c *Controller) safety(ctx, probeCtx context.Context) error {
 	s := c.Journal.View()
 	view := View{Pods: map[string]Pod{}, Endpoints: map[string]map[string]bool{}}
 	for _, i := range s.Instances {
@@ -924,6 +925,6 @@ func (c *Controller) safety(ctx context.Context) error {
 	}
 
 	c.Probes.Configure(s.Instances, view)
-	ready := c.Probes.Poll(ctx, s.Instances, view, c.now())
+	ready := c.Probes.Poll(probeCtx, s.Instances, view, c.now())
 	return c.syncOwner(ctx, s, ready, view)
 }
