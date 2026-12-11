@@ -1,9 +1,11 @@
 package controlplane
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -667,6 +669,51 @@ func TestAssignmentReportValidationAndProviderBackoff(t *testing.T) {
 	if count(t, s, `SELECT count(*) FROM lpcc.machine_states WHERE failures=3 AND next_attempt_at>now()+interval '55 minutes'`) != 1 {
 		t.Fatal("app changes reset provider backoff")
 	}
+}
+
+func TestReplacementLockTimeoutDiagnostics(t *testing.T) {
+	s := newTestServer(t)
+	adminA(t, s)
+	c := enroll(t, s, ownerA, strings.Repeat("c", 64))
+	old := publishAssignmentRevision(t, s, registryFixture(t), "")
+	requireStatus(t, putApp(t, s, c, old, 0, 1), 202)
+	next := publishAssignmentRevision(t, s, strings.Replace(registryFixture(t), `app_version = "1"`, `app_version = "2"`, 1), old.RevisionID)
+	path := appPath(c, old) + "/replace"
+	body := map[string]any{"expected_generation": 1, "target": map[string]any{"revision_id": next.RevisionID, "digest": next.Digest, "expected_generation": 0}}
+
+	var logs bytes.Buffer
+	s.logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	s.logLimited("control plane operation failed", "request.failure", "", errors.New("prior unrelated error"))
+	for _, tc := range []struct {
+		step, query string
+		args        []any
+	}{
+		{step: "policy_advisory", query: `SELECT pg_advisory_xact_lock(1129073483, 2)`},
+		{step: "machine_row", query: `SELECT FROM lpcc.machines WHERE node_id=$1 FOR UPDATE`, args: []any{c["node_id"]}},
+		{step: "machine_state_init", query: `LOCK TABLE lpcc.machine_states IN SHARE MODE`},
+		{step: "machine_state_row", query: `SELECT FROM lpcc.machine_states WHERE node_id=$1 FOR UPDATE`, args: []any{c["node_id"]}},
+		{step: "assignment_intent_write", query: `SELECT FROM lpcc.machine_app_requests WHERE node_id=$1 AND revision_id=$2 FOR UPDATE`, args: []any{c["node_id"], old.RevisionID}},
+	} {
+		t.Run(tc.step, func(t *testing.T) {
+			logs.Reset()
+			lock := holdReportLock(t, s, tc.query, tc.args...)
+			requireStatus(t, request(t, s, "POST", path, "session-a", body), 503)
+			requireNoError(t, lock.Rollback())
+			var event struct {
+				Reason    string `json:"reason"`
+				LockStep  string `json:"lock_step"`
+				ElapsedMS int64  `json:"elapsed_ms"`
+			}
+			requireNoError(t, json.Unmarshal(logs.Bytes(), &event))
+			if event.Reason != "postgres_55P03" || event.LockStep != tc.step || event.ElapsedMS < 1900 {
+				t.Fatal("unexpected lock diagnostic", logs.String())
+			}
+			if count(t, s, `SELECT count(*) FROM lpcc.machine_app_versions WHERE node_id=$1`, c["node_id"]) != 1 {
+				t.Fatal("failed replacement changed assignment history")
+			}
+		})
+	}
+	requireStatus(t, request(t, s, "POST", path, "session-a", body), 202)
 }
 
 func TestReplacementSelectsCleanupPolicyAndPreservesLineage(t *testing.T) {

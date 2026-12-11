@@ -59,7 +59,7 @@ type Server struct {
 	build          func(machineconfig.Desired) ([]byte, string, error)
 	machineReport  func(context.Context, machineconfig.Machine, string) (machineconfig.Report, time.Time, error)
 	denialMu       sync.Mutex
-	denials        map[AdminAction]denialWindow
+	denials        map[diagnosticBucket]denialWindow
 	tunnels        *tunnel.Manager
 	configs        *machineconfig.Manager
 	discovery      *fleet.Manager
@@ -488,7 +488,11 @@ func (s *Server) configuration(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) databaseError(w http.ResponseWriter, err error) {
-	s.logger.Error("database operation failed", "error", err)
+	if diagnosticReason(err) == lockTimeoutReason {
+		s.logLimitedAt(slog.LevelError, "database operation failed", "database.failure", "", err)
+	} else {
+		s.logger.Error("database operation failed", "error", err)
+	}
 	fail(w, 503, "database temporarily unavailable")
 }
 func respond(w http.ResponseWriter, status int, value any) {

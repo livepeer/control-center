@@ -361,7 +361,7 @@ func (s *Server) operatorPolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, node := range nodes {
-		if e = applyOwnerPolicy(r.Context(), tx, node, address, name, in.Denied); e != nil {
+		if e = applyOwnerPolicy(r.Context(), tx, node, name, in.Denied); e != nil {
 			if errors.Is(e, machineapps.ErrRequestedBudget) {
 				fail(w, 409, "requested assignments exceed machine limits")
 				return
@@ -385,7 +385,7 @@ func (s *Server) operatorPolicy(w http.ResponseWriter, r *http.Request) {
 	s.requestReconcile()
 	respond(w, 200, map[string]any{"generation": gen + 1, "changed": true})
 }
-func applyOwnerPolicy(ctx context.Context, tx *sql.Tx, node, owner, name string, denied bool) error {
+func applyOwnerPolicy(ctx context.Context, tx *sql.Tx, node, name string, denied bool) error {
 	if !denied {
 		lifecycle, e := lockAppMachine(ctx, tx, node)
 		if e != nil {
@@ -394,13 +394,20 @@ func applyOwnerPolicy(ctx context.Context, tx *sql.Tx, node, owner, name string,
 		if lifecycle != "active" {
 			return nil
 		}
-		if e = machineapps.CheckRequestedBudget(ctx, tx, node); e != nil {
-			return e
-		}
 	}
 	heads, e := machineapps.Heads(ctx, tx, node)
 	if e != nil {
 		return e
+	}
+	if !denied {
+		if e = machineapps.CheckRequestedBudget(node, heads); e != nil {
+			return e
+		}
+		for _, h := range heads {
+			if h.AppName == name && h.Desired == "absent" && h.CompletedAt == nil {
+				return nil
+			}
+		}
 	}
 	changed := false
 	for _, h := range heads {
@@ -411,45 +418,20 @@ func applyOwnerPolicy(ctx context.Context, tx *sql.Tx, node, owner, name string,
 		if denied && a.Desired == "present" {
 			a = a.Absent()
 			a.Generation++
-			if e = machineapps.AppendEffective(ctx, tx, node, "operator-policy", a); e != nil {
-				return e
-			}
-			changed = true
-		} else if !denied && a.Desired == "absent" && h.CompletedAt != nil {
-			pending := false
-			for _, source := range heads {
-				if source.AppName == name && source.Desired == "absent" && source.CompletedAt == nil {
-					pending = true
-				}
-			}
-			if pending {
-				continue
-			}
-			var raw []byte
-			e = tx.QueryRowContext(ctx, `SELECT intent FROM lpcc.machine_app_requests WHERE node_id=$1 AND revision_id=$2`, node, a.RevisionID).Scan(&raw)
-			if errors.Is(e, sql.ErrNoRows) {
-				continue
-			}
-			if e != nil {
-				return e
-			}
-			var requested schema.AppAssignment
-			if json.Unmarshal(raw, &requested) != nil {
-				return errors.New("invalid requested intent")
-			}
-			if requested.Desired != "present" {
-				continue
-			}
-			requested.Generation = a.Generation + 1
-			requested.ActivationGeneration = requested.Generation
-			requested.Replacement = nil
-			requested.StartAfter = nil
-			requested.StartAllowed = true
-			if e = machineapps.AppendEffective(ctx, tx, node, "operator-policy", requested); e != nil {
-				return e
-			}
-			changed = true
+		} else if !denied && a.Desired == "absent" && h.Requested != nil && h.Requested.Desired == "present" {
+			a = *h.Requested
+			a.Generation = h.Generation + 1
+			a.ActivationGeneration = a.Generation
+			a.Replacement = nil
+			a.StartAfter = nil
+			a.StartAllowed = true
+		} else {
+			continue
 		}
+		if e = machineapps.AppendEffective(ctx, tx, node, "operator-policy", a); e != nil {
+			return e
+		}
+		changed = true
 	}
 	if changed {
 		return machineapps.Bump(ctx, tx, node)

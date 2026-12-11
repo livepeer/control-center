@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -513,6 +514,7 @@ func TestMembershipRecheckFailureAudited(t *testing.T) {
 	adminA(t, s)
 	var logs bytes.Buffer
 	s.logger = slog.New(slog.NewTextHandler(&logs, nil))
+	s.logLimited("control plane operation failed", "request.failure", "", errors.New("prior unrelated error"))
 	lock, err := s.db.BeginTx(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -537,7 +539,7 @@ func TestMembershipRecheckFailureAudited(t *testing.T) {
 	if count(t, s, `SELECT count(*) FROM lpcc.admin_audit_events WHERE actor_id=$1 AND action='assignment.create' AND outcome='failure'`, ownerA) != 1 {
 		t.Fatal("authorized recheck failure was not audited")
 	}
-	if !strings.Contains(logs.String(), "postgres_55P03") || strings.Contains(logs.String(), "session-a") {
+	if !strings.Contains(logs.String(), "reason=postgres_55P03") || !strings.Contains(logs.String(), "lock_step=unknown") || strings.Contains(logs.String(), "session-a") {
 		t.Fatal("missing safe lock-timeout diagnostic", logs.String())
 	}
 }

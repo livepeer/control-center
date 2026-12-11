@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/livepeer/control-center/schema"
 )
@@ -41,6 +42,8 @@ func (s *Server) respondError(w http.ResponseWriter, err error) {
 	}{p.message, p.reason, p.fields})
 }
 
+const policyLockTimeoutSQL = `SET LOCAL lock_timeout = '2s'`
+
 // Policy writers share this lock. READ COMMITTED and the separate lock/check
 // statements ensure a queued mutation sees a revocation committed while waiting.
 func (s *Server) policyTx(ctx context.Context) (*sql.Tx, error) {
@@ -48,8 +51,10 @@ func (s *Server) policyTx(ctx context.Context) (*sql.Tx, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err = tx.ExecContext(ctx, `SET LOCAL lock_timeout = '2s'`); err == nil {
+	if _, err = tx.ExecContext(ctx, policyLockTimeoutSQL); err == nil {
+		started := time.Now()
 		_, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(1129073483, 2)`)
+		err = lockAttemptError(err, "policy_advisory", started)
 	}
 	if err != nil {
 		tx.Rollback()

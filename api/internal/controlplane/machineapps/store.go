@@ -127,24 +127,6 @@ func Snapshot(ctx context.Context, q Querier, node string) (*schema.AppAssignmen
 	return set, rows.Err()
 }
 
-func Append(ctx context.Context, tx *sql.Tx, node, actor string, a schema.AppAssignment) error {
-	raw, e := json.Marshal(a)
-	if e != nil {
-		return e
-	}
-	if _, e = tx.ExecContext(ctx, `INSERT INTO lpcc.machine_app_requests(node_id,revision_id,intent) VALUES($1,$2,$3) ON CONFLICT(node_id,revision_id) DO UPDATE SET intent=EXCLUDED.intent`, node, a.RevisionID, string(raw)); e != nil {
-		return e
-	}
-	var denied bool
-	e = tx.QueryRowContext(ctx, `SELECT COALESCE(p.denied,false) FROM lpcc.enrollments m JOIN lpcc.app_revisions r ON r.revision_id=$2 LEFT JOIN lpcc.operator_app_policy p ON p.orchestrator_address=m.orchestrator_address AND p.app_name=r.app_name WHERE m.node_id=$1`, node, a.RevisionID).Scan(&denied)
-	if e != nil {
-		return e
-	}
-	if denied {
-		a = a.Absent()
-	}
-	return AppendEffective(ctx, tx, node, actor, a)
-}
 func AppendEffective(ctx context.Context, tx *sql.Tx, node, actor string, a schema.AppAssignment) error {
 	raw, err := json.Marshal(a)
 	if err != nil {
@@ -188,11 +170,7 @@ func RecordDelivery(ctx context.Context, tx *sql.Tx, set *schema.AppAssignmentSe
 var ErrRequestedBudget = errors.New("requested assignment budget exceeded")
 
 // Reserve full requested work even while policy masks it from execution.
-func CheckRequestedBudget(ctx context.Context, q Querier, node string) error {
-	heads, e := Heads(ctx, q, node)
-	if e != nil {
-		return e
-	}
+func CheckRequestedBudget(node string, heads []Version) error {
 	set := schema.AppAssignmentSetV1{SchemaVersion: 1, NodeID: node, Generation: 1, Entries: []schema.AppAssignment{}}
 	for _, h := range heads {
 		if h.Requested != nil && h.Requested.Desired == "present" {
