@@ -41,7 +41,7 @@ func reportDBError(err error) error {
 		return ErrStaleStatus
 	}
 	var pg *pgconn.PgError
-	if errors.As(err, &pg) && pg.Code == "55P03" {
+	if errors.As(err, &pg) && pg.Code == "55P03" && pg.Hint != "reading previous machine report" {
 		return ErrReportBusy
 	}
 	return err
@@ -72,9 +72,10 @@ func (s *Manager) RecordReport(ctx context.Context, m Machine, report Report) (b
 		return false, err
 	}
 	defer tx.Rollback()
-	if !m.Terminal {
-		// Serialize each component even before it has a report row, without
-		// making overlapping requests wait on a database connection.
+	lockBeforePreparation := !m.Terminal && report.Onchain != nil && report.Onchain.Applied
+	if lockBeforePreparation {
+		// Applied reports reserve the same component lock as fence_machine_report
+		// before preparing the bundle and waiting for a grant.
 		var acquired bool
 		if err = tx.QueryRowContext(ctx, `SELECT pg_try_advisory_xact_lock(hashtextextended($1::text || ':' || $2::text,17242))`, m.NodeID, report.Component).Scan(&acquired); err != nil {
 			return false, err
@@ -91,33 +92,21 @@ func (s *Manager) RecordReport(ctx context.Context, m Machine, report Report) (b
 		}
 	}
 
-	// Refresh, retirement, publication and grant issuance take the exclusive
-	// machine lock. Config fetches only update a non-key column.
-	query := `SELECT 1 FROM lpcc.machines WHERE node_id=$1 AND credential_version=$2 FOR KEY SHARE`
-	if m.Terminal {
-		query = `SELECT 1 FROM lpcc.enrollments WHERE node_id=$1 AND credential_version=$2 AND retired_at IS NOT NULL FOR UPDATE`
-	} else if onchain.attemptedGrantLock {
-		// A grant lookup can retain a row lock even if it returns no rows.
-		// Retirement and issuance may hold the machine while waiting for it.
-		query += " NOWAIT"
-	}
-	var locked int
-	if err = tx.QueryRowContext(ctx, query, m.NodeID, m.CredentialVersion).Scan(&locked); err != nil {
+	var busy bool
+	var previousJSON []byte
+	err = tx.QueryRowContext(ctx, `SELECT busy,previous FROM lpcc.fence_machine_report($1,$2,$3,$4,$5,$6)`,
+		m.NodeID, report.Component, m.CredentialVersion, m.Terminal, !m.Terminal && !lockBeforePreparation, onchain.attemptedGrantLock).Scan(&busy, &previousJSON)
+	if err != nil {
 		return false, reportDBError(err)
 	}
-	// Recheck the enrollment on a fresh snapshot after any lock wait.
-	var previous Report
-	var previousJSON []byte
-	err = tx.QueryRowContext(ctx, `SELECT COALESCE(r.report,'{}'::jsonb) FROM lpcc.enrollments e
- LEFT JOIN lpcc.machine_reports r ON r.node_id=e.node_id AND r.credential_version=e.credential_version AND r.component=$2
- WHERE e.node_id=$1 AND e.credential_version=$3 AND (e.retired_at IS NOT NULL)=$4`, m.NodeID, report.Component, m.CredentialVersion, m.Terminal).Scan(&previousJSON)
-	if errors.Is(err, sql.ErrNoRows) {
+	if busy {
+		return false, ErrReportBusy
+	}
+	if previousJSON == nil {
 		return false, ErrStaleStatus
 	}
-	if err == nil {
-		err = json.Unmarshal(previousJSON, &previous)
-	}
-	if err != nil {
+	var previous Report
+	if err := json.Unmarshal(previousJSON, &previous); err != nil {
 		return false, err
 	}
 	if report.Sequence == previous.Sequence {
