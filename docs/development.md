@@ -39,6 +39,12 @@ npm --prefix ui run test:worker
 
 CI runs `gofmt`, race tests (PostgreSQL, Node, cloudflared, Traefik, VictoriaMetrics, VictoriaLogs, vmagent fixtures), `go vet`, Staticcheck, Govulncheck, UI build/browser/Worker tests, Wrangler production dry-run, and bootstrap/remote-runner/Runtime tests. [Vulnerability scan](../.github/workflows/security.yml) also runs Govulncheck on `main` every Monday and on manual dispatch.
 
+The same weekly run checks the third-party components that Dependabot does not update, such as K3s, Flux and what K3s bundles, with [`tools/upstream-check.py`](../tools/upstream-check.py); `python3 tools/upstream-check.py --help` describes what it reads.
+
+- **Results** — advisories that cover a pinned version are in Security > Code scanning (category `upstream-components`) and in the run's summary. While a weekly job fails, one open `security` issue collects a comment per run and closes when both jobs pass (set the repository variable `SECURITY_ISSUE_ASSIGNEES` to assign it). Newer releases are listed in one open `dependencies` issue, with the files each update changes.
+- **Run it locally** — `python3 -m pip install -r tools/requirements.txt`, then `python3 tools/upstream-check.py` (it uses `GITHUB_TOKEN`, `GH_TOKEN` or `gh auth token`).
+- **Exceptions** — an advisory checked by hand that does not apply goes in `IGNORED` in the tool, with the reason. The entry stops matching when the pin moves, so the next version is checked again.
+
 [Build](../.github/workflows/build.yml) validates API, secrets, Runtime, and Grafana images on Linux `amd64`/`arm64` for PRs, `main`, and manual runs. After checks pass on a `main` push, [Publish images](../.github/workflows/publish.yml) builds each deployable `linux/amd64` image once and pushes it to GHCR as `ghcr.io/livepeer/controlcenter-<name>:sha-<commit>` (`api`, `secrets`, `grafana`, `runtime`, `connector`, `node`). The managed Node image uses the Node release in `go.mod`; CI checks that its binary reports that release and carries the runtime image's wrapper before pushing it. The run summary and `release` artifact list the digests. Machines pull runtime, connector, and node anonymously; the other packages are private. Published tags are never replaced, so reruns reuse existing images.
 
 After a successful `main` build, [Notify staging](../.github/workflows/deploy-dispatch.yml)
