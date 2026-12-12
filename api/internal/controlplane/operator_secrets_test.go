@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/livepeer/control-center/api/internal/controlplane/machineapps"
 	"github.com/livepeer/control-center/schema"
@@ -56,14 +57,96 @@ func TestOwnerDenialRetainsIntentAndReallowWaitsForCleanup(t *testing.T) {
 	set, digest, _ := appBundle(t, s, c)
 	removal := findApp(t, set, r.RevisionID)
 	requireStatus(t, appReport(t, s, c, removal, digest, "removed"), 200)
-	if e = s.reconcile(t.Context()); e != nil {
-		t.Fatal(e)
+
+	for _, tc := range []struct {
+		name, update string
+		args         []any
+		original     any
+	}{
+		{"policy_denied", `UPDATE lpcc.operator_app_policy SET denied=$1 WHERE orchestrator_address=$2 AND app_name=$3`, []any{true, orchA, r.Name}, false},
+		{"machine_draining", `UPDATE lpcc.machine_states SET rollout=jsonb_set(rollout,'{lifecycle}',to_jsonb($1::text)) WHERE node_id=$2`, []any{"draining", c["node_id"]}, "active"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lock, err := s.policyTx(t.Context())
+			requireNoError(t, err)
+			defer lock.Rollback()
+			done := make(chan error, 1)
+			go func() { done <- s.restoreAllowedApps(t.Context()) }()
+			waitForPolicyWaiters(t, s, 1)
+			_, err = lock.Exec(tc.update, tc.args...)
+			requireNoError(t, err)
+			requireNoError(t, lock.Commit())
+			requireNoError(t, <-done)
+			head, err := machineapps.Head(t.Context(), s.db, c["node_id"], r.RevisionID)
+			if err != nil || head.Desired != "absent" || head.Generation != 2 {
+				t.Fatal("queued pass restored a stale candidate", head, err)
+			}
+			execSQL(t, s.db, tc.update, append([]any{tc.original}, tc.args[1:]...)...)
+		})
+	}
+
+	execSQL(t, s.db, `DELETE FROM lpcc.machine_states WHERE node_id=$1`, c["node_id"])
+	requireNoError(t, s.restoreAllowedApps(t.Context()))
+	if count(t, s, `SELECT count(*) FROM lpcc.machine_states WHERE node_id=$1 AND rollout->>'lifecycle'='active'`, c["node_id"]) != 1 {
+		t.Fatal("restoration did not initialize active machine state")
 	}
 	head, e = machineapps.Head(t.Context(), s.db, c["node_id"], r.RevisionID)
 	if e != nil || head.Desired != "present" || head.ActivationGeneration != head.Generation || head.Generation != 3 {
 		t.Fatal("fresh activation missing", head, e)
 	}
+	requireEmptyPolicyPass(t, s)
+	if count(t, s, `SELECT count(*) FROM lpcc.machine_app_versions WHERE node_id=$1`, c["node_id"]) != 3 {
+		t.Fatal("empty pass appended assignment history")
+	}
 }
+
+func requireEmptyPolicyPass(t *testing.T, s *Server) {
+	t.Helper()
+	lock, err := s.policyTx(t.Context())
+	requireNoError(t, err)
+	defer lock.Rollback()
+	requireNoError(t, s.reconcilePolicy(t.Context()))
+}
+
+func TestPolicyDiscoveryKeepsLockTimeout(t *testing.T) {
+	s := newTestServer(t)
+	holdReportLock(t, s, `LOCK TABLE lpcc.operator_app_policy IN ACCESS EXCLUSIVE MODE`)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	err := s.restoreAllowedApps(ctx)
+	var timeout *lockTimeoutError
+	if !errors.As(err, &timeout) || timeout.step != "policy_discovery" {
+		t.Fatalf("expected a policy discovery lock timeout, got %v", err)
+	}
+	if timeout.elapsed < 1900*time.Millisecond {
+		t.Fatalf("policy discovery timed out after %s", timeout.elapsed)
+	}
+}
+
+func TestPolicyRestorationSkipsConcurrentRetirement(t *testing.T) {
+	s := newTestServer(t)
+	adminA(t, s)
+	c := enroll(t, s, ownerA, strings.Repeat("8", 64))
+	r := publishAssignmentRevision(t, s, registryFixture(t), "")
+	requireStatus(t, putApp(t, s, c, r, 0, 1), 202)
+	policy := "/api/operator/apps/" + r.Name + "/policy?orchestrator_address=" + orchA
+	requireStatus(t, request(t, s, "PUT", policy, "session-a", map[string]any{"denied": true, "expected_generation": 0}), 200)
+	requireStatus(t, request(t, s, "PUT", policy, "session-a", map[string]any{"denied": false, "expected_generation": 1}), 200)
+	set, digest, _ := appBundle(t, s, c)
+	requireStatus(t, appReport(t, s, c, findApp(t, set, r.RevisionID), digest, "removed"), 200)
+
+	node := c["node_id"]
+	retirement := holdReportLock(t, s, `DELETE FROM lpcc.machines WHERE node_id=$1`, node)
+	done := make(chan error, 1)
+	go func() { done <- s.restoreAllowedApps(t.Context()) }()
+	waitForStateLock(t, s, "SELECT 1 FROM lpcc.machines WHERE node_id=$1 FOR UPDATE", 1)
+	requireNoError(t, retirement.Commit())
+	requireNoError(t, <-done)
+	if count(t, s, `SELECT count(*) FROM lpcc.machine_app_versions WHERE node_id=$1`, node) != 2 {
+		t.Fatal("restoration changed assignment history after retirement")
+	}
+}
+
 func TestStolenEnrollmentGrantCannotReissueExistingMachineCredential(t *testing.T) {
 	s := newTestServer(t)
 	c := enroll(t, s, ownerA, strings.Repeat("d", 64))
@@ -111,6 +194,7 @@ func TestReallowWaitsForEveryReplacementRemoval(t *testing.T) {
 	if e != nil || head.Desired != "absent" {
 		t.Fatal("target restarted while source still draining", head, e)
 	}
+	requireEmptyPolicyPass(t, s)
 	set, digest, _ = appBundle(t, s, c)
 	requireStatus(t, appReport(t, s, c, findApp(t, set, first.RevisionID), digest, "removed"), 200)
 	if e = s.reconcile(t.Context()); e != nil {
@@ -412,9 +496,7 @@ func TestReallowDoesNotReactivateDrainingMachine(t *testing.T) {
 		t.Fatal(e)
 	}
 	requireStatus(t, request(t, s, "PUT", policy, "session-a", map[string]any{"denied": false, "expected_generation": 1}), 200)
-	if e := s.reconcile(t.Context()); e != nil {
-		t.Fatal(e)
-	}
+	requireEmptyPolicyPass(t, s)
 	h, e := machineapps.Head(t.Context(), s.db, c["node_id"], r.RevisionID)
 	if e != nil || h.Desired != "absent" {
 		t.Fatal("reallow resurrected draining machine", h, e)

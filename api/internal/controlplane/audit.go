@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log/slog"
 	"regexp"
 	"strconv"
 	"time"
@@ -17,6 +18,9 @@ type AdminTarget struct{ Kind, ID, Revision string }
 var actionPattern = regexp.MustCompile(`^[a-z][a-z0-9_.:-]{0,63}$`)
 var reasonPattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 var sqlStatePattern = regexp.MustCompile(`^[0-9A-Z]{5}$`)
+
+const lockTimeoutSQLState = "55P03"
+const lockTimeoutReason = "postgres_" + lockTimeoutSQLState
 
 func revisionString(n int64) string { return strconv.FormatInt(n, 10) }
 func safeField(s string, max int) bool {
@@ -46,8 +50,12 @@ func writeAudit(ctx context.Context, tx *sql.Tx, actorKind, actorID string, acti
 	return err
 }
 
-// Denied non-admin traffic never creates durable rows. Buckets are keyed only by
-// server-defined actions, not attacker-controlled identities or request paths.
+// Diagnostic buckets use only server-defined actions and lock steps.
+type diagnosticBucket struct {
+	action   AdminAction
+	lockStep string
+}
+
 type denialWindow struct {
 	start      time.Time
 	suppressed uint64
@@ -73,20 +81,55 @@ func diagnosticReason(err error) string {
 	return errorDetails(err).reason
 }
 
+type lockTimeoutError struct {
+	error
+	step    string
+	elapsed time.Duration
+}
+
+func (e *lockTimeoutError) Unwrap() error { return e.error }
+
+func lockAttemptError(err error, step string, started time.Time) error {
+	var pg *pgconn.PgError
+	if errors.As(err, &pg) && pg.Code == lockTimeoutSQLState {
+		return &lockTimeoutError{error: err, step: step, elapsed: time.Since(started)}
+	}
+	return err
+}
+
 func (s *Server) logLimited(message string, action AdminAction, actor string, err error) {
+	s.logLimitedAt(slog.LevelWarn, message, action, actor, err)
+}
+
+func (s *Server) logLimitedAt(level slog.Level, message string, action AdminAction, actor string, err error) {
+	reason := diagnosticReason(err)
+	key := diagnosticBucket{action: action}
+	var timeout *lockTimeoutError
+	if errors.As(err, &timeout) {
+		key.lockStep = timeout.step
+	} else if reason == lockTimeoutReason {
+		key.lockStep = "unknown"
+	}
 	s.denialMu.Lock()
 	defer s.denialMu.Unlock()
 	if s.denials == nil {
-		s.denials = make(map[AdminAction]denialWindow)
+		s.denials = make(map[diagnosticBucket]denialWindow)
 	}
-	window := s.denials[action]
+	window := s.denials[key]
 	if time.Since(window.start) < time.Minute {
 		window.suppressed++
-		s.denials[action] = window
+		s.denials[key] = window
 		return
 	}
-	s.logger.Warn(message, "action", action, "actor_id", actor, "reason", diagnosticReason(err), "suppressed", window.suppressed)
-	s.denials[action] = denialWindow{start: time.Now()}
+	fields := []any{"action", action, "actor_id", actor, "reason", reason, "suppressed", window.suppressed}
+	if key.lockStep != "" {
+		fields = append(fields, "lock_step", key.lockStep)
+	}
+	if timeout != nil {
+		fields = append(fields, "elapsed_ms", timeout.elapsed.Milliseconds())
+	}
+	s.logger.Log(context.Background(), level, message, fields...)
+	s.denials[key] = denialWindow{start: time.Now()}
 }
 
 // Only callers that passed administrator authorization reach this path. A fresh,

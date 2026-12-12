@@ -41,24 +41,29 @@ type assignmentInput struct {
 	} `json:"target"`
 }
 
+var errAppMachineNotFound = problem(404, "machine_not_found", "Machine not found.")
+
 // Lock the live enrollment before state/history, shared with configuration
 // publication and credential changes. The policy lock is already held.
 func lockAppMachine(ctx context.Context, tx *sql.Tx, node string) (string, error) {
 	var present int
+	started := time.Now()
 	err := tx.QueryRowContext(ctx, `SELECT 1 FROM lpcc.machines WHERE node_id=$1 FOR UPDATE`, node).Scan(&present)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", problem(404, "machine_not_found", "Machine not found.")
+		return "", errAppMachineNotFound
 	}
 	if err != nil {
-		return "", err
+		return "", lockAttemptError(err, "machine_row", started)
 	}
+	started = time.Now()
 	_, err = tx.ExecContext(ctx, `INSERT INTO lpcc.machine_states(node_id,state) VALUES($1,'{}') ON CONFLICT DO NOTHING`, node)
 	if err != nil {
-		return "", err
+		return "", lockAttemptError(err, "machine_state_init", started)
 	}
 	var lifecycle string
+	started = time.Now()
 	err = tx.QueryRowContext(ctx, `SELECT rollout->>'lifecycle' FROM lpcc.machine_states WHERE node_id=$1 FOR UPDATE`, node).Scan(&lifecycle)
-	return lifecycle, err
+	return lifecycle, lockAttemptError(err, "machine_state_row", started)
 }
 
 func optionalHead(ctx context.Context, q machineapps.Querier, node, id string) (machineapps.Version, error) {
@@ -67,6 +72,26 @@ func optionalHead(ctx context.Context, q machineapps.Querier, node, id string) (
 		return machineapps.Version{}, nil
 	}
 	return v, err
+}
+
+func appendAssignment(ctx context.Context, tx *sql.Tx, node, actor string, a schema.AppAssignment) error {
+	raw, err := json.Marshal(a)
+	if err != nil {
+		return err
+	}
+	started := time.Now()
+	if _, err = tx.ExecContext(ctx, `INSERT INTO lpcc.machine_app_requests(node_id,revision_id,intent) VALUES($1,$2,$3) ON CONFLICT(node_id,revision_id) DO UPDATE SET intent=EXCLUDED.intent`, node, a.RevisionID, string(raw)); err != nil {
+		return lockAttemptError(err, "assignment_intent_write", started)
+	}
+	var denied bool
+	err = tx.QueryRowContext(ctx, `SELECT COALESCE(p.denied,false) FROM lpcc.enrollments m JOIN lpcc.app_revisions r ON r.revision_id=$2 LEFT JOIN lpcc.operator_app_policy p ON p.orchestrator_address=m.orchestrator_address AND p.app_name=r.app_name WHERE m.node_id=$1`, node, a.RevisionID).Scan(&denied)
+	if err != nil {
+		return err
+	}
+	if denied {
+		a = a.Absent()
+	}
+	return machineapps.AppendEffective(ctx, tx, node, actor, a)
 }
 
 func sameIntent(a, b schema.AppAssignment) bool {
@@ -195,8 +220,8 @@ func (s *Server) prepareAssignment(r *http.Request, _ UserIdentity) (AdminApply,
 						a.StartAllowed = true
 						a.Replacement = &schema.AppReplacement{RevisionID: id, ActivationGeneration: old.ActivationGeneration, Generation: removal.Generation, Replicas: n}
 					}
-					if e = machineapps.Append(ctx, tx, node, u.ID, removal); e == nil {
-						e = machineapps.Append(ctx, tx, node, u.ID, a)
+					if e = appendAssignment(ctx, tx, node, u.ID, removal); e == nil {
+						e = appendAssignment(ctx, tx, node, u.ID, a)
 					}
 					if e != nil {
 						return AdminChange{}, e
@@ -210,7 +235,7 @@ func (s *Server) prepareAssignment(r *http.Request, _ UserIdentity) (AdminApply,
 					}
 					if old.Requested != nil && old.Requested.Desired == "present" {
 						removal.Generation = old.Generation + 1
-						if err = machineapps.Append(ctx, tx, node, u.ID, removal); err != nil {
+						if err = appendAssignment(ctx, tx, node, u.ID, removal); err != nil {
 							return AdminChange{}, err
 						}
 						changed = true
@@ -219,7 +244,7 @@ func (s *Server) prepareAssignment(r *http.Request, _ UserIdentity) (AdminApply,
 					if old.Generation != *in.Expected {
 						return AdminChange{}, appConflict()
 					}
-					if err = machineapps.Append(ctx, tx, node, u.ID, removal); err != nil {
+					if err = appendAssignment(ctx, tx, node, u.ID, removal); err != nil {
 						return AdminChange{}, err
 					}
 					changed = true
@@ -288,7 +313,7 @@ func (s *Server) prepareAssignment(r *http.Request, _ UserIdentity) (AdminApply,
 				if _, e = revisionForBinding(ctx, tx, current, ref, node); e != nil {
 					return AdminChange{}, e
 				}
-				if e = machineapps.Append(ctx, tx, node, u.ID, a); e != nil {
+				if e = appendAssignment(ctx, tx, node, u.ID, a); e != nil {
 					return AdminChange{}, e
 				}
 				changed = true
@@ -296,7 +321,8 @@ func (s *Server) prepareAssignment(r *http.Request, _ UserIdentity) (AdminApply,
 		}
 		if changed {
 			if method != "DELETE" {
-				if err = machineapps.CheckRequestedBudget(ctx, tx, node); err != nil {
+				heads, err := machineapps.Heads(ctx, tx, node)
+				if err != nil || machineapps.CheckRequestedBudget(node, heads) != nil {
 					return AdminChange{}, problem(400, "assignment_limit", "Requested assignments exceed the machine limits.")
 				}
 			}
