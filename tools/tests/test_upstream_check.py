@@ -597,7 +597,12 @@ class VersionTests(unittest.TestCase):
                                     '    spec:\n      containers:\n      - name: manager\n        image: x/y:v9\n'},
                      'a patch may change an image'),
                     ('images', FLUX_OVERLAY + 'images:\n- name: fluxcd/source-controller\n  newTag: v1.9.0\n', {},
-                     'sets images, which this check does not read')]:
+                     'sets images, which this check does not read'),
+                    # apply_flux exports Flux's manifests to flux.yaml; another file would be applied instead.
+                    ('another export', FLUX_OVERLAY.replace('- flux.yaml\n', '- old-flux.yaml\n'), {},
+                     'expected resources [flux.yaml], which apply_flux exports, found ["old-flux.yaml"]'),
+                    ('another resource', FLUX_OVERLAY.replace('- flux.yaml\n', '- flux.yaml\n- extra.yaml\n'), {},
+                     'found ["flux.yaml", "extra.yaml"]')]:
                 with self.subTest(label), self.assertRaisesRegex(CheckError, re.escape(message)):
                     for name, body in files.items():
                         (overlay / name).write_text(body)
@@ -683,6 +688,22 @@ class VersionTests(unittest.TestCase):
                  None, 'a patch may change an image'),
                 ('another transformer', kustomization, {'labels.yaml': 'apiVersion: builtin\nkind: ImageTagTransformer\n'},
                  None, 'transformer labels.yaml is not a LabelTransformer'),
+                # A label transformer writes its labels wherever its fieldSpecs say.
+                ('labels written into containers', kustomization,
+                 {'labels.yaml': 'kind: LabelTransformer\nlabels: {image: "x/y:v9"}\n'
+                                 'fieldSpecs:\n- {kind: Deployment, path: "spec/template/spec/containers[]"}\n'},
+                 None, 'transformer labels.yaml is not a LabelTransformer of labels only'),
+                ('a label transformer without fieldSpecs', kustomization,
+                 {'labels.yaml': 'kind: LabelTransformer\nlabels: {a: b}\n'}, None, 'is not a LabelTransformer of labels only'),
+                # Escapes are decoded before the patch is read.
+                ('an escaped JSON patch path', kustomization,
+                 {'patch.yaml': '- op: replace\n  path: "/spec/template/spec/containers/0/\\u0069mage"\n  value: x/y:v9\n'},
+                 None, 'a patch may change an image'),
+                ('an escaped key', kustomization,
+                 {'patch.yaml': 'spec:\n  template:\n    spec:\n      containers:\n      - {name: manager, "im\\u0061ge": x/y:v9}\n'},
+                 None, 'a patch may change an image'),
+                ('patch options', kustomization.replace('  path: patch.yaml', '  path: patch.yaml\n  options: {allowNameChange: true}'),
+                 {}, None, 'unexpected patch'),
                 ('a file elsewhere', kustomization.replace('path: patch.yaml', 'path: ../patch.yaml'), {}, None,
                  'names "../patch.yaml", which this check does not read'),
                 ('a patch and a path', kustomization.replace('path: patch.yaml', 'path: patch.yaml\n  patch: "[]"'), {}, None,
@@ -982,14 +1003,21 @@ class MatchingTests(unittest.TestCase):
         for package in ('https://github.com/coredns/coredns', 'github.com/coredns/coredns/', 'coredns/coredns',
                         'github.com/coredns/coredns/plugin/forward', 'CoreDNS', 'docker.io/coredns/coredns',
                         'docker.io/coredns/coredns:1.14.2', 'coredns/coredns@sha256:' + 'a' * 64,
-                        'docker.io/coredns/coredns:1.14.2@sha256:' + 'a' * 64, ''):
+                        'docker.io/coredns/coredns:1.14.2@sha256:' + 'a' * 64, 'ghcr.io/coredns/coredns', ''):
             with self.subTest(package=package):
                 self.assertEqual(self.findings(pin, [advisory('GHSA-own', 'high', [(package, '< 1.14.3', '1.14.3')])]),
                                  {('GHSA-own', True)})
-        for package in ('Go', 'The Go Programming Language', 'stdlib', 'github.com/miekg/dns'):
+        # Another project's module, even with the same name, is not CoreDNS.
+        for package in ('Go', 'The Go Programming Language', 'stdlib', 'github.com/miekg/dns', 'github.com/acme/coredns'):
             with self.subTest(package=package):
                 self.assertEqual(self.findings(pin, [advisory('GHSA-other', 'high', [(package, '< 1.25.4', '1.25.4')])]),
                                  set())
+        # Traefik's image is library/traefik on Docker Hub, however it is written.
+        traefik = self.pin(upstream_check.TRAEFIK, 'v3.7.15')
+        for package in ('traefik', 'library/traefik', 'docker.io/library/traefik:v3.7.15', 'index.docker.io/library/traefik'):
+            with self.subTest(package=package):
+                self.assertEqual(self.findings(traefik, [advisory('GHSA-own', 'high', [(package, '< 3.7.16', '3.7.16')])]),
+                                 {('GHSA-own', True)})
         # In the database an entry counts only for the module it names.
         self.assertEqual(self.findings(pin, database=[advisory('GHSA-db', 'high', [('coredns', '< 1.14.3', '')])]), set())
         self.assertEqual(self.findings(pin, database=[advisory('GHSA-db', 'high', [

@@ -371,10 +371,15 @@ FLUX_OVERLAY = 'runtime/manifests/flux'
 # What a kustomization on a Flux controller's way may hold; anything else, such
 # as images or replacements, could change which image runs.
 KUSTOMIZATION_KEYS = {'apiVersion', 'kind', 'resources', 'transformers', 'patches'}
-PATCH_KEYS = {'target', 'patch', 'path', 'options'}
+PATCH_KEYS = {'target', 'patch', 'path'}
 # A JSON patch that copies or moves a value can bring another container's image.
 PATCH_OPERATIONS = {'add', 'remove', 'replace', 'test'}
 MENTIONS_IMAGE = re.compile(r'\bimage\b', re.I)
+# Where a LabelTransformer may write: labels and label selectors only.
+LABEL_FIELD = re.compile(r'(?:[\w.-]+(?:\[\])?/)*(?:labels|matchLabels)')
+FIELD_SPEC_KEYS = {'path', 'kind', 'group', 'version', 'create'}
+# The file that apply_flux exports Flux's manifests to, beside the overlay.
+FLUX_EXPORT = 'flux.yaml'
 GO_MODULE = re.compile(r'^module\s+"?([^\s"]+)"?\s*(?://.*)?$', re.M)
 
 
@@ -729,14 +734,37 @@ def _beside(name, what, read):
     return read(name)
 
 
+def _names_image(value):
+    """Whether decoded YAML names an image field: as a key, or as a part of a
+    JSON pointer such as a patch's path. Escapes are decoded by then."""
+    if isinstance(value, dict):
+        return any(_names_image(key) or _names_image(item) for key, item in value.items())
+    if isinstance(value, list):
+        return any(_names_image(item) for item in value)
+    if isinstance(value, str):
+        return any(part.replace('~1', '/').replace('~0', '~').lower() == 'image' for part in value.split('/'))
+    return False
+
+
+def _labels_only(document):
+    """Whether a transformer is a LabelTransformer that writes only labels."""
+    if not isinstance(document, dict) or document.get('kind') != 'LabelTransformer':
+        return False
+    specs = document.get('fieldSpecs')
+    return isinstance(specs, list) and all(
+        isinstance(spec, dict) and set(spec) <= FIELD_SPEC_KEYS and isinstance(spec.get('path'), str)
+        and LABEL_FIELD.fullmatch(spec['path']) for spec in specs)
+
+
 def check_kustomization(text, what, read):
     """The kustomization in text, if it cannot change a Flux controller's image.
 
     Flux's base for each controller and the bootstrap's overlay on what `flux
     install` exports both patch the Deployments. A patch could change the image
-    without Kustomize's images field, so one that mentions an image, or that
-    copies or moves a value, stops the check, as do transformers other than
-    labels and fields other than resources. read(name) gives a file beside it.
+    without Kustomize's images field, so only what is known not to is allowed:
+    patches whose text and decoded content name no image field and that do not
+    copy or move a value, LabelTransformers that write only to labels, and no
+    other field than resources. read(name) gives a file beside it.
     """
     documents, _ = _load(text, what)
     kustomization = documents[0] if len(documents) == 1 and isinstance(documents[0], dict) else {}
@@ -747,9 +775,9 @@ def check_kustomization(text, what, read):
         raise CheckError(f'{what}: sets {", ".join(map(str, other))}, which this check does not read')
     for name in _entries(kustomization, 'transformers', what):
         found, _ = _load(_beside(name, what, read), f'{what} {name}')
-        if not found or not all(isinstance(document, dict) and document.get('kind') == 'LabelTransformer'
-                                for document in found):
-            raise CheckError(f'{what}: transformer {name} is not a LabelTransformer, which this check does not read')
+        if not found or not all(_labels_only(document) for document in found):
+            raise CheckError(f'{what}: transformer {name} is not a LabelTransformer of labels only, '
+                             'which this check does not read')
     for patch in _entries(kustomization, 'patches', what):
         if (not isinstance(patch, dict) or set(patch) - PATCH_KEYS
                 or ('patch' in patch) == ('path' in patch) or not isinstance(patch.get('patch', ''), str)):
@@ -757,17 +785,23 @@ def check_kustomization(text, what, read):
         body = patch['patch'] if 'patch' in patch else _beside(patch['path'], what, read)
         found, _ = _load(body, f'{what} patch')
         operations = found[0] if len(found) == 1 and isinstance(found[0], list) else []
-        if MENTIONS_IMAGE.search(body) or any(not isinstance(operation, dict) or operation.get('op') not in PATCH_OPERATIONS
-                                              for operation in operations):
+        # The text as well as what it decodes to, in case Kustomize's parser
+        # reads a patch otherwise.
+        if MENTIONS_IMAGE.search(body) or _names_image(found) or any(
+                not isinstance(operation, dict) or operation.get('op') not in PATCH_OPERATIONS for operation in operations):
             raise CheckError(f'{what}: a patch may change an image, which this check does not read: '
                              + json.dumps(body.strip())[:160])
     return kustomization
 
 
 def check_flux_overlay(root=ROOT):
-    directory = root / FLUX_OVERLAY
-    check_kustomization((directory / 'kustomization.yaml').read_text(), f'{FLUX_OVERLAY}/kustomization.yaml',
-                        lambda name: (directory / name).read_text())
+    """The bootstrap's overlay must build on what `flux install` exported."""
+    directory, what = root / FLUX_OVERLAY, f'{FLUX_OVERLAY}/kustomization.yaml'
+    overlay = check_kustomization((directory / 'kustomization.yaml').read_text(), what,
+                                  lambda name: (directory / name).read_text())
+    if overlay['resources'] != [FLUX_EXPORT]:
+        raise CheckError(f'{what}: expected resources [{FLUX_EXPORT}], which apply_flux exports, found '
+                         + json.dumps(overlay['resources'], default=str)[:120])
 
 
 def bundled_pins(upstream, k3s, traefik_pinned):
@@ -922,8 +956,9 @@ def advisories(upstream, pins):
 
 def _package(name):
     """A package name in lower case, without URL scheme, trailing slash, .git,
-    or an image reference's tag and digest."""
+    Docker Hub's host, or an image reference's tag and digest."""
     name = re.sub(r'^[a-z][a-z0-9+.-]*://', '', name.strip().lower())
+    name = re.sub(r'^(?:index\.|registry-1\.)?docker\.io/', '', name)
     # A Go module path has no colon, so one in the last segment starts a tag.
     name = re.sub(r'(?::[\w][\w.-]*)?(?:@sha256:[0-9a-f]+)?$', '', name)
     return name.strip('/').removesuffix('.git')
@@ -954,11 +989,13 @@ def _applies(entry, pin):
         return not bounds or any(bound.numbers[0] == major for bound in bounds)
     if entry.repository != pin.component.upstream:
         return False
-    # In the repository's own advisory, an entry that names no package, a non-Go
-    # one, an image or the repository is this component's. One that names
-    # another Go module (fluxcd/flux2 lists its controllers) is that module's.
+    # In the repository's own advisory, an entry that names no package, a name
+    # without a host (such as "CoreDNS" or a Docker Hub image), or the
+    # repository on any host (such as an image on ghcr.io) is this component's.
+    # Another path on a host is another project's: fluxcd/flux2 lists its
+    # controllers' modules, and github.com/acme/coredns is not CoreDNS.
     upstream = pin.component.upstream.lower()
-    if package == upstream or package.rsplit('/', 1)[-1] == upstream.rsplit('/', 1)[-1]:
+    if package == upstream or package.endswith('/' + upstream):
         return True
     return not re.match(r'[a-z0-9-]+(?:\.[a-z0-9-]+)+/', package)
 
