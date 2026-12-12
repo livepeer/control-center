@@ -34,6 +34,9 @@ jobs:
     name: Check Go vulnerabilities
     runs-on: ubuntu-26.04
     timeout-minutes: 15
+    outputs:
+      # Re-running only the report job reuses an earlier attempt's results.
+      attempt: ${{ github.run_attempt }}
     env:
       GOTOOLCHAIN: local
     steps:
@@ -58,6 +61,7 @@ jobs:
       contents: read
       security-events: write
     outputs:
+      attempt: ${{ github.run_attempt }}
       checked: ${{ steps.check.outputs.checked }}
       updates: ${{ steps.check.outputs.updates }}
     steps:
@@ -129,10 +133,18 @@ jobs:
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
       # A re-run scans its first run's commit again; only a scan of main's
-      # current commit may open, reopen or close the issues.
-      - name: Check that the scanned commit is current
+      # current commit may open, reopen or close the issues. Re-running only
+      # this job would report an earlier attempt's scans, which newer runs may
+      # already have reported on, so both scans must be this attempt's.
+      - name: Check that the scans are current
         id: current
+        env:
+          ATTEMPTS: ${{ needs.govulncheck.outputs.attempt }},${{ needs.upstream.outputs.attempt }}
         run: |
+          if [[ $ATTEMPTS != "$GITHUB_RUN_ATTEMPT,$GITHUB_RUN_ATTEMPT" ]]; then
+            echo "::warning::The scans are from attempts $ATTEMPTS, not this attempt $GITHUB_RUN_ATTEMPT; the issues are left as they are. Re-run all jobs to report."
+            exit 0
+          fi
           tip=$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)
           if [[ $tip == "$GITHUB_SHA" ]]; then
             echo current=true >> "$GITHUB_OUTPUT"

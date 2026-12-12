@@ -492,6 +492,24 @@ python3 -c 'import os; assert "LIVEPEER_ENROLLMENT_TOKEN" not in os.environ; ass
             self.assertFalse((self.root / 'new').exists())
             self.assertNotIn('header.payload.signature', result.stderr)
 
+    def test_flux_installs_exactly_the_listed_components(self):
+        # tools/upstream-check.py checks the controllers in FLUX_COMPONENTS for
+        # advisories. Any other flag, such as --components-extra, --manifests or
+        # --registry, could install something that it does not read.
+        (self.root / 'bin').mkdir()
+        (self.root / 'manifests/flux').mkdir(parents=True)
+        flux = self.root / 'bin/flux'
+        flux.write_text('#!/usr/bin/env bash\nprintf \'%s\\0\' "$@" > "${0%/bin/flux}/flux-arguments"\necho \'kind: List\'\n')
+        flux.chmod(0o755)
+        result = self.shell('INSTALL_DIR="$1"\nkube() { :; }\napply_flux\nprintf \'%s\\n\' "$FLUX_VERSION" "$FLUX_COMPONENTS"\n',
+                            str(self.root))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        version, components = result.stdout.split()
+        self.assertRegex(components, r'^[a-z-]+(,[a-z-]+)*$')
+        self.assertEqual((self.root / 'flux-arguments').read_text().split('\0'),
+                         ['install', '--version', version, '--components', components, '--export', ''])
+        self.assertEqual((self.root / 'manifests/flux/flux.yaml').read_text(), 'kind: List\n')
+
 
 class EnrollmentHTTPTests(TempTest):
     shell = ShellTests.shell

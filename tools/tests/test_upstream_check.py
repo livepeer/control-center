@@ -43,16 +43,29 @@ TRAEFIK_UNPINNED = TRAEFIK_PIN.replace(f'    image:\n      repository: library/t
 assert TRAEFIK_UNPINNED != TRAEFIK_PIN
 UPGRADE_DIGEST = 'sha256:' + 'b' * 64
 CLOUDFLARED_DIGEST = 'sha256:' + 'd' * 64
-FLUX_INSTALL = ('  "$INSTALL_DIR/bin/flux" install --version "$FLUX_VERSION" \\\n'
-                '    --components source-controller,kustomize-controller --export > "$INSTALL_DIR/manifests/flux/flux.yaml"\n')
+# As the bootstrap's overlay on what `flux install` exports: it patches a
+# Deployment, but not its image.
+FLUX_OVERLAY = '''apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+- flux.yaml
+patches:
+- target:
+    kind: Deployment
+    name: kustomize-controller
+  patch: |
+    - op: add
+      path: /spec/template/spec/containers/0/args/-
+      value: --feature-gates=ExternalArtifact=true
+'''
 
 # The files that hold pins, as the repository had them before Traefik was
 # pinned: K3s v1.37.2+k3s1 brings Traefik 3.7.15.
 FIXTURE = {
     upstream_check.BOOTSTRAP: ('#!/usr/bin/env bash\nset -euo pipefail\n\n'
-                               "K3S_VERSION='v1.37.2+k3s1'\nFLUX_VERSION='v2.10.0'\nGVISOR_VERSION='release-20261101.0'\n\n"
-                               '. "$SCRIPT_DIR/lib/components.sh"\n'),
-    'runtime/lib/components.sh': 'install_flux() {\n  :\n}\n\napply_flux() {\n' + FLUX_INSTALL + '}\n',
+                               "K3S_VERSION='v1.37.2+k3s1'\nFLUX_VERSION='v2.10.0'\nGVISOR_VERSION='release-20261101.0'\n"
+                               "FLUX_COMPONENTS='source-controller,kustomize-controller'\n"),
+    f'{upstream_check.FLUX_OVERLAY}/kustomization.yaml': FLUX_OVERLAY,
     upstream_check.K3S_UPGRADE_IMAGE: f'v1.37.2+k3s1 rancher/k3s-upgrade@{UPGRADE_DIGEST}\n',
     upstream_check.TRAEFIK_CONFIG: TRAEFIK_UNPINNED,
     'runtime/services/Dockerfile.tunnel': ('FROM alpine:3.25\nRUN wget -O /cloudflared '
@@ -149,6 +162,12 @@ class FakeUpstream:
             advisory('GHSA-gggg-traefik', 'medium', [('github.com/traefik/traefik/v3', '>= 3.6.11, <= 3.7.12', '3.7.13'),
                                                       ('github.com/traefik/traefik', '> 0', '')]),
         ]
+        # The controllers' releases that Flux's manifests deploy, and the module
+        # paths that their go.mod files declare.
+        self.controllers = {'source-controller': 'v1.10.1', 'kustomize-controller': 'v1.10.1'}
+        self.go_modules = {}
+        # Advisories the database returns for a module whatever their packages.
+        self.database_for = {}
         self.releases = {
             'fluxcd/flux2': [release('v2.11.0-rc.1', prerelease=True), release('v2.11.0', '2026-12-05'),
                              release('v2.10.9', '2026-12-04', draft=True), release('v2.10.1', '2026-11-20'), release(self.flux)],
@@ -173,7 +192,8 @@ class FakeUpstream:
             affects = set(query['affects'][0].split(','))
             # GitHub returns the whole advisory when any of its packages matches.
             return [entry for entry in self.database
-                    if any(v['package']['name'] in affects for v in entry['vulnerabilities'])]
+                    if any(v['package']['name'] in affects for v in entry['vulnerabilities'] or [])] \
+                + [entry for module in sorted(affects) for entry in self.database_for.get(module, [])]
         if parts.path.endswith('/releases'):
             return self.releases[parts.path.split('/', 2)[2].rsplit('/', 1)[0]]
         raise AssertionError('unexpected request ' + url)
@@ -181,10 +201,16 @@ class FakeUpstream:
     def file(self, repository, ref, path):
         if (repository, ref, path) == ('k3s-io/k3s', self.k3s, upstream_check.K3S_IMAGES):
             return self.image_list
-        if repository == 'fluxcd/flux2' and ref == self.flux and path.startswith('manifests/bases/'):
+        if repository == 'fluxcd/flux2' and ref == self.flux and path.startswith('manifests/bases/') \
+                and path.endswith('/kustomization.yaml'):
             name = path.split('/')[2]
-            return (f'resources:\n- https://github.com/fluxcd/{name}/releases/download/v1.10.1/{name}.crds.yaml\n'
-                    f'- https://github.com/fluxcd/{name}/releases/download/v1.10.1/{name}.deployment.yaml\n')
+            release = self.controllers.get(name, 'v1.10.1')
+            return (f'resources:\n- https://github.com/fluxcd/{name}/releases/download/{release}/{name}.crds.yaml\n'
+                    f'- https://github.com/fluxcd/{name}/releases/download/{release}/{name}.deployment.yaml\n')
+        name = repository.removeprefix('fluxcd/')
+        if path == 'go.mod' and ref == self.controllers.get(name):
+            module = self.go_modules.get(name, f'github.com/{repository}')
+            return f'module {module}\n\ngo 1.25.0\n'
         raise AssertionError(f'unexpected file {repository}@{ref}:{path}')
 
     def digests(self, repository, tag):
@@ -203,6 +229,7 @@ class PinTests(unittest.TestCase):
                 self.assertIsNotNone(parse_version(pin.version))
                 self.assertIn(pin.version, (ROOT / pin.path).read_text().splitlines()[pin.line - 1])
         self.assertLessEqual({'source-controller', 'kustomize-controller'}, set(upstream_check.flux_controllers(ROOT)))
+        upstream_check.check_flux_overlay(ROOT)
 
     def test_the_fixtures_pins(self):
         self.assertEqual([(pin.label, pin.path, pin.line, pin.image, pin.tag, pin.digest)
@@ -523,95 +550,59 @@ class VersionTests(unittest.TestCase):
         self.assertEqual(sorted(pin.label for pin in upstream_check.bundled_pins(fake, k3s, True)),
                          ['CoreDNS 1.14.7', 'local-path-provisioner v0.0.37', 'metrics-server v0.9.0'])
 
-    def test_flux_installs_its_components_and_any_extra(self):
+    def test_flux_components_are_read_from_the_bootstrap(self):
         with tempfile.TemporaryDirectory() as directory:
             root = fixture_tree(Path(directory))
-            path = root / 'runtime/lib/components.sh'
-            original = path.read_text()
-            line = '    --components source-controller,kustomize-controller --export > "$INSTALL_DIR/manifests/flux/flux.yaml"'
+            bootstrap = root / upstream_check.BOOTSTRAP
+            original = bootstrap.read_text()
+            line = "FLUX_COMPONENTS='source-controller,kustomize-controller'\n"
             self.assertIn(line, original)
 
-            def install(flags, version='"$FLUX_VERSION"'):
-                return original.replace(line, '    ' + flags).replace('--version "$FLUX_VERSION"', '--version ' + version)
+            def components(value):
+                return original.replace(line, f"FLUX_COMPONENTS='{value}'\n")
             for label, text, expected in [
                     ('the fixture', original, ['source-controller', 'kustomize-controller']),
-                    ('an equals sign', install('--components=source-controller --export'), ['source-controller']),
-                    ('extra components', install('--components source-controller --components-extra '
-                                                 'image-reflector-controller,image-automation-controller'),
-                     ['source-controller', 'image-reflector-controller', 'image-automation-controller']),
-                    # As Flux's own documentation writes them.
-                    ('quoted extra components', install('--components-extra="image-reflector-controller,'
-                                                        'image-automation-controller" --components=source-controller'),
-                     ['source-controller', 'image-reflector-controller', 'image-automation-controller']),
-                    ('a list given twice', install('--components source-controller --components kustomize-controller'),
-                     ['source-controller', 'kustomize-controller']),
-                    ('braces', install('--components source-controller', '"${FLUX_VERSION}"'), ['source-controller']),
-                    # A redirection and its target are not arguments, but the command goes on after them.
-                    ('a redirection', install('--components source-controller --export>/x --components-extra '
-                                              'image-reflector-controller 2>&1'),
-                     ['source-controller', 'image-reflector-controller']),
-                    ('a redirection between a flag and its value', install('--components > "$OUT" source-controller'),
-                     ['source-controller']),
-                    ('a pipe', install('--components source-controller | tee flux.yaml --components y'),
-                     ['source-controller']),
-                    ('single quotes', install("--components 'source-controller,kustomize-controller'"),
-                     ['source-controller', 'kustomize-controller']),
-                    ('a single-quoted binary', original.replace('"$INSTALL_DIR/bin/flux"', "'/opt/livepeer/bin/flux'"),
-                     ['source-controller', 'kustomize-controller']),
-                    ('a command on one line', original.replace(' \\\n    --components', ' --components'),
-                     ['source-controller', 'kustomize-controller']),
-                    ('a comment', original + '# flux install --components notification-controller\n',
-                     ['source-controller', 'kustomize-controller']),
-                    ('a function named after it', original + 'install_flux_components() { :; }\n',
+                    ('one controller', components('source-controller'), ['source-controller']),
+                    ('a name given twice', components('source-controller,source-controller'), ['source-controller']),
+                    ('a comment', original + "# FLUX_COMPONENTS='notification-controller'\n",
                      ['source-controller', 'kustomize-controller'])]:
                 with self.subTest(label):
-                    path.write_text(text)
+                    bootstrap.write_text(text)
                     self.assertEqual(upstream_check.flux_controllers(root), expected)
             for label, text, message in [
-                    ('no --components', install('--components-extra image-reflector-controller'),
-                     'expected flux install --components'),
-                    ('a variable', install('--components "$FLUX_COMPONENTS"'),
-                     'flux install names components this check cannot read: "$FLUX_COMPONENTS"'),
-                    ('an empty name', install('--components source-controller,'),
-                     'flux install names components this check cannot read: ""'),
-                    ('another version', install('--components source-controller', 'v2.9.0'),
-                     'expected flux install --version "$FLUX_VERSION", found v2.9.0'),
-                    # Bash passes a single-quoted $FLUX_VERSION as it is, not the pinned release.
-                    ('a single-quoted version', install('--components source-controller', "'$FLUX_VERSION'"),
-                     "expected flux install --version \"$FLUX_VERSION\", found '$FLUX_VERSION'"),
-                    ('an escaped version', install('--components source-controller', '\\$FLUX_VERSION'),
-                     'found \\$FLUX_VERSION'),
-                    ('a quote inside a name', install('--components source-"controller"'),
-                     'cannot read: "source-\\"controller\\""'),
-                    ('a second install on the line', original.replace('--export >', '--export; flux install --components y >'),
-                     'expected one flux install command in runtime/*.sh, found runtime/lib/components.sh, '
-                     'runtime/lib/components.sh'),
-                    ('no version', install('--components source-controller', '').replace('--version ', ''),
-                     'expected flux install --version "$FLUX_VERSION", found none'),
-                    ('no command', original.replace(FLUX_INSTALL, ''), 'found none'),
-                    # An install this check cannot recognize stops it rather than going unread.
-                    ('a binary in a variable', original + '"$FLUX" install --version "$FLUX_VERSION" --components y\n',
-                     'components.sh: "\\"$FLUX\\" install --version \\"$FLUX_VERSION\\" --components y" looks like '
-                     'a flux install that this check cannot read'),
-                    ('the install word dropped', original.replace('install --version', 'version'),
-                     'looks like a flux install that this check cannot read')]:
+                    ('none', original.replace(line, ''), 'expected one FLUX_COMPONENTS list, found none'),
+                    ('two', original + "FLUX_COMPONENTS='notification-controller'\n",
+                     'found source-controller,kustomize-controller, notification-controller'),
+                    ('double quotes', original.replace(line, line.replace("'", '"')), 'found none'),
+                    ('an empty list', components(''), 'cannot read: ""'),
+                    ('an empty name', components('source-controller,'), 'cannot read: ""'),
+                    ('a space', components('source-controller, kustomize-controller'), 'cannot read: " kustomize-controller"'),
+                    ('a variable', components('$EXTRA'), 'cannot read: "$EXTRA"')]:
                 with self.subTest(label), self.assertRaisesRegex(CheckError, re.escape(message)):
-                    path.write_text(text)
+                    bootstrap.write_text(text)
                     upstream_check.flux_controllers(root)
-            # Wherever the command moves, it is read, and it must be the only one.
-            path.write_text(original.replace(FLUX_INSTALL, ''))
-            moved = root / 'runtime/lib/flux.sh'
-            moved.write_text(FLUX_INSTALL)
-            self.assertEqual(upstream_check.flux_controllers(root), ['source-controller', 'kustomize-controller'])
-            path.write_text(original)
-            with self.assertRaisesRegex(CheckError, 'expected one flux install command in runtime/\\*.sh, found '
-                                                    'runtime/lib/components.sh, runtime/lib/flux.sh'):
-                upstream_check.flux_controllers(root)
-            moved.unlink()
-            # The bootstrap's tests do not install Flux on machines.
-            (root / 'runtime/tests').mkdir()
-            (root / 'runtime/tests/fake-flux.sh').write_text('flux install --components notification-controller\n')
-            self.assertEqual(upstream_check.flux_controllers(root), ['source-controller', 'kustomize-controller'])
+
+    def test_the_bootstraps_flux_overlay_cannot_change_an_image(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = fixture_tree(Path(directory))
+            overlay = root / upstream_check.FLUX_OVERLAY
+            upstream_check.check_flux_overlay(root)
+            image = FLUX_OVERLAY + ('- target:\n    kind: Deployment\n    name: source-controller\n  patch: |\n'
+                                    '    - op: replace\n      path: /spec/template/spec/containers/0/image\n'
+                                    '      value: ghcr.io/fluxcd/source-controller:v1.9.0\n')
+            for label, text, files, message in [
+                    ('a JSON patch of the image', image, {}, 'a patch may change an image'),
+                    ('a patch file', FLUX_OVERLAY + '- path: image.yaml\n',
+                     {'image.yaml': 'kind: Deployment\nmetadata: {name: source-controller}\nspec:\n  template:\n'
+                                    '    spec:\n      containers:\n      - name: manager\n        image: x/y:v9\n'},
+                     'a patch may change an image'),
+                    ('images', FLUX_OVERLAY + 'images:\n- name: fluxcd/source-controller\n  newTag: v1.9.0\n', {},
+                     'sets images, which this check does not read')]:
+                with self.subTest(label), self.assertRaisesRegex(CheckError, re.escape(message)):
+                    for name, body in files.items():
+                        (overlay / name).write_text(body)
+                    (overlay / 'kustomization.yaml').write_text(text)
+                    check(FakeUpstream(root), root)
 
     def test_every_release_page_is_read(self):
         fake, read = FakeUpstream(), []
@@ -628,39 +619,82 @@ class VersionTests(unittest.TestCase):
 
     def test_every_flux_controller_must_be_read(self):
         flux = next(pin for pin in upstream_check.read_pins(TREE) if pin.component.name == 'Flux')
+        base = 'manifests/bases/source-controller/'
+        # As Flux v2.10.1's base: a patch file that adds arguments, and labels.
+        files = {
+            'patch.yaml': '- op: add\n  path: /spec/template/spec/containers/0/args/0\n  value: --events-addr=http://x/\n'
+                          '- op: add\n  path: /spec/template/spec/serviceAccountName\n  value: source-controller\n',
+            'labels.yaml': 'apiVersion: builtin\nkind: LabelTransformer\nmetadata: {name: labels}\n'
+                           'labels: {app.kubernetes.io/part-of: flux}\nfieldSpecs:\n- {path: metadata/labels, create: true}\n'}
 
         class Manifests(FakeUpstream):
-            def __init__(self, text):
+            def __init__(self, text, files, module):
                 super().__init__()
-                self.text = text
+                self.text, self.files, self.module = text, files, module
 
             def file(self, repository, ref, path):
                 self.requests.append(path)
-                return self.text
+                if path == 'go.mod':
+                    # The controller's own, at the release that Flux deploys.
+                    if (repository, ref) not in {('fluxcd/source-controller', 'v1.10.1'), ('fluxcd/source-controller', 'v2.3.1')}:
+                        raise AssertionError(f'unexpected file {repository}@{ref}:{path}')
+                    return self.module
+                if path == base + 'kustomization.yaml':
+                    return self.text
+                return self.files[path.removeprefix(base)]
 
         def resource(tag, kind):
             return f'- https://github.com/fluxcd/source-controller/releases/download/{tag}/source-controller.{kind}.yaml\n'
 
-        def pins(text):
-            fake = Manifests(text)
-            found = [pin.label for pin in upstream_check.controller_pins(fake, flux, ['source-controller'])]
-            self.assertEqual(fake.requests, ['manifests/bases/source-controller/kustomization.yaml'])
-            return found
+        def pins(text, files=files, module='module github.com/fluxcd/source-controller\n'):
+            fake = Manifests(text, files, module)
+            found = upstream_check.controller_pins(fake, flux, ['source-controller'])
+            self.assertEqual(fake.requests[0], base + 'kustomization.yaml')
+            return [(pin.label, pin.modules) for pin in found]
         crds, deployment = resource('v1.10.2', 'crds'), resource('v1.10.1', 'deployment')
+        kustomization = ('resources:\n' + crds + deployment + '- account.yaml\ntransformers:\n- labels.yaml\npatches:\n'
+                         '- target: {kind: Deployment, name: source-controller}\n  path: patch.yaml\n')
         # The Deployment's release is the controller's; the CRDs' does not count.
-        self.assertEqual(pins('resources:\n' + crds + deployment + '- account.yaml\n'), ['source-controller v1.10.1'])
-        for label, text, message in [
-                ('CRDs only', 'resources:\n' + crds, 'does not deploy one source-controller release with a version, found none'),
-                ('two Deployments', 'resources:\n' + deployment + resource('v1.10.2', 'deployment'), 'found v1.10.1, v1.10.2'),
-                ('an unreadable release', 'resources:\n' + resource('vnext', 'deployment'), 'found vnext'),
-                ('another controller\'s Deployment', 'resources:\n' + deployment.replace('/source-controller/', '/helm-controller/'),
-                 'found none'),
-                ('an image override', 'resources:\n' + deployment + 'images:\n- name: fluxcd/source-controller\n  newTag: v1.9.0\n',
+        self.assertEqual(pins(kustomization), [('source-controller v1.10.1', ('github.com/fluxcd/source-controller',))])
+        # A controller's module path from v2 on ends in its major version.
+        self.assertEqual(pins(kustomization.replace('v1.10.1', 'v2.3.1'), module='module github.com/fluxcd/source-controller/v2\n'),
+                         [('source-controller v2.3.1', ('github.com/fluxcd/source-controller/v2',))])
+        image = '- op: replace\n  path: /spec/template/spec/containers/0/image\n  value: ghcr.io/fluxcd/source-controller:v1.9.0\n'
+        for label, text, changed, module, message in [
+                ('CRDs only', 'resources:\n' + crds, {}, None,
+                 'does not deploy one source-controller release with a version, found none'),
+                ('two Deployments', 'resources:\n' + deployment + resource('v1.10.2', 'deployment'), {}, None,
+                 'found v1.10.1, v1.10.2'),
+                ('an unreadable release', 'resources:\n' + resource('vnext', 'deployment'), {}, None, 'found vnext'),
+                ('another controller\'s Deployment',
+                 'resources:\n' + deployment.replace('/source-controller/', '/helm-controller/'), {}, None, 'found none'),
+                ('an image override', kustomization + 'images:\n- name: fluxcd/source-controller\n  newTag: v1.9.0\n', {}, None,
                  'sets images, which this check does not read'),
-                ('no resources', 'kind: Kustomization\n', 'expected a kustomization with resources'),
-                ('not YAML', 'resources: [\n', 'is not valid YAML')]:
+                ('replacements', kustomization + 'replacements: []\n', {}, None, 'sets replacements'),
+                # Kustomize changes the image through a patch as well.
+                ('a patch file that sets the image', kustomization, {'patch.yaml': image}, None, 'a patch may change an image'),
+                ('an inline patch that sets the image', kustomization + '- target: {kind: Deployment}\n  patch: |\n'
+                 + ''.join('    ' + line + '\n' for line in image.splitlines()), {}, None, 'a patch may change an image'),
+                ('a strategic merge patch', kustomization, {'patch.yaml': 'spec:\n  template:\n    spec:\n      containers:\n'
+                                                                          '      - {name: manager, image: x/y:v9}\n'},
+                 None, 'a patch may change an image'),
+                ('a copied container', kustomization, {'patch.yaml': '- op: copy\n  from: /spec/template/spec/initContainers/0\n'
+                                                                     '  path: /spec/template/spec/containers/0\n'},
+                 None, 'a patch may change an image'),
+                ('another transformer', kustomization, {'labels.yaml': 'apiVersion: builtin\nkind: ImageTagTransformer\n'},
+                 None, 'transformer labels.yaml is not a LabelTransformer'),
+                ('a file elsewhere', kustomization.replace('path: patch.yaml', 'path: ../patch.yaml'), {}, None,
+                 'names "../patch.yaml", which this check does not read'),
+                ('a patch and a path', kustomization.replace('path: patch.yaml', 'path: patch.yaml\n  patch: "[]"'), {}, None,
+                 'unexpected patch'),
+                ('no resources', 'kind: Kustomization\n', {}, None, 'expected a kustomization with resources'),
+                ('not YAML', 'resources: [\n', {}, None, 'is not valid YAML'),
+                # The module path must be the release's, as Go requires.
+                ('a v2 path for a v1 release', kustomization, {}, 'module github.com/fluxcd/source-controller/v2\n',
+                 'declares module github.com/fluxcd/source-controller/v2, which is not the path of a v1 release'),
+                ('no module path', kustomization, {}, 'go 1.25.0\n', 'go.mod: expected one module path, found none')]:
             with self.subTest(label), self.assertRaisesRegex(CheckError, re.escape(message)):
-                pins(text)
+                pins(text, dict(files, **changed), module or 'module github.com/fluxcd/source-controller\n')
 
 
 class CheckTests(unittest.TestCase):
@@ -770,6 +804,34 @@ class CheckTests(unittest.TestCase):
         # The reviewed database's entries decide when they can be read.
         self.fake.database.append(advisory('GHSA-aaaa-traefik', 'high', [('github.com/traefik/traefik/v3', '< 3.7.0', '3.7.0')]))
         self.assertNotIn('GHSA-aaaa-traefik', {f.advisory.ghsa for f in check(self.fake).findings})
+        # One from the reviewed database is the module's that it was asked for.
+        for vulnerabilities in (None, []):
+            with self.subTest(database=vulnerabilities):
+                fake = FakeUpstream()
+                fake.database_for['github.com/coredns/coredns'] = [
+                    dict(advisory('GHSA-nnnn-coredns', 'high', []), vulnerabilities=vulnerabilities)]
+                found = {(f.pin.label, f.readable) for f in check(fake).findings if f.advisory.ghsa == 'GHSA-nnnn-coredns'}
+                self.assertEqual(found, {('CoreDNS 1.14.7', False)})
+
+    def test_a_controllers_declared_module_path_is_read(self):
+        # As source-watcher v2.3.1, which Flux v2.10.1 can install: its module
+        # path ends in /v2, and a range may be filed under the path without it.
+        with tempfile.TemporaryDirectory() as directory:
+            root = fixture_tree(Path(directory))
+            bootstrap = root / upstream_check.BOOTSTRAP
+            bootstrap.write_text(bootstrap.read_text().replace("kustomize-controller'", "kustomize-controller,source-watcher'"))
+            fake = FakeUpstream(root)
+            fake.controllers['source-watcher'] = 'v2.3.1'
+            fake.go_modules['source-watcher'] = 'github.com/fluxcd/source-watcher/v2'
+            fake.repository_advisories['fluxcd/source-watcher'] = [advisory('GHSA-llll-watcher', 'high', [
+                ('github.com/fluxcd/source-watcher/v2', '< 2.3.2', '2.3.2')])]
+            fake.database.append(advisory('GHSA-mmmm-watcher', 'medium', [
+                ('github.com/fluxcd/source-watcher', '>= 2.0.0, < 2.3.5', '2.3.5')]))
+            found = {(f.pin.label, f.advisory.ghsa, f.readable) for f in check(fake, root).findings}
+        self.assertLessEqual({('source-watcher v2.3.1', 'GHSA-llll-watcher', True),
+                              ('source-watcher v2.3.1', 'GHSA-mmmm-watcher', True)}, found)
+        affects = {parse_qs(urlsplit(url).query)['affects'][0] for url in fake.requests if urlsplit(url).path == '/advisories'}
+        self.assertLessEqual({'github.com/fluxcd/source-watcher', 'github.com/fluxcd/source-watcher/v2'}, affects)
 
     def test_an_unreadable_range_is_reported_not_skipped(self):
         unreadable = [(f.pin.label, f.advisory.ghsa) for f in self.result.findings if not f.readable]

@@ -6,8 +6,8 @@ images. It does not see the K3s, Flux and gVisor releases that
 runtime/bootstrap-livepeer.sh installs on machines, the K3s upgrade image that
 machines upgrade to, the cloudflared release the tunnels run, the System
 Upgrade Controller image in the machine bundle, the Flux controllers that the
-bootstrap's `flux install` deploys, or the components that K3s bundles, such as
-Traefik. This tool reads those pins from the working tree and asks upstream two
+bootstrap installs (FLUX_COMPONENTS), or the components that K3s bundles, such
+as Traefik. This tool reads those pins from the working tree and asks upstream two
 questions:
 
 - Does a published security advisory cover a pinned version? It reads each
@@ -35,7 +35,9 @@ a K3s release channel or a release list that cannot be read stops the check; an
 advisory range that cannot be read is reported, to be checked by hand. Neither
 is taken to mean "not affected" or "no update". A pin with an image digest
 names its release only in its tag, while the digest decides what runs, so the
-digest must be that tag's image on Docker Hub.
+digest must be that tag's image on Docker Hub. Likewise a Flux controller's
+release is the one whose Deployment Flux installs, so a kustomization on the
+way that could change its image stops the check.
 
 Set GITHUB_TOKEN or GH_TOKEN for GitHub's authenticated rate limit; the token
 needs no scopes.
@@ -49,7 +51,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shlex
 import subprocess
 import sys
 from typing import NamedTuple
@@ -362,13 +363,19 @@ BUNDLED = {
 }
 K3S_IMAGES = 'scripts/airgap/image-list.txt'
 BUNDLED_IMAGE = re.compile(r'^docker\.io/rancher/([a-z0-9.-]+):(\S+)$', re.M)
-# The bootstrap's scripts, which hold its one `flux install` command.
-FLUX_SCRIPTS = 'runtime'
-FLUX_INSTALL = re.compile(r'(?<![\w.-])flux["\']?[ \t]+install(?![\w-])')
-# A line that may install Flux some other way, such as with the binary in a
-# variable: it must be the install command that is read.
-FLUX_LIKE = re.compile(r'--components\b|--version[ \t=]+["\']?\$\{?FLUX_VERSION\b')
-FLUX_FLAGS = ('--version', '--components', '--components-extra')
+# The controllers that apply_flux installs, with no other flag that changes
+# what is installed, as runtime/tests/test_bootstrap.py checks.
+FLUX_COMPONENTS = re.compile(r"^FLUX_COMPONENTS='([^']*)'$", re.M)
+# The bootstrap's kustomization over what `flux install` exports.
+FLUX_OVERLAY = 'runtime/manifests/flux'
+# What a kustomization on a Flux controller's way may hold; anything else, such
+# as images or replacements, could change which image runs.
+KUSTOMIZATION_KEYS = {'apiVersion', 'kind', 'resources', 'transformers', 'patches'}
+PATCH_KEYS = {'target', 'patch', 'path', 'options'}
+# A JSON patch that copies or moves a value can bring another container's image.
+PATCH_OPERATIONS = {'add', 'remove', 'replace', 'test'}
+MENTIONS_IMAGE = re.compile(r'\bimage\b', re.I)
+GO_MODULE = re.compile(r'^module\s+"?([^\s"]+)"?\s*(?://.*)?$', re.M)
 
 
 # Versions -------------------------------------------------------------------
@@ -693,71 +700,74 @@ def read_pins(root=ROOT):
     return pins
 
 
-def _unquote(word):
-    """A shell word without the quotes around all of it. Anything else that
-    quotes or escapes stays, so that the name does not read."""
-    if len(word) >= 2 and word[0] == word[-1] and word[0] in '"\'':
-        return word[1:-1]
-    return word
-
-
 def flux_controllers(root=ROOT):
-    """The controllers that the bootstrap's `flux install` deploys: its
-    --components and any --components-extra.
-
-    The command is read wherever it is in the bootstrap's shell scripts, and
-    must be the only one there, also on its own line. Its words are read as
-    the shell splits them, with their quotes: a redirection and its target
-    are not arguments, and a pipe or list operator ends the command. It must
-    install the pinned "$FLUX_VERSION", as the shell expands it, and list its
-    components; a name that is not plain text, such as a variable, stops the
-    check.
-    """
-    commands = []
-    for path in _files(root, (FLUX_SCRIPTS,)):
-        name = path.relative_to(root).as_posix()
-        if path.suffix != '.sh' or name.startswith(f'{FLUX_SCRIPTS}/tests/') or not path.is_file():
-            continue
-        # A backslash at the end of a line continues the command.
-        for line in _uncomment(path.read_text()).replace('\\\n', ' ').split('\n'):
-            found = [(name, line[match.end():]) for match in FLUX_INSTALL.finditer(line)]
-            if not found and FLUX_LIKE.search(line):
-                raise CheckError(f'{name}: {json.dumps(line.strip()[:120])} looks like a flux install '
-                                 'that this check cannot read')
-            commands += found
-    if len(commands) != 1:
-        raise CheckError(f'expected one flux install command in {FLUX_SCRIPTS}/*.sh, found '
-                         + (', '.join(name for name, _ in commands) or 'none'))
-    name, arguments = commands[0]
-    # Not POSIX mode, so that each word keeps its quotes.
-    lexer = shlex.shlex(arguments, posix=False, punctuation_chars=True)
-    lexer.whitespace_split = True
-    words, target = [], False
-    for word in lexer:
-        if not word.strip('();<>|&'):
-            if '<' in word or '>' in word:
-                target = True
-                continue
-            break
-        if not target:
-            words.append(word)
-        target = False
-    flags = {flag: [] for flag in FLUX_FLAGS}
-    for index, word in enumerate(words):
-        flag, equals, value = word.partition('=')
-        if flag in flags:
-            flags[flag].append(value if equals else (words[index + 1] if index + 1 < len(words) else ''))
-    if flags['--version'] not in (['"$FLUX_VERSION"'], ['$FLUX_VERSION'], ['"${FLUX_VERSION}"'], ['${FLUX_VERSION}']):
-        raise CheckError(f'{name}: expected flux install --version "$FLUX_VERSION", found '
-                         + (', '.join(flags['--version']) or 'none'))
-    if not flags['--components']:
-        raise CheckError(f'{name}: expected flux install --components')
-    controllers = [part.strip() for value in flags['--components'] + flags['--components-extra']
-                   for part in _unquote(value).split(',')]
-    unreadable = [json.dumps(part) for part in controllers if not re.fullmatch(r'[a-z][a-z-]*', part)]
+    """The Flux controllers that the bootstrap installs: FLUX_COMPONENTS, which
+    apply_flux passes to `flux install --components`."""
+    found = FLUX_COMPONENTS.findall(_uncomment((root / BOOTSTRAP).read_text()))
+    if len(found) != 1:
+        raise CheckError(f'{BOOTSTRAP}: expected one FLUX_COMPONENTS list, found ' + (', '.join(found) or 'none'))
+    controllers = found[0].split(',')
+    unreadable = [json.dumps(name) for name in controllers if not re.fullmatch(r'[a-z][a-z-]*', name)]
     if unreadable:
-        raise CheckError(f'{name}: flux install names components this check cannot read: ' + ', '.join(unreadable))
+        raise CheckError(f'{BOOTSTRAP}: FLUX_COMPONENTS names components this check cannot read: ' + ', '.join(unreadable))
     return list(dict.fromkeys(controllers))
+
+
+def _entries(kustomization, key, what):
+    value = kustomization.get(key)
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise CheckError(f'{what}: expected a list of {key}, found {json.dumps(value, default=str)[:120]}')
+    return value
+
+
+def _beside(name, what, read):
+    """A file that a kustomization names, from its own directory."""
+    if not isinstance(name, str) or not re.fullmatch(r'[\w.-]+', name) or name.startswith('.'):
+        raise CheckError(f'{what}: names {json.dumps(name, default=str)[:120]}, which this check does not read')
+    return read(name)
+
+
+def check_kustomization(text, what, read):
+    """The kustomization in text, if it cannot change a Flux controller's image.
+
+    Flux's base for each controller and the bootstrap's overlay on what `flux
+    install` exports both patch the Deployments. A patch could change the image
+    without Kustomize's images field, so one that mentions an image, or that
+    copies or moves a value, stops the check, as do transformers other than
+    labels and fields other than resources. read(name) gives a file beside it.
+    """
+    documents, _ = _load(text, what)
+    kustomization = documents[0] if len(documents) == 1 and isinstance(documents[0], dict) else {}
+    if not isinstance(kustomization.get('resources'), list):
+        raise CheckError(f'{what}: expected a kustomization with resources')
+    other = sorted(set(kustomization) - KUSTOMIZATION_KEYS, key=str)
+    if other:
+        raise CheckError(f'{what}: sets {", ".join(map(str, other))}, which this check does not read')
+    for name in _entries(kustomization, 'transformers', what):
+        found, _ = _load(_beside(name, what, read), f'{what} {name}')
+        if not found or not all(isinstance(document, dict) and document.get('kind') == 'LabelTransformer'
+                                for document in found):
+            raise CheckError(f'{what}: transformer {name} is not a LabelTransformer, which this check does not read')
+    for patch in _entries(kustomization, 'patches', what):
+        if (not isinstance(patch, dict) or set(patch) - PATCH_KEYS
+                or ('patch' in patch) == ('path' in patch) or not isinstance(patch.get('patch', ''), str)):
+            raise CheckError(f'{what}: unexpected patch {json.dumps(patch, default=str)[:120]}')
+        body = patch['patch'] if 'patch' in patch else _beside(patch['path'], what, read)
+        found, _ = _load(body, f'{what} patch')
+        operations = found[0] if len(found) == 1 and isinstance(found[0], list) else []
+        if MENTIONS_IMAGE.search(body) or any(not isinstance(operation, dict) or operation.get('op') not in PATCH_OPERATIONS
+                                              for operation in operations):
+            raise CheckError(f'{what}: a patch may change an image, which this check does not read: '
+                             + json.dumps(body.strip())[:160])
+    return kustomization
+
+
+def check_flux_overlay(root=ROOT):
+    directory = root / FLUX_OVERLAY
+    check_kustomization((directory / 'kustomization.yaml').read_text(), f'{FLUX_OVERLAY}/kustomization.yaml',
+                        lambda name: (directory / name).read_text())
 
 
 def bundled_pins(upstream, k3s, traefik_pinned):
@@ -787,29 +797,36 @@ def controller_pins(upstream, flux, controllers):
 
     Flux builds each controller from manifests/bases/<name> in its release:
     the controller's Deployment, taken from the controller's own release, is
-    what runs. Its CRDs come from a release as well, which does not count.
+    what runs. Its CRDs come from a release as well, which does not count. The
+    controller's module path is the one its go.mod declares at that release.
     """
     pins = []
     for name in controllers:
-        path = f'manifests/bases/{name}/kustomization.yaml'
-        what = f'Flux {flux.version} {path}'
-        documents, _ = _load(upstream.file('fluxcd/flux2', flux.version, path), what)
-        base = documents[0] if len(documents) == 1 and isinstance(documents[0], dict) else {}
-        resources = base.get('resources')
-        if not isinstance(resources, list):
-            raise CheckError(f'{what}: expected a kustomization with resources')
+        directory = f'manifests/bases/{name}'
+        what = f'Flux {flux.version} {directory}/kustomization.yaml'
+        base = check_kustomization(
+            upstream.file('fluxcd/flux2', flux.version, f'{directory}/kustomization.yaml'), what,
+            lambda file, directory=directory: upstream.file('fluxcd/flux2', flux.version, f'{directory}/{file}'))
         deployment = re.compile(rf'https://github\.com/fluxcd/{re.escape(name)}/releases/download/'
                                 rf'([^/]+)/{re.escape(name)}\.deployment\.yaml')
-        versions = [found[1] for found in (deployment.fullmatch(resource) for resource in resources
+        versions = [found[1] for found in (deployment.fullmatch(resource) for resource in base['resources']
                                            if isinstance(resource, str)) if found]
         if len(versions) != 1 or not parse_version(versions[0]):
             raise CheckError(f'Flux {flux.version} does not deploy one {name} release with a version, found '
                              + (', '.join(versions) or 'none'))
-        # Kustomize's images field would change the Deployment's image.
-        if 'images' in base:
-            raise CheckError(f'{what}: sets images, which this check does not read')
-        component = Component(name, 'fluxcd/' + name, ('github.com/fluxcd/' + name,))
-        pins.append(Pin(component, versions[0], flux.path, flux.line, f'deployed by Flux {flux.version}'))
+        version = versions[0]
+        modules = GO_MODULE.findall(upstream.file('fluxcd/' + name, version, 'go.mod'))
+        if len(modules) != 1:
+            raise CheckError(f'fluxcd/{name} {version} go.mod: expected one module path, found '
+                             + (', '.join(modules) or 'none'))
+        # Advisories may file a range under another major version's path, as
+        # for Traefik, so the component has the path without /vN.
+        component = Component(name, 'fluxcd/' + name, (re.sub(r'/v\d+$', '', modules[0]),), major_suffix=True)
+        pin = Pin(component, version, flux.path, flux.line, f'deployed by Flux {flux.version}')
+        if pin.modules != (modules[0],):
+            raise CheckError(f'fluxcd/{name} {version} go.mod declares module {modules[0]}, '
+                             f'which is not the path of a v{parse_version(version).numbers[0]} release')
+        pins.append(pin)
     return pins
 
 
@@ -839,20 +856,22 @@ def _text(value, what):
     raise CheckError(f'{what}: expected text, found {json.dumps(value, default=str)[:200]}')
 
 
-def _advisory(data, repository=''):
+def _advisory(data, repository='', module=''):
+    """An advisory from repository's own list, or from the reviewed database
+    when it was asked for advisories that affect module."""
     ghsa = _text(data.get('ghsa_id'), 'an advisory\'s ghsa_id')
     if not ghsa:
         raise CheckError('an advisory has no ghsa_id')
     entries = data.get('vulnerabilities')
     if entries is None or entries == []:
-        # It names no package or range. In a repository's own advisory that
-        # is an entry of the repository's with a range nobody can read, so it
-        # is reported, unless the reviewed database's entries decide.
+        # It names no package or range: in a repository's own advisory an entry
+        # of the repository's, in the database one of the module asked about.
+        # Its range cannot be read, so it is reported unless other entries decide.
         entries = [{}]
     if not isinstance(entries, list) or not all(isinstance(entry, dict) and isinstance(entry.get('package') or {}, dict)
                                                 for entry in entries):
         raise CheckError(f'{ghsa}: unexpected vulnerabilities: {json.dumps(entries, default=str)[:200]}')
-    ranges = [Range(_text((entry.get('package') or {}).get('name'), ghsa),
+    ranges = [Range(_text((entry.get('package') or {}).get('name'), ghsa) or module,
                     _text(entry.get('vulnerable_version_range'), ghsa),
                     _text(entry.get('first_patched_version') or entry.get('patched_versions'), ghsa), repository)
               for entry in entries]
@@ -891,13 +910,13 @@ def advisories(upstream, pins):
             major = parse_version(pin.version).numbers[0]
             modules.update(module + (f'/v{number}' if number >= 2 else '')
                            for module in pin.component.modules for number in range(1, major))
-    modules = sorted(module for module in modules if '/' in module)
-    for start in range(0, len(modules), 20):
-        query = urlencode({'type': 'reviewed', 'ecosystem': 'go', 'affects': ','.join(modules[start:start + 20]),
-                           'per_page': 100})
-        for data in _records(upstream.json('/advisories?' + query), '/advisories?' + query):
+    # One module at a time, so that an advisory that names no package is known
+    # to be the module's.
+    for module in sorted(module for module in modules if '/' in module):
+        url = '/advisories?' + urlencode({'type': 'reviewed', 'ecosystem': 'go', 'affects': module, 'per_page': 100})
+        for data in _records(upstream.json(url), url):
             if not data.get('withdrawn_at'):
-                _merge(found, _advisory(data))
+                _merge(found, _advisory(data, module=module))
     return found
 
 
@@ -1050,6 +1069,7 @@ def check(upstream, root=ROOT):
     traefik_pinned = TRAEFIK.name in by_name
     # The bootstrap's K3s, which new machines install, brings the bundled components.
     pins += bundled_pins(upstream, by_name['K3s'], traefik_pinned)
+    check_flux_overlay(root)
     pins += controller_pins(upstream, by_name['Flux'], flux_controllers(root))
     result = Result(pins)
     result.findings = evaluate(pins, advisories(upstream, pins))
