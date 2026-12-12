@@ -10,7 +10,7 @@ require (
 	github.com/j0sh/boa v1.0.6
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/livepeer/golang-runner v0.0.0-20261208224755-6cd0cd286d57
-	github.com/livepeer/node v1.0.12
+	github.com/livepeer/node v1.0.13
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/common v0.74.0
 	github.com/prometheus/procfs v0.23.0

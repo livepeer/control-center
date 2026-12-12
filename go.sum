@@ -156,8 +156,8 @@ github.com/leanovate/gopter v0.2.11 h1:vRjThO1EKPb/1NsDXuDrzldR28RLkBflWYcU9CvzW
 github.com/leanovate/gopter v0.2.11/go.mod h1:aK3tzZP/C+p1m3SPRE4SYZFGP7jjkuSI4f7Xvpt0S9c=
 github.com/livepeer/golang-runner v0.0.0-20261208224755-6cd0cd286d57 h1:54HNEkX/KjhdOrq4GDPILu9WsJKky0S3V6vbzSTKs2c=
 github.com/livepeer/golang-runner v0.0.0-20261208224755-6cd0cd286d57/go.mod h1:7Eao2+wi/GhTZbCFspOShfFe69DLWv1CabfUCqQaTgc=
-github.com/livepeer/node v1.0.12 h1:tDbbBEqs5nxcP7W+HUm3v45C0k0Nu0XYtobvRSqDGyc=
-github.com/livepeer/node v1.0.12/go.mod h1:Gh/pO5k0YFEI0gbKxv6VyV66U9NbwXtFhn1CiCXbUcg=
+github.com/livepeer/node v1.0.13 h1:ZdQ5HnNIM9Mce5APwCgKr9EHrpdtcRFCfc3LEc3ry0w=
+github.com/livepeer/node v1.0.13/go.mod h1:ixFHUpygnq26YP4hjIu59slDXjL+hB7PktWb2e5wBDY=
 github.com/mattn/go-colorable v0.1.14 h1:9A9LHSqF/7dyVVX6g0U9cwm9pG3kP9gSzcuIPHPsaIE=
 github.com/mattn/go-colorable v0.1.14/go.mod h1:6LmQG8QLFO4G5z1gPvYEzlUgJ2wF+stgPZH1UqBm1s8=
 github.com/mattn/go-isatty v0.0.24 h1:tGZZoVgT/KiqK1c8ocVLeDS8BSWMRd47J3Lbz7vsReI=
