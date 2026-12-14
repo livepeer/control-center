@@ -117,7 +117,6 @@ RedeemerUpstreamURL = "http://redeemer:8941"
 	t.Chdir(t.TempDir())
 	t.Setenv("PUBLIC_API_URL", "https://public.example")
 	t.Setenv("CLOUDFLARE_ENABLED", "false")
-	t.Setenv("ASSISTANT_OAUTH_CLIENT_ID", "previous-telemetry-client")
 	t.Setenv("CONTROL_CENTER_MCP_OAUTH_CLIENT_ID", "")
 	var p Params
 	if err := (boa.Cmd[Params]{Params: &p, RawArgs: []string{"--config", filepath.Join(dir, "config.toml"), "--listen", "localhost:43000"}}).Validate(); err != nil {
