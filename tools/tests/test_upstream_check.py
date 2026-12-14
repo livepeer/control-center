@@ -334,6 +334,9 @@ class PinTests(unittest.TestCase):
         unpinned = TRAEFIK_PIN.replace(image, '')
         read = {
             'a registry line between': TRAEFIK_PIN.replace('      tag:', '      registry: docker.io\n      tag:'),
+            'empty documents around it': '---\n' + TRAEFIK_PIN + '\n---\n',
+            'another document that names Traefik but no image': (
+                TRAEFIK_PIN + '\n---\nkind: NetworkPolicy\nspec:\n  podSelector: {matchLabels: {app.kubernetes.io/name: traefik}}\n'),
             'the tag first': TRAEFIK_PIN.replace(values, '      tag: "v3.7.21"\n      repository: docker.io/library/traefik\n'),
             'flow style': TRAEFIK_PIN.replace(image, '    image: {repository: library/traefik, tag: v3.7.21}\n'),
             'Rancher\'s mirror': TRAEFIK_PIN.replace('library/traefik', 'rancher/mirrored-library-traefik'),
@@ -379,6 +382,14 @@ class PinTests(unittest.TestCase):
             'invalid YAML': (TRAEFIK_PIN.replace('      tag:', '      tag\t:'), 'is not valid YAML'),
             'no HelmChartConfig': (TRAEFIK_PIN.replace('kind: HelmChartConfig', 'kind: ConfigMap'), 'found none'),
             'two HelmChartConfigs': (TRAEFIK_PIN + '---\n' + TRAEFIK_PIN, 'found {"name": "traefik"'),
+            # K3s applies every document in the file.
+            'another document': (TRAEFIK_PIN + '\n---\napiVersion: apps/v1\nkind: Deployment\nspec:\n  template:\n'
+                                 '    spec:\n      containers:\n      - image: traefik:v3.8.1\n',
+                                 'the Deployment beside the HelmChartConfig has traefik:v3.8.1, and K3s applies it too'),
+            'a document that is not a mapping': ('- image: traefik\n---\n' + TRAEFIK_PIN,
+                                                 'the list beside the HelmChartConfig has image": "traefik"'),
+            'an escaped image': (TRAEFIK_PIN + '\n---\nkind: Pod\nspec: {containers: [{"im\\u0061ge": "tr\\u0061efik"}]}\n',
+                                 'the Pod beside the HelmChartConfig has image": "traefik"'),
             # A HelmChartConfig applies only to the chart of the same name and namespace.
             'another namespace': (TRAEFIK_PIN.replace('namespace: kube-system', 'namespace: default'),
                                   'found {"name": "traefik", "namespace": "default"}'),

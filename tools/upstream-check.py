@@ -236,7 +236,8 @@ def read_traefik(root):
     runs.
 
     The file must hold the one HelmChartConfig that K3s applies to its Traefik
-    chart, traefik in kube-system. No other file that reaches machines may hold
+    chart, traefik in kube-system, and nothing else in it, nor any other file
+    that reaches machines, may hold
     a HelmChartConfig or name a Traefik image. Anything
     else that it does to the image stops the check: values from elsewhere, an
     image that is not a mapping, a key the chart does not have, a repository
@@ -256,6 +257,19 @@ def read_traefik(root):
             or (configs[0][0]['metadata'].get('name'), configs[0][0]['metadata'].get('namespace')) != ('traefik', 'kube-system'):
         raise CheckError(f'{TRAEFIK_CONFIG}: expected one HelmChartConfig, traefik in kube-system, found '
                          + (', '.join(json.dumps(document.get('metadata'), default=str) for document, _ in configs) or 'none'))
+    # K3s applies every document in the file, such as its NetworkPolicy, so no
+    # other may name a Traefik image either. They are read as YAML, so that an
+    # escape does not hide one.
+    for other in documents:
+        if other is not None and other is not configs[0][0]:
+            kind = other.get('kind') if isinstance(other, dict) else type(other).__name__
+            try:
+                found = OTHER_TRAEFIK.search(json.dumps(other, default=str).encode())
+            except (TypeError, ValueError) as error:
+                raise CheckError(f'{TRAEFIK_CONFIG}: cannot read the {kind} beside the HelmChartConfig: {error}') from error
+            if found:
+                raise CheckError(f'{TRAEFIK_CONFIG}: the {kind} beside the HelmChartConfig has '
+                                 f'{found[0].decode(errors="replace")}, and K3s applies it too')
     document, node = configs[0]
     spec = document.get('spec')
     unknown = sorted(map(str, set(spec) - SPEC_KEYS)) if isinstance(spec, dict) else []
