@@ -771,6 +771,10 @@ func TestBlockedOnchainReportLeavesConfigAndOtherComponentsAvailable(t *testing.
 	for range overlap {
 		requireReportBusy(t, awaitReportResult(t, busy))
 	}
+	withoutGrant := next
+	withoutGrant.Onchain = nil
+	go func() { busy <- request(t, s, "POST", path+"/status", c["token"], withoutGrant) }()
+	requireReportBusy(t, awaitReportResult(t, busy))
 	if inUse := s.db.Stats().InUse; inUse != 2 {
 		t.Fatalf("only the blocked report and its grant lock should still hold connections, got %d", inUse)
 	}

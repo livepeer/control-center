@@ -183,6 +183,10 @@ func TestAppSessionClaimsPrivileges(t *testing.T) {
 		if execute, _ := can(role); execute {
 			t.Fatal("a browser role can run the function", role)
 		}
+		var reportFence bool
+		if err := db.QueryRow(`SELECT has_function_privilege($1,'lpcc.fence_machine_report(text,text,bigint,boolean,boolean,boolean)','EXECUTE')`, role).Scan(&reportFence); err != nil || reportFence {
+			t.Fatal("report fence access", role, reportFence, err)
+		}
 	}
 	if execute, schema := can("supabase_auth_admin"); !execute || !schema {
 		t.Fatal("Auth's role cannot run the function", execute, schema)
