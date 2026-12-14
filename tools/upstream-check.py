@@ -149,11 +149,22 @@ TRAEFIK_CONFIG = 'runtime/config/traefik.yaml'
 # traefik.yaml may hold a HelmChartConfig or name a Traefik image, and none may
 # name a Flux image (check_flux_overlay).
 HELM_CONFIG_DIRECTORIES = ('runtime', 'api/internal/controlplane/machineconfig')
-# An image whose name has traefik in it, such as rancher/mirrored-library-traefik,
-# with any tag or a digest. The part of the name with traefik in it has no dot,
-# unlike a service's host name before its port, such as
-# traefik.kube-system.svc.cluster.local:8080.
-OTHER_TRAEFIK = re.compile(rb'HelmChartConfig|(?<![\w.-])(?:[\w.-]+/)*[\w-]*traefik[\w-]*(?::\w[\w.-]*|@sha256:)')
+
+
+def _image_reference(name):
+    """A pattern for an image whose name, the last part of its path, matches
+    name: with a tag or a digest anywhere, or without either as an image
+    field's value, such as `image: traefik`, which Kubernetes pulls as :latest.
+    Compile it with re.M."""
+    path = rb'(?:[\w.-]+/)*(?:' + name + rb')'
+    return (rb'(?<![\w.-])' + path + rb'(?::\w[\w.-]*|@sha256:)'
+            rb'|(?i:\bimage)["\']?[ \t]*[:=][ \t]*["\']?' + path + rb'["\']?(?=[ \t]*(?:[,}\]#]|$))')
+
+
+# An image whose name has traefik in it, such as rancher/mirrored-library-traefik.
+# The part of the name with traefik in it has no dot, unlike a service's host
+# name before its port, such as traefik.kube-system.svc.cluster.local:8080.
+OTHER_TRAEFIK = re.compile(rb'HelmChartConfig|' + _image_reference(rb'[\w-]*traefik[\w-]*'), re.M)
 # The HelmChartConfig spec fields that K3s reads; valuesSecrets would bring
 # values this check cannot see.
 SPEC_KEYS = {'valuesContent', 'failurePolicy'}
@@ -812,8 +823,8 @@ def check_flux_overlay(root=ROOT):
         raise CheckError(f'{what}: expected resources [{FLUX_EXPORT}], which apply_flux exports, found '
                          + json.dumps(overlay['resources'], default=str)[:120])
     # Any image under fluxcd/, or an installed controller's from another registry.
-    names = '|'.join(map(re.escape, flux_controllers(root)))
-    image = re.compile(rf'(?<![\w.-])(?:[\w.-]+/)*(?:fluxcd/[\w.-]+|{names})(?::\w[\w.-]*|@sha256:)'.encode())
+    names = '|'.join(map(re.escape, flux_controllers(root))).encode()
+    image = re.compile(_image_reference(rb'fluxcd/[\w.-]+|' + names), re.M)
     for path in _files(root, HELM_CONFIG_DIRECTORIES):
         if path.is_file() and not path.is_symlink():
             found = image.search(path.read_bytes())

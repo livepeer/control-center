@@ -449,7 +449,13 @@ class PinTests(unittest.TestCase):
                     # K3s's mirror, and a tag that is no version.
                     ('runtime/manifests/mirror.yaml', '- image: rancher/mirrored-library-traefik:v3.7.15\n',
                      'rancher/mirrored-library-traefik:v3.7.15'),
-                    ('runtime/manifests/latest.yaml', '- image: "traefik:latest"\n', 'traefik:latest')]:
+                    ('runtime/manifests/latest.yaml', '- image: "traefik:latest"\n', 'traefik:latest'),
+                    # Without a tag, which Kubernetes pulls as :latest, in any image field.
+                    ('runtime/manifests/tagless.yaml', '- image: traefik\n', 'image: traefik'),
+                    ('api/internal/controlplane/machineconfig/proxy.go', '\tImage: "docker.io/library/traefik",\n',
+                     'Image: "docker.io/library/traefik"'),
+                    ('runtime/manifests/proxy.json', '{"image":"rancher/mirrored-library-traefik"}',
+                     'image":"rancher/mirrored-library-traefik"')]:
                 with self.subTest(name):
                     other = root / name
                     other.parent.mkdir(parents=True, exist_ok=True)
@@ -460,7 +466,8 @@ class PinTests(unittest.TestCase):
             # Words such as Traefik's CRD group, or its service's host name and port, are not an image.
             other = root / 'api/internal/controlplane/machineconfig/ingress.go'
             other.write_text('apiVersion: traefik.io/v1alpha1\nkind: IngressRoute\n'
-                             'const api = "http://traefik.kube-system.svc.cluster.local:8080"\n')
+                             'const api = "http://traefik.kube-system.svc.cluster.local:8080"\n'
+                             '- image: traefik/whoami\n')
             self.assertEqual(len(traefik(TRAEFIK_PIN)), 1)
             other.unlink()
             # In a checkout only tracked files count, not caches or build output.
@@ -630,7 +637,12 @@ class VersionTests(unittest.TestCase):
                     ('api/internal/controlplane/machineconfig/templates/system/helm.yaml',
                      'image: "fluxcd/helm-controller:v1.4.0"\n', 'fluxcd/helm-controller:v1.4.0'),
                     ('runtime/lib/mirror.sh', f'image=registry.example/kustomize-controller@{UPGRADE_DIGEST}\n',
-                     'registry.example/kustomize-controller@sha256:')]:
+                     'registry.example/kustomize-controller@sha256:'),
+                    # Without a tag, which Kubernetes pulls as :latest, in any image field.
+                    ('runtime/manifests/tagless.yaml', '- image: ghcr.io/fluxcd/source-controller\n',
+                     'image: ghcr.io/fluxcd/source-controller'),
+                    ('runtime/lib/flux.toml', 'image = "kustomize-controller"  # mirrored\n',
+                     'image = "kustomize-controller"')]:
                 with self.subTest(name):
                     other = root / name
                     other.parent.mkdir(parents=True, exist_ok=True)
