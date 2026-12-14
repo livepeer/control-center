@@ -1,6 +1,7 @@
 package controlplane
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/ecdsa"
@@ -12,19 +13,22 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 const (
-	mcpTelemetryPath     = "/internal/mcp-telemetry"
-	mcpTelemetryAudience = "control-center-telemetry"
-	defaultMCPIssuer     = "http://api:43812" + mcpTelemetryPath
+	mcpBackendRequestID  int64 = 1
+	mcpTelemetryPath           = "/internal/mcp-telemetry"
+	mcpTelemetryAudience       = "control-center-telemetry"
+	defaultMCPIssuer           = "http://api:43812" + mcpTelemetryPath
 )
 
 func (p Params) mcpTelemetryIssuer() string {
@@ -211,10 +215,10 @@ func (s *Server) askMCPBackend(ctx context.Context, kind, token, method string, 
 	}
 	data, err := json.Marshal(struct {
 		JSONRPC string `json:"jsonrpc"`
-		ID      int    `json:"id"`
+		ID      int64  `json:"id"`
 		Method  string `json:"method"`
 		Params  any    `json:"params,omitempty"`
-	}{"2.0", 1, method, params})
+	}{"2.0", mcpBackendRequestID, method, params})
 	if err != nil {
 		return err
 	}
@@ -236,17 +240,96 @@ func (s *Server) askMCPBackend(ctx context.Context, kind, token, method string, 
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("telemetry MCP returned HTTP %d", resp.StatusCode)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, telemetryMaxResponseBytes+1))
-	if err != nil || len(body) > telemetryMaxResponseBytes {
-		return errors.New("telemetry MCP response could not be read")
+	return readMCPBackendResponse(resp, result)
+}
+
+var errMCPBackendResult = errors.New("telemetry MCP returned an invalid result")
+var errMCPBackendRead = errors.New("telemetry MCP response could not be read")
+
+func readMCPBackendResponse(resp *http.Response, result any) error {
+	mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	if mediaType == "text/event-stream" {
+		return readMCPBackendEvents(&io.LimitedReader{R: resp.Body, N: telemetryMaxResponseBytes}, result)
 	}
-	var reply struct {
-		Result json.RawMessage `json:"result"`
-		Error  json.RawMessage `json:"error"`
+	body := &io.LimitedReader{R: resp.Body, N: telemetryMaxResponseBytes + 1}
+	data, err := io.ReadAll(body)
+	if err != nil || body.N == 0 {
+		return errMCPBackendRead
 	}
-	if json.Unmarshal(body, &reply) != nil || len(reply.Error) != 0 || len(reply.Result) == 0 ||
-		json.Unmarshal(reply.Result, result) != nil {
-		return errors.New("telemetry MCP returned an invalid result")
+	matched, err := decodeMCPBackendResult(data, result)
+	if !matched {
+		return errMCPBackendResult
 	}
-	return nil
+	return err
+}
+
+func decodeMCPBackendResult(data []byte, result any) (bool, error) {
+	message, err := jsonrpc.DecodeMessage(data)
+	if err != nil {
+		return false, errMCPBackendResult
+	}
+	reply, ok := message.(*jsonrpc.Response)
+	if !ok || reply.ID.Raw() != mcpBackendRequestID {
+		return false, nil
+	}
+	if reply.Error != nil || json.Unmarshal(reply.Result, result) != nil {
+		return true, errMCPBackendResult
+	}
+	return true, nil
+}
+
+func readMCPBackendEvents(body *io.LimitedReader, result any) error {
+	lines := bufio.NewScanner(body)
+	lines.Buffer(make([]byte, 4096), telemetryMaxResponseBytes+1)
+	// SSE permits LF, CRLF, and CR line endings.
+	skipLF := false
+	lines.Split(func(data []byte, atEOF bool) (int, []byte, error) {
+		start := 0
+		if skipLF && len(data) != 0 {
+			skipLF = false
+			if data[0] == '\n' {
+				start = 1
+			}
+		}
+		if end := bytes.IndexAny(data[start:], "\r\n"); end >= 0 {
+			end += start
+			skipLF = data[end] == '\r'
+			return end + 1, data[start:end], nil
+		}
+		advance, token, err := bufio.ScanLines(data[start:], atEOF)
+		return start + advance, token, err
+	})
+	var event bytes.Buffer
+	messageEvent, first := true, true
+	for lines.Scan() {
+		line := lines.Bytes()
+		if first {
+			line = bytes.TrimPrefix(line, []byte("\xef\xbb\xbf"))
+			first = false
+		}
+		if len(line) == 0 {
+			if messageEvent && event.Len() > 1 {
+				matched, err := decodeMCPBackendResult(event.Bytes(), result)
+				if matched || err != nil {
+					return err
+				}
+			}
+			event.Reset()
+			messageEvent = true
+			continue
+		}
+		field, value, _ := bytes.Cut(line, []byte(":"))
+		value = bytes.TrimPrefix(value, []byte(" "))
+		switch string(field) {
+		case "event":
+			messageEvent = len(value) == 0 || bytes.Equal(value, []byte("message"))
+		case "data":
+			event.Write(value)
+			event.WriteByte('\n')
+		}
+	}
+	if lines.Err() != nil || body.N == 0 {
+		return errMCPBackendRead
+	}
+	return errMCPBackendResult
 }

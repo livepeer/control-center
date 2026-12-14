@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -200,6 +203,27 @@ func TestMCPDelegatesOnlyTelemetryWithLiveFilters(t *testing.T) {
 				w.WriteHeader(400)
 				return
 			}
+			if prefix == "logs" {
+				payload, err := json.Marshal(result)
+				if err != nil {
+					t.Error(err)
+					w.WriteHeader(500)
+					return
+				}
+				w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+				fmt.Fprint(w, "\xef\xbb\xbf: keepalive\r\n\r\n")
+				fmt.Fprint(w, "event: progress\rdata: ignored\r\r")
+				fmt.Fprint(w, "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\n\n")
+				fmt.Fprint(w, "data: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}\n\n")
+				fmt.Fprintf(w, "event: message\r\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\r\ndata: \"result\":%s}\r\n\r\n", payload)
+				w.(http.Flusher).Flush()
+				select {
+				case <-r.Context().Done():
+				case <-time.After(time.Second):
+					t.Error("MCP client did not close the event stream after the matching response")
+				}
+				return
+			}
 			respond(w, http.StatusOK, map[string]any{"jsonrpc": "2.0", "id": 1, "result": result})
 		}))
 		t.Cleanup(backend.Close)
@@ -266,6 +290,36 @@ func TestMCPDelegatesOnlyTelemetryWithLiveFilters(t *testing.T) {
 	if result := rpc("tools/call", `{"name":"metrics_query","arguments":{}}`); !strings.Contains(result, `"isError":true`) ||
 		!strings.Contains(result, "telemetry is temporarily unavailable") {
 		t.Fatalf("expected an unavailable telemetry tool error, got %s", result)
+	}
+}
+
+func TestMCPBackendEventStreamResponseLimit(t *testing.T) {
+	const reply = "data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n\n"
+	keepalive := ":" + strings.Repeat(" ", 512) + "\n\n"
+	for _, tc := range []struct {
+		name string
+		size int
+		want error
+	}{
+		{"reply ends at the limit", telemetryMaxResponseBytes, nil},
+		{"reply exceeds the limit", telemetryMaxResponseBytes + 1, errMCPBackendRead},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			padding := tc.size - len(reply)
+			stream := strings.Repeat(keepalive, padding/len(keepalive)) +
+				strings.Repeat("\n", padding%len(keepalive)) + reply + keepalive
+			response := &http.Response{
+				Header: http.Header{"Content-Type": {"text/event-stream"}},
+				Body:   io.NopCloser(strings.NewReader(stream)),
+			}
+			var result json.RawMessage
+			if err := readMCPBackendResponse(response, &result); !errors.Is(err, tc.want) {
+				t.Fatalf("SSE response returned %s, %v, want %v", result, err, tc.want)
+			}
+			if tc.want == nil && string(result) != "{}" {
+				t.Fatalf("SSE reply = %s, want {}", result)
+			}
+		})
 	}
 }
 
