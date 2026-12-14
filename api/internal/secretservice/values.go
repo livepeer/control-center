@@ -223,7 +223,7 @@ func (s *Service) resolveValues(w http.ResponseWriter, r *http.Request, keys boo
 	}
 	in := request.ResolveRequest
 	if keys {
-		if _, e := protocol.EncryptionKEM().NewPublicKey(request.RecipientKey); e != nil {
+		if _, e := protocol.ClassicalKEM().NewPublicKey(request.RecipientKey); e != nil {
 			fail(w, 400, "invalid_recipient_key")
 			return
 		}

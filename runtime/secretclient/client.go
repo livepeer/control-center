@@ -119,7 +119,7 @@ func (c *Client) Versions(ctx context.Context, in protocol.ResolveRequest) (prot
 }
 func (c *Client) Resolve(ctx context.Context, in protocol.ResolveRequest) (protocol.VersionSet, error) {
 	var v protocol.VersionSet
-	recipient, e := protocol.EncryptionKEM().GenerateKey()
+	recipient, e := protocol.ClassicalKEM().GenerateKey()
 	if e != nil {
 		return v, protocol.ErrUnavailable
 	}

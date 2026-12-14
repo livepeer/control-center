@@ -250,7 +250,7 @@ func dbService(t *testing.T) (*Service, ed25519.PrivateKey, *testMetadata, *test
 	db := testdb.Open(t)
 	s := New(db, Config{SigningKey: strings.Repeat("s", 32), SigningKeyID: "current", SupabaseURL: "https://auth.example", PublicURL: "https://secrets.example"})
 	_, s.Config.IdentityKey, _ = ed25519.GenerateKey(rand.Reader)
-	s.Config.EncryptionKey, _ = protocol.EncryptionKEM().GenerateKey()
+	s.Config.EncryptionKey, _ = protocol.ClassicalKEM().GenerateKey()
 	if e := s.Migrate(t.Context()); e != nil {
 		t.Fatal(e)
 	}
@@ -524,7 +524,7 @@ func TestHeadlessEncryptedUploadResolveDelete(t *testing.T) {
 	if w.Code != 200 {
 		t.Fatal(w.Code, w.Body.String())
 	}
-	recipient, e := protocol.EncryptionKEM().GenerateKey()
+	recipient, e := protocol.ClassicalKEM().GenerateKey()
 	if e != nil {
 		t.Fatal(e)
 	}

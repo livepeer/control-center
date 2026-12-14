@@ -164,7 +164,7 @@ func TestRuntimeClientThroughTerminatingTLSProxy(t *testing.T) {
 			var request protocol.DeliveryRequest
 			_ = json.Unmarshal(raw, &request)
 			if tamperRecipient.Load() {
-				other, _ := protocol.EncryptionKEM().GenerateKey()
+				other, _ := protocol.ClassicalKEM().GenerateKey()
 				request.RecipientKey = other.PublicKey().Bytes()
 				raw, _ = json.Marshal(request)
 			} else {
