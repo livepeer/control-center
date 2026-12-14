@@ -16,10 +16,10 @@ import { MachineStatus, MachineReadinessBadge, type MachineReadinessSummary } fr
 import { FleetPerformance, FleetTelemetry, MachineTelemetry } from './telemetry-lazy'
 import { AppAccess, appAccessPath, appAccessRequest } from './app-access'
 import { grafanaDashboard, type GrafanaDashboard } from './grafana'
-import { AssistantAccess } from './assistant-access'
+import { AssistantAccess, type AssistantConfig } from './assistant-access'
 
-type AuthConfig = { supabase_url: string; supabase_publishable_key: string }
-type OperatorConfig = { public_api_url: string; secrets_url: string; assistant_client_id?: string }
+type AuthConfig = { supabase_url: string; supabase_publishable_key: string; assistant?: AssistantConfig }
+type OperatorConfig = { public_api_url: string; secrets_url: string }
 type Machine = MachineReadinessSummary & { node_id: string; hostname: string; created_at: string }
 type Enrollment = { token: string; expires_at: string }
 
@@ -263,13 +263,12 @@ function MachineConsole({ session, address, authorityFailure }: { session: Sessi
         </details>}
         {!!machines?.length && <p className="performance-entry"><a className="button fleet-action" href={`/orchestrators/${address}/performance`}>View app performance<ArrowRight size={15} aria-hidden="true" /></a><span className="table-note">Calls, failures and latency by app and machine, with the sessions behind them.</span></p>}
         {!!machines?.length && <p className="performance-entry"><GrafanaLink dashboard="lp-fleet" variables={{ orchestrator: address }}>Open in Grafana</GrafanaLink>{grafanaDashboard('lp-fleet', {}) && <span className="table-note">Your fleet's dashboards, where you can also build your own from your metrics and logs.</span>}</p>}
-        {!!machines?.length && config?.assistant_client_id && <AssistantAccess api={config.public_api_url} client={config.assistant_client_id} />}
       </section>
       {config && <OperatorSecrets session={session} origin={config.secrets_url} address={address} authorityFailure={authorityFailure} />}
   </>
 }
 
-function Dashboard({ client, session, invitation, dismissInvitation }: { client: SupabaseClient; session: Session; invitation: string | null; dismissInvitation: () => void }) {
+function Dashboard({ client, session, invitation, dismissInvitation, assistant }: { client: SupabaseClient; session: Session; invitation: string | null; dismissInvitation: () => void; assistant?: AssistantConfig }) {
   const [logoutProblem, setLogoutProblem] = useState('')
   const machineView = fleetMachineView(window.location.pathname)
   const orchestratorMachine = orchestratorMachineView(window.location.pathname)
@@ -290,6 +289,7 @@ function Dashboard({ client, session, invitation, dismissInvitation }: { client:
       : blocklistPage ? <OrchestratorBlocklistPage key={session.user.id} session={session} />
       : retirementPage ? <OrchestratorRetirementPage session={session} admin={adminOrchestrators} />
         : <Administration key={session.user.id} session={session} machineView={machineView} />}
+    {assistant && <AssistantAccess {...assistant} />}
     <footer className="dashboard-footer"><span>LIVEPEER / CONTROL CENTER</span><span>YOUR MACHINES. OPEN POSSIBILITIES.</span></footer>
   </main>
   return <div className="console">{machineView || orchestratorMachine || performancePage || retirementPage || blocklistPage ? <>{header()}{content()}</> :
@@ -310,6 +310,7 @@ function App() {
     return () => window.removeEventListener('hashchange', receive)
   }, [])
   const [client, setClient] = useState<SupabaseClient | null>(null)
+  const [assistant, setAssistant] = useState<AssistantConfig>()
   const [session, setSession] = useState<Session | null>(null)
   const [ready, setReady] = useState(false)
   const [problem, setProblem] = useState('')
@@ -323,6 +324,7 @@ function App() {
         if (!response.ok) throw new Error(unreachable)
         const settings = await response.json() as AuthConfig
         if (!active) return
+        setAssistant(settings.assistant)
         const callbackURL = new URL(window.location.href)
         const callbackError = [callbackURL.searchParams, new URLSearchParams(callbackURL.hash.slice(1))]
           .map(params => params.get('error_description') || params.get('error')).find(Boolean)
@@ -352,8 +354,8 @@ function App() {
   // worth signing in for.
   const access = appAccessRequest()
   if (!client) return <div className="loading-screen"><Brand /><Notice>{problem || 'Configuration unavailable.'}</Notice><button className="button primary" onClick={() => window.location.reload()}>Try again<RefreshCw size={16} /></button></div>
-  return <>{problem && <div className="callback-error"><span>{problem}</span><button className="icon-button" aria-label="Dismiss message" onClick={() => setProblem('')}><X size={16} /></button></div>}{access === '' || (access !== null && session) ? <AppAccess key={session?.user.id ?? 'signed-out'} client={client} request={access} />
-    : session ? <Dashboard key={session.user.id} client={client} session={session} invitation={invitation} dismissInvitation={dismissInvitation} />
+  return <>{problem && <div className="callback-error"><span>{problem}</span><button className="icon-button" aria-label="Dismiss message" onClick={() => setProblem('')}><X size={16} /></button></div>}{access === '' || (access !== null && session) ? <AppAccess key={session?.user.id ?? 'signed-out'} client={client} request={access} assistant={assistant} />
+    : session ? <Dashboard key={session.user.id} client={client} session={session} invitation={invitation} dismissInvitation={dismissInvitation} assistant={assistant} />
     : <Login client={client} purpose={access !== null ? 'Sign in to continue to the app that sent you here.' : undefined} />}</>
 }
 

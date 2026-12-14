@@ -7,10 +7,11 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"net/http"
+
 	"github.com/livepeer/control-center/api/internal/controlplane/machineapps"
 	"github.com/livepeer/control-center/schema"
 	protocol "github.com/livepeer/control-center/secrets"
-	"net/http"
 )
 
 func (s *Server) secretMachine(w http.ResponseWriter, r *http.Request) {
@@ -172,29 +173,7 @@ func (s *Server) operatorApps(w http.ResponseWriter, r *http.Request) {
 		s.respondError(w, e)
 		return
 	}
-	rows, e := s.db.QueryContext(r.Context(), `SELECT r.app_name,r.canonical,COALESCE(p.denied,false),COALESCE(p.generation,0) FROM lpcc.apps a JOIN lpcc.app_revisions r ON r.revision_id=a.head_revision_id LEFT JOIN lpcc.operator_app_policy p ON p.orchestrator_address=$1 AND p.app_name=r.app_name ORDER BY r.app_name`, address)
-	if e != nil {
-		s.databaseError(w, e)
-		return
-	}
-	type catalogApp struct {
-		name   string
-		raw    []byte
-		denied bool
-		gen    int64
-	}
-	catalog := []catalogApp{}
-	for rows.Next() {
-		var app catalogApp
-		if e = rows.Scan(&app.name, &app.raw, &app.denied, &app.gen); e != nil {
-			break
-		}
-		catalog = append(catalog, app)
-	}
-	if e == nil {
-		e = rows.Err()
-	}
-	rows.Close()
+	catalog, e := s.operatorAppCatalog(r.Context(), address, true)
 	if e != nil {
 		s.databaseError(w, e)
 		return
@@ -208,7 +187,7 @@ func (s *Server) operatorApps(w http.ResponseWriter, r *http.Request) {
 	if len(catalog) > 0 {
 		names := make([]string, 0, len(catalog))
 		for _, app := range catalog {
-			names = append(names, app.name)
+			names = append(names, app.Name)
 		}
 		usage, err := s.db.QueryContext(r.Context(), `SELECT r.app_name,v.node_id,r.canonical,(v.intent->>'desired'='present' OR c.received_at IS NULL) FROM lpcc.machine_app_heads v JOIN lpcc.machines m USING(node_id) JOIN lpcc.app_revisions r USING(revision_id) LEFT JOIN lpcc.machine_app_requests q ON q.node_id=v.node_id AND q.revision_id=v.revision_id LEFT JOIN lpcc.machine_app_completions c ON c.node_id=v.node_id AND c.revision_id=v.revision_id AND c.generation=v.generation WHERE m.orchestrator_address=$1 AND r.app_name=ANY($2) AND (v.intent->>'desired'='present' OR c.received_at IS NULL OR q.intent->>'desired'='present') ORDER BY v.node_id,v.revision_id`, address, names)
 		if err != nil {
@@ -234,7 +213,7 @@ func (s *Server) operatorApps(w http.ResponseWriter, r *http.Request) {
 	}
 	out := []map[string]any{}
 	for _, app := range catalog {
-		name, raw, denied, gen := app.name, app.raw, app.denied, app.gen
+		name, raw, denied, gen := app.Name, app.canonical, app.Denied, app.Generation
 		d, e := schema.DecodeCanonical(raw)
 		if e != nil {
 			s.databaseError(w, e)
@@ -292,6 +271,35 @@ func (s *Server) operatorApps(w http.ResponseWriter, r *http.Request) {
 	}
 	respond(w, 200, map[string]any{"apps": out})
 }
+
+type operatorCatalogApp struct {
+	Name       string `json:"name"`
+	Denied     bool   `json:"denied"`
+	Generation int64  `json:"generation"`
+	canonical  []byte
+}
+
+func (s *Server) operatorAppCatalog(ctx context.Context, address string, withRevision bool) ([]operatorCatalogApp, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT r.app_name, CASE WHEN $2 THEN r.canonical END,
+ COALESCE(p.denied, false), COALESCE(p.generation, 0)
+ FROM lpcc.apps a JOIN lpcc.app_revisions r ON r.revision_id=a.head_revision_id
+ LEFT JOIN lpcc.operator_app_policy p ON p.orchestrator_address=$1 AND p.app_name=r.app_name
+ ORDER BY r.app_name`, address, withRevision)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	apps := []operatorCatalogApp{}
+	for rows.Next() {
+		var app operatorCatalogApp
+		if err := rows.Scan(&app.Name, &app.canonical, &app.Denied, &app.Generation); err != nil {
+			return nil, err
+		}
+		apps = append(apps, app)
+	}
+	return apps, rows.Err()
+}
+
 func (s *Server) operatorPolicy(w http.ResponseWriter, r *http.Request) {
 	u, e := s.user(r.Context(), bearer(r))
 	if e != nil {
@@ -304,86 +312,107 @@ func (s *Server) operatorPolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := r.PathValue("name")
-	var in struct {
-		Denied   bool  `json:"denied"`
-		Expected int64 `json:"expected_generation"`
-	}
+	var in operatorPolicyChange
 	if boundedInput(r, &in, 4096) != nil {
 		fail(w, 400, "invalid policy")
 		return
 	}
-	tx, e := s.db.BeginTx(r.Context(), nil)
+	out, e := s.setOperatorAppPolicy(r.Context(), u.ID, address, name, in)
 	if e != nil {
-		s.databaseError(w, e)
+		p := errorDetails(e)
+		switch p.reason {
+		case "policy_conflict", "app_not_found", "assignment_limit", "policy_pending":
+			fail(w, p.status, p.message)
+		case "unavailable":
+			var lockErr operatorPolicyLockError
+			if errors.As(e, &lockErr) {
+				s.respondError(w, e)
+			} else {
+				s.databaseError(w, e)
+			}
+		default:
+			s.respondError(w, e)
+		}
 		return
+	}
+	respond(w, 200, out)
+}
+
+type operatorPolicyChange struct {
+	Denied   bool  `json:"denied"`
+	Expected int64 `json:"expected_generation"`
+}
+
+type operatorPolicyResult struct {
+	Generation int64 `json:"generation"`
+	Changed    bool  `json:"changed"`
+}
+
+// Policy lock failures use the REST endpoint's structured error response.
+type operatorPolicyLockError struct{ error }
+
+func (e operatorPolicyLockError) Unwrap() error { return e.error }
+
+func (s *Server) setOperatorAppPolicy(ctx context.Context, user, address, name string, in operatorPolicyChange) (operatorPolicyResult, error) {
+	tx, e := s.db.BeginTx(ctx, nil)
+	if e != nil {
+		return operatorPolicyResult{}, e
 	}
 	defer tx.Rollback()
 	// Take the policy lock before membership and orchestrator locks, as retirement does.
-	if _, e = tx.ExecContext(r.Context(), `SELECT pg_advisory_xact_lock(1129073483,2)`); e != nil {
-		s.respondError(w, e)
-		return
+	if _, e = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(1129073483,2)`); e != nil {
+		return operatorPolicyResult{}, operatorPolicyLockError{e}
 	}
-	if e = lockMembership(r.Context(), tx, u.ID, address); e != nil {
-		s.respondError(w, e)
-		return
+	if e = lockMembership(ctx, tx, user, address); e != nil {
+		return operatorPolicyResult{}, operatorPolicyLockError{e}
 	}
 	var gen int64
 	var denied bool
-	e = tx.QueryRowContext(r.Context(), `SELECT generation,denied FROM lpcc.operator_app_policy WHERE orchestrator_address=$1 AND app_name=$2 FOR UPDATE`, address, name).Scan(&gen, &denied)
+	e = tx.QueryRowContext(ctx, `SELECT generation,denied FROM lpcc.operator_app_policy WHERE orchestrator_address=$1 AND app_name=$2 FOR UPDATE`, address, name).Scan(&gen, &denied)
 	if e != nil && !errors.Is(e, sql.ErrNoRows) {
-		s.databaseError(w, e)
-		return
+		return operatorPolicyResult{}, e
 	}
 	if gen != in.Expected {
-		fail(w, 409, "policy conflict")
-		return
+		return operatorPolicyResult{}, problem(409, "policy_conflict", "policy conflict")
 	}
 	var exists bool
-	if tx.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT FROM lpcc.apps WHERE name=$1)`, name).Scan(&exists) != nil || !exists {
-		fail(w, 404, "app not found")
-		return
+	if tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM lpcc.apps WHERE name=$1)`, name).Scan(&exists) != nil || !exists {
+		return operatorPolicyResult{}, problem(404, "app_not_found", "app not found")
 	}
 	if gen > 0 && denied == in.Denied {
-		respond(w, 200, map[string]any{"generation": gen, "changed": false})
-		return
+		return operatorPolicyResult{Generation: gen}, nil
 	}
-	_, e = tx.ExecContext(r.Context(), `INSERT INTO lpcc.operator_app_policy VALUES($1,$2,$3,1) ON CONFLICT(orchestrator_address,app_name) DO UPDATE SET denied=EXCLUDED.denied,generation=lpcc.operator_app_policy.generation+1`, address, name, in.Denied)
+	_, e = tx.ExecContext(ctx, `INSERT INTO lpcc.operator_app_policy VALUES($1,$2,$3,1) ON CONFLICT(orchestrator_address,app_name) DO UPDATE SET denied=EXCLUDED.denied,generation=lpcc.operator_app_policy.generation+1`, address, name, in.Denied)
 	if e == nil {
-		_, e = tx.ExecContext(r.Context(), `INSERT INTO lpcc.operator_policy_generation(orchestrator_address) VALUES($1) ON CONFLICT(orchestrator_address) DO UPDATE SET generation=lpcc.operator_policy_generation.generation+1`, address)
+		_, e = tx.ExecContext(ctx, `INSERT INTO lpcc.operator_policy_generation(orchestrator_address) VALUES($1) ON CONFLICT(orchestrator_address) DO UPDATE SET generation=lpcc.operator_policy_generation.generation+1`, address)
 	}
 	if e != nil {
-		s.databaseError(w, e)
-		return
+		return operatorPolicyResult{}, e
 	}
-	nodes, e := lockOrchestratorMachines(r.Context(), tx, address)
+	nodes, e := lockOrchestratorMachines(ctx, tx, address)
 	if e != nil {
-		s.databaseError(w, e)
-		return
+		return operatorPolicyResult{}, e
 	}
 	for _, node := range nodes {
-		if e = applyOwnerPolicy(r.Context(), tx, node, name, in.Denied); e != nil {
+		if e = applyOwnerPolicy(ctx, tx, node, name, in.Denied); e != nil {
 			if errors.Is(e, machineapps.ErrRequestedBudget) {
-				fail(w, 409, "requested assignments exceed machine limits")
-				return
+				return operatorPolicyResult{}, problem(409, "assignment_limit", "requested assignments exceed machine limits")
 			}
-			s.databaseError(w, e)
-			return
+			return operatorPolicyResult{}, e
 		}
 	}
 	action := AdminAction("orchestrator.policy.allow")
 	if in.Denied {
 		action = "orchestrator.policy.deny"
 	}
-	if e = writeAudit(r.Context(), tx, "user", u.ID, action, AdminTarget{Kind: "orchestrator_policy", ID: address + "/" + name, Revision: revisionString(gen + 1)}, "success", "changed"); e != nil {
-		s.databaseError(w, e)
-		return
+	if e = writeAudit(ctx, tx, "user", user, action, AdminTarget{Kind: "orchestrator_policy", ID: address + "/" + name, Revision: revisionString(gen + 1)}, "success", "changed"); e != nil {
+		return operatorPolicyResult{}, e
 	}
 	if tx.Commit() != nil {
-		fail(w, 503, "policy pending")
-		return
+		return operatorPolicyResult{}, problem(503, "policy_pending", "policy pending")
 	}
 	s.requestReconcile()
-	respond(w, 200, map[string]any{"generation": gen + 1, "changed": true})
+	return operatorPolicyResult{Generation: gen + 1, Changed: true}, nil
 }
 func applyOwnerPolicy(ctx context.Context, tx *sql.Tx, node, name string, denied bool) error {
 	if !denied {

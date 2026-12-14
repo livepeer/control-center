@@ -59,14 +59,7 @@ func (s *Server) pathMember(r *http.Request) (UserIdentity, string, error) {
 	if err != nil {
 		return u, "", err
 	}
-	address, err := protocol.OrchestratorAddress(r.PathValue("address"))
-	if err != nil {
-		return u, "", problem(400, "invalid_orchestrator", "Choose an orchestrator.")
-	}
-	yes, err := member(r.Context(), s.db, u.ID, address)
-	if err == nil && !yes {
-		err = problem(403, "orchestrator_access_required", "Orchestrator access is required.")
-	}
+	address, err := s.requireOrchestrator(r.Context(), u.ID, r.PathValue("address"))
 	return u, address, err
 }
 
@@ -104,30 +97,34 @@ func (s *Server) listMembers(w http.ResponseWriter, r *http.Request) {
 		s.respondError(w, err)
 		return
 	}
-	rows, err := s.db.QueryContext(r.Context(), `SELECT u.id::text,COALESCE(u.email,'') FROM lpcc.orchestrator_memberships m JOIN auth.users u ON u.id=m.user_id WHERE m.orchestrator_address=$1 AND u.deleted_at IS NULL ORDER BY u.id`, address)
+	result, err := s.orchestratorMembers(r.Context(), address)
 	if err != nil {
 		s.respondError(w, err)
 		return
 	}
-	defer rows.Close()
-	type membership struct {
-		UserID string `json:"user_id"`
-		Email  string `json:"email"`
+	respond(w, 200, map[string]any{"members": result})
+}
+
+type operatorMember struct {
+	UserID string `json:"user_id"`
+	Email  string `json:"email"`
+}
+
+func (s *Server) orchestratorMembers(ctx context.Context, address string) ([]operatorMember, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT u.id::text,COALESCE(u.email,'') FROM lpcc.orchestrator_memberships m JOIN auth.users u ON u.id=m.user_id WHERE m.orchestrator_address=$1 AND u.deleted_at IS NULL ORDER BY u.id`, address)
+	if err != nil {
+		return nil, err
 	}
-	result := []membership{}
+	defer rows.Close()
+	result := []operatorMember{}
 	for rows.Next() {
-		var m membership
+		var m operatorMember
 		if err = rows.Scan(&m.UserID, &m.Email); err != nil {
-			s.respondError(w, err)
-			return
+			return nil, err
 		}
 		result = append(result, m)
 	}
-	if err = rows.Err(); err != nil {
-		s.respondError(w, err)
-		return
-	}
-	respond(w, 200, map[string]any{"members": result})
+	return result, rows.Err()
 }
 
 func (s *Server) removeMember(w http.ResponseWriter, r *http.Request) {

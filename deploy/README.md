@@ -9,13 +9,13 @@ proxy, payment redeemer, operator secrets service, Vault, machine telemetry
 storage (VictoriaMetrics, VictoriaLogs and Grafana), and Cloudflare Tunnel
 connector. The web UI and bootstrap files are served separately by Cloudflare
 Workers; see [UI hosting](#ui-hosting).
-PostgreSQL and authentication use the Supabase project selected in the private
-`config.toml`.
+Set the PostgreSQL and sign-in service endpoints in the private `config.toml`.
+Both must belong to the same project.
 
 | Hostname | Origin | Routes |
 | --- | --- | --- |
 | `controlcenter.livepeer.live` | Cloudflare Worker `controlcenter-ui-production` (route `controlcenter.livepeer.live/*`) | UI with SPA routes such as `/auth/callback` and `/invite`, `/bootstrap.sh`, versioned `/bootstrap/releases/*` from R2 |
-| `controlcenter-api.livepeer.live` | `http://localhost:43811` | API public listener: `/api/*` (CORS for `AllowedOrigins`), `/v1/*`, `/discovery`, `POST /redemption/tickets` |
+| `controlcenter-api.livepeer.live` | `http://localhost:43811` | API public listener: `/api/*` (CORS for `AllowedOrigins`), `/v1/*`, `/discovery`, `POST /redemption/tickets`, and configured MCP endpoints |
 | `controlcenter-registry.livepeer.live` | `http://localhost:53812` | Read-only OCI registry `/v2/*` |
 | `controlcenter-secrets.livepeer.live` | `http://localhost:23812` | Operator secrets API |
 | `controlcenter-grafana.livepeer.live` | `http://localhost:13812` | Telemetry dashboards; sign-in with a console account |
@@ -62,18 +62,21 @@ Generate `secrets/jwt-signing-key.pem` as an Ed25519 PKCS#8 PEM key; see the
 and machine credential secrets across upgrades. The registry uses the persistent
 `controlcenter_registry-data` Docker volume.
 
-Allow `https://controlcenter.livepeer.live/auth/callback` in the Supabase
-authentication redirect URLs and keep the Site URL on the same origin. Keep
+Allow `https://controlcenter.livepeer.live/auth/callback` in the sign-in
+service's redirect URLs and keep the Site URL on the same origin. Keep
 email confirmation enabled. The initial administrator signs in using the
 verified address in `DefaultAdminEmail`. The UI origin must also appear in
 `AllowedOrigins` in `config.toml` and in `SECRETS_ALLOWED_ORIGIN` in
 `secrets-service.env`; browsers are refused any other origin.
 
-The Compose network enables IPv6 because direct Supabase database endpoints can
+The Compose network enables IPv6 because direct database endpoints can
 be IPv6-only. The host needs working IPv6 egress for such an endpoint.
 
 Prepare the required [operator secrets service and Vault](../docs/operator-secrets.md#deploy-the-secrets-service-and-vault)
 before starting the complete deployment. They use the same Compose file.
+
+Deployment mode and chain identity are fixed at first startup. For local
+development, set `Mode = "offchain"`. [API configuration](../api/config.example.toml)
 
 Copy `redeemer.example.toml` to `redeemer.toml` and `onchain.example.json` to
 `onchain.json`. Create these owner-only files, readable by UID 65532:
@@ -169,11 +172,11 @@ checks the token and adds the filters it carries, written by
 1. Add the `controlcenter-grafana.livepeer.live` public hostname to the
    deployment tunnel with origin `http://localhost:13812`. Put no Cloudflare
    Access application in front of it: people have to reach Grafana to sign in.
-2. In Supabase, switch on the OAuth server with authorization path
+2. In the sign-in settings, enable the OAuth server with authorization path
    `/oauth/consent`, register Grafana as a confidential client with redirect
    address `<GRAFANA_ROOT_URL>/login/generic_oauth`, and set
    `lpcc.app_session_claims` as the Custom Access Token hook.
-3. Set `TELEMETRY_TOKEN_ISSUER` (`https://<project>.supabase.co/auth/v1`),
+3. Set `TELEMETRY_TOKEN_ISSUER` (`https://<sign-in-host>/auth/v1`),
    `GRAFANA_OAUTH_CLIENT_ID`, `GRAFANA_SIGNOUT_URL` (the console's address)
    and, for another hostname, `GRAFANA_ROOT_URL` in `compose.env`.
 4. Put the client secret in `secrets/grafana-oauth-client-secret`.
@@ -193,39 +196,51 @@ mode is gone, and `GRAFANA_SIGN_IN`, `CF_ACCESS_TEAM_DOMAIN` and
 in with the console: start Grafana on an empty
 `/opt/controlcenter-telemetry/grafana` when moving over.
 
-### Assistant access
+## Assistant access
 
-A person can connect an AI assistant, such as Claude, and ask it about their
-machines' metrics and logs. The assistant speaks the Model Context Protocol
-(MCP) to the API at `/mcp/metrics` and `/mcp/logs`, signs the person in the way
-Grafana does, and reads what that person may read. The API lets in only a token
-that Auth issued to the assistants. Behind it, the MCP servers `mcp-metrics`
-and `mcp-logs` turn the assistant's tool calls into queries and send each to
-vmauth with that same token, so the filters are the ones Grafana gets. The
-servers' tools that ask for anything vmauth does not allow are switched off.
+Connect an assistant at `<PublicAPIURL>/mcp` with one OAuth sign-in.
 
-It is off until the assistants have a client ID:
+When upgrading, publish the console with the new OAuth consent screen before
+enabling the new client. Share the connection details after every API replica
+serves the unified endpoint with the new client ID.
 
-1. In Supabase, with the OAuth server and the token hook set up as for
-   Grafana, register a public client, one without a secret. People see its
-   name when they agree, so name it for what it is, such as `AI assistant`.
-   Give it the redirect address of each assistant to allow:
-   `https://claude.ai/api/mcp/auth_callback` for Claude's connectors and
-   `http://localhost:3118/callback` for Claude Code.
-2. Set `ASSISTANT_OAUTH_CLIENT_ID` to its client ID in `compose.env`.
+1. In Supabase, enable the OAuth server and configure the
+   `lpcc.app_session_claims` custom access token hook. [Operations](../docs/operations.md#initial-setup)
+2. Register a new public OAuth client named `Control Center MCP` so people
+   authorize the unified tools, including app policy updates. Add the redirect
+   URIs for the clients you use.
 
-People then add `<PublicAPIURL>/mcp/metrics` and `<PublicAPIURL>/mcp/logs` to
-their assistant with that client ID; see
-[AI assistants](../docs/telemetry.md#ai-assistants). Leave dynamic client
-registration off in Supabase. Nothing here needs it, and a client that
-registers itself is refused here.
+   | Client | Redirect URI |
+   | --- | --- |
+   | Claude connector | `https://claude.ai/api/mcp/auth_callback` |
+   | Claude Code | `http://localhost:3118/callback` |
+   | Codex | Register the exact callback URL the setup command prints on port 3118, including any server-specific suffix. [Codex callbacks](https://learn.chatgpt.com/docs/extend/mcp?surface=cli#oauth-client-registration-and-callbacks) |
+   | Antigravity App, CLI, or IDE | `https://antigravity.google/oauth-callback`. [Antigravity redirect URIs](https://antigravity.google/docs/mcp/#redirect-uris-and-dynamic-client-registration) |
 
-Each person's assistant may send 2 requests a second, in bursts of up to 60,
-and vmauth runs at most 4 assistant queries at a time. The API counts each
-request once in `control_assistant_requests_total`, by what became of it.
+3. Set `CONTROL_CENTER_MCP_OAUTH_CLIENT_ID` in `compose.env` and deploy the API
+   and vmauth together. Use the same client ID, signing key, and HTTPS
+   `PublicAPIURL` on all API replicas. An empty setting disables MCP access.
+   On self-hosted installations, remove any previous `AssistantClientID` setting
+   or legacy CLI flag. Use `ControlCenterMCPOAuthClientID` for the new client
+   in TOML.
 
-Deployment mode and chain identity are fixed at first startup. Local development
-opts out with `Mode = "offchain"`; see [API configuration](../api/config.example.toml).
+For client commands and sign-in steps, see the [Control Center MCP guide](../docs/mcp.md).
+
+### Permissions and rates
+
+See the [MCP guide](../docs/mcp.md#permissions) for permissions. Telemetry is
+enabled by default. To opt out on a self-hosted installation, set
+`TelemetryEnabled = false`; the connector still serves operator tools.
+
+The API signs a 45-second telemetry credential with ES256 using a key derived
+from the shared Ed25519 deployment seed. vmauth verifies the credential and
+applies the user's read filters. After rotation, vmauth can take up to five
+minutes to refresh the verification key. Moving to an independently rotatable
+ML-DSA key requires a compatible verifier. The pinned vmauth release rejected
+ML-DSA-65 tokens in local testing.
+
+MCP allows two requests per second per person with a burst of 60. vmauth allows
+up to four concurrent assistant queries.
 
 ## UI hosting
 
@@ -246,11 +261,11 @@ Cloudflare account prerequisites:
   zone. With no other origin, use `AAAA 100::`; the Worker route serves every
   request.
 The hosted release pipeline publishes the Worker alongside the backend. The
-build reads `VITE_CONTROLCENTER_API_URL`,
-`VITE_CONTROLCENTER_SECRETS_URL` and `VITE_SUPABASE_URL` from
-`ui/production.env`, `ui/staging.env` or the build environment. The browser's
-Content Security Policy only allows requests to those origins. The secrets
-and Supabase origins must match the API's `SecretsURL` and `SupabaseURL`.
+build reads the API, secrets service, and sign-in service origins from the
+[production](../ui/production.env) or [staging](../ui/staging.env) settings,
+or from the build environment. The browser's Content Security Policy only
+allows requests to those origins. The secrets and sign-in origins must match
+the corresponding API settings in [the configuration example](config.example.toml).
 Publish only browser-safe values in these files.
 
 The build renders [`ui/_headers.template`](../ui/_headers.template) into

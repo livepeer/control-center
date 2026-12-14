@@ -286,7 +286,7 @@ func (s *Server) machineTelemetryAccess(w http.ResponseWriter, r *http.Request) 
 		s.respondError(w, problem(404, "machine_not_found", "Machine enrollment not found."))
 		return nil, false
 	}
-	m, viaAdmin, err := s.readableMachine(r.Context(), u, node)
+	m, viaAdmin, err := s.readableMachine(r.Context(), u, node, true)
 	if err != nil {
 		s.respondError(w, err)
 		return nil, false

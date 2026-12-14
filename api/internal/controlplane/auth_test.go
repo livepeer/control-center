@@ -59,7 +59,7 @@ func TestTrustedIdentityAndAuthenticationFailures(t *testing.T) {
 					t.Fatal("operator config", w.Body.String(), err)
 				}
 				// With assistant access on, the console learns the client ID people give their assistant.
-				p.AssistantClientID = assistantClient
+				p.ControlCenterMCPOAuthClientID = assistantClient
 				w = request(t, New(nil, p, nil), "GET", "/api/operator/config", "session", nil)
 				requireStatus(t, w, http.StatusOK)
 				if err := json.Unmarshal(w.Body.Bytes(), &settings); err != nil || settings["assistant_client_id"] != assistantClient {

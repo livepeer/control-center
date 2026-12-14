@@ -1,34 +1,40 @@
-// How a person connects an AI assistant to their metrics and logs. Shown only
-// where the deployment has assistant access switched on, which is when the
-// API names the client ID an assistant signs in with.
-
-// Claude Code listens here for the sign-in to come back. The sign-in service
-// knows this address and no other on the person's computer.
+// Keep the loopback port fixed so it matches the registered OAuth redirect URI.
 const callbackPort = 3118
+const serverName = 'livepeer-control-center'
 
-export function AssistantAccess({ api, client }: { api: string; client: string }) {
-  const base = api.replace(/\/+$/, '')
-  const metrics = `${base}/mcp/metrics`
-  const logs = `${base}/mcp/logs`
-  const add = (name: string, address: string) => `claude mcp add --transport http --client-id ${client} --callback-port ${callbackPort} ${name} ${address}`
+export type AssistantConfig = { url: string; client_id: string; telemetry_enabled: boolean }
+
+export function AssistantAccess({ url: address, client_id: client, telemetry_enabled: telemetry }: AssistantConfig) {
+  const claudeCommand = `claude mcp add --transport http --client-id ${client} --callback-port ${callbackPort} ${serverName} ${address}`
+  const codexOAuth = `-c mcp_oauth_callback_port=${callbackPort} -c 'mcp_oauth_callback_url="http://127.0.0.1:${callbackPort}/callback"'`
+  const codexCommand = `codex ${codexOAuth} mcp add ${serverName} --url ${address} --oauth-client-id ${client}`
+  const antigravityConfig = JSON.stringify({
+    mcpServers: { [serverName]: { serverUrl: address, oauth: { clientId: client } } },
+  }, null, 2)
   return <details className="machine-panel assistant-panel">
     <summary>Connect an AI assistant</summary>
     <div className="assistant-body">
-      <p>Ask an assistant about your machines in your own words. It reads the same metrics and logs you see in Grafana and nothing else, and it cannot change anything here.</p>
+      <p>{telemetry ? 'Use one sign-in to check machine status, query metrics and logs, and manage app policy.' : 'Use one sign-in to check machine status and manage app policy.'}</p>
       <dl className="assistant-values">
-        <div><dt>Metrics address</dt><dd><code>{metrics}</code></dd></div>
-        <div><dt>Logs address</dt><dd><code>{logs}</code></dd></div>
+        <div><dt>MCP address</dt><dd><code>{address}</code></dd></div>
         <div><dt>OAuth client ID</dt><dd><code>{client}</code></dd></div>
       </dl>
       <h3>Claude</h3>
       <ol>
-        <li>In Claude’s settings, add a custom connector with one of the addresses. Add a second one for the other address if you want both.</li>
+        <li>In Claude settings, add a custom connector with the MCP address.</li>
         <li>Choose your own OAuth client and enter the client ID. Leave the secret blank.</li>
-        <li>Connect. You sign in here and allow it once for each connector.</li>
+        <li>Connect and sign in to Control Center.</li>
       </ol>
       <h3>Claude Code</h3>
-      <pre className="assistant-command" aria-label="Claude Code commands"><code>{add('livepeer-metrics', metrics)}{'\n'}{add('livepeer-logs', logs)}</code></pre>
-      <p className="assistant-next">Then run /mcp in Claude Code and sign in to each. Try asking “Which of my machines had the highest load in the last hour?” or “Show the errors in my machines’ logs since midnight.”</p>
+      <pre className="assistant-command" aria-label="Claude Code command"><code>{claudeCommand}</code></pre>
+      <p className="assistant-next">Run <code>/mcp</code> in Claude Code to sign in.</p>
+      <h3>Codex</h3>
+      <pre className="assistant-command" aria-label="Codex command"><code>{codexCommand}</code></pre>
+      <p className="assistant-next">Ask your administrator to register the exact callback URL Codex prints, including any path suffix. Run <code>{`codex ${codexOAuth} mcp login ${serverName}`}</code> to retry sign-in.</p>
+      <h3>Antigravity</h3>
+      <p>Merge this block into <code>mcp_config.json</code>. Find the file under <strong>Customizations → Installed → MCP Servers</strong> in the app, at <code>~/.gemini/config/mcp_config.json</code> in the CLI, or under <strong>MCP Servers → Manage MCP Servers → View raw config</strong> in the IDE.</p>
+      <pre className="assistant-command" aria-label="Antigravity configuration"><code>{antigravityConfig}</code></pre>
+      <p className="assistant-next">Choose <strong>Authenticate</strong> for <code>{serverName}</code> and paste the authorization code from your browser into Antigravity. In the CLI, run <code>/mcp</code> to open the server’s actions.</p>
     </div>
   </details>
 }

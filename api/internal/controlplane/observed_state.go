@@ -132,7 +132,7 @@ func timePointer(t time.Time) *time.Time {
 // telemetry: members of the enrolling orchestrator and administrators may read
 // a machine, and everyone else gets the same 404 as for an unknown machine.
 // The orchestrator comes from the enrollment record, never from the request.
-func (s *Server) readableMachine(ctx context.Context, u UserIdentity, node string) (m Machine, viaAdmin bool, err error) {
+func (s *Server) readableMachine(ctx context.Context, u UserIdentity, node string, allowAdmin bool) (m Machine, viaAdmin bool, err error) {
 	err = s.db.QueryRowContext(ctx, `SELECT e.node_id::text,e.orchestrator_address::text,e.hostname,e.credential_version,e.retired_at IS NOT NULL FROM lpcc.enrollments e
  WHERE e.node_id=$1`, node).Scan(&m.NodeID, &m.OrchestratorAddress, &m.Hostname, &m.CredentialVersion, &m.Terminal)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -144,6 +144,9 @@ func (s *Server) readableMachine(ctx context.Context, u UserIdentity, node strin
 	allowed, err := member(ctx, s.db, u.ID, m.OrchestratorAddress)
 	if err != nil || allowed {
 		return m, false, err
+	}
+	if !allowAdmin {
+		return Machine{}, false, problem(404, "machine_not_found", "Machine enrollment not found.")
 	}
 	admin, err := s.adminStatus(ctx, u)
 	if err != nil {
@@ -161,17 +164,20 @@ func (s *Server) observedState(w http.ResponseWriter, r *http.Request) {
 		s.respondError(w, err)
 		return
 	}
-	m, _, err := s.readableMachine(r.Context(), u, r.PathValue("node_id"))
-	if err != nil {
-		s.respondError(w, err)
-		return
-	}
-	view, err := s.machineObservation(r.Context(), m)
+	view, err := s.readMachineObservation(r.Context(), u, r.PathValue("node_id"), true)
 	if err != nil {
 		s.respondError(w, err)
 		return
 	}
 	respond(w, 200, view)
+}
+
+func (s *Server) readMachineObservation(ctx context.Context, u UserIdentity, node string, allowAdmin bool) (machineObservation, error) {
+	machine, _, err := s.readableMachine(ctx, u, node, allowAdmin)
+	if err != nil {
+		return machineObservation{}, err
+	}
+	return s.machineObservation(ctx, machine)
 }
 
 // The fleet and detail reads share a single statement snapshot of the current

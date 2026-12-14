@@ -51,7 +51,7 @@ services:
     stop_grace_period: 30s
     # Empty keeps assistant access off; see README.
     environment:
-      ASSISTANT_OAUTH_CLIENT_ID: ${ASSISTANT_OAUTH_CLIENT_ID:-}
+      CONTROL_CENTER_MCP_OAUTH_CLIENT_ID: ${CONTROL_CENTER_MCP_OAUTH_CLIENT_ID:-}
     networks:
       default:
       secrets-control:
@@ -226,7 +226,7 @@ services:
       # Never empty: vmauth would take that to mean an app whose ID is empty.
       # A client ID that is not set becomes a word no client ID can equal.
       GRAFANA_OAUTH_CLIENT_ID: ${GRAFANA_OAUTH_CLIENT_ID:-not-configured}
-      ASSISTANT_OAUTH_CLIENT_ID: ${ASSISTANT_OAUTH_CLIENT_ID:-not-configured}
+      ASSISTANT_TELEMETRY_ISSUER: http://api:43812/internal/assistant-telemetry
       TELEMETRY_METRICS_URL: http://victoriametrics:8428
       TELEMETRY_LOGS_URL: http://victorialogs:9428
     volumes:
@@ -241,12 +241,8 @@ services:
       retries: 3
     stop_grace_period: 30s
 
-  # An AI assistant that a person has connected asks its questions through
-  # these two MCP servers. The API stands in front (/mcp/metrics and
-  # /mcp/logs) and lets in only a token that Auth issued to the assistants.
-  # Each server turns the assistant's tool calls into queries and sends them
-  # to vmauth with that same token, so an assistant reads what the person may
-  # read. The tools that ask for anything vmauth does not allow are off.
+  # Private telemetry tools behind the API's /mcp endpoint. The API sends
+  # short-lived telemetry credentials for vmauth to enforce on queries.
   mcp-metrics:
     <<: *service
     # mcp-victoriametrics v1.22.0.
@@ -257,7 +253,7 @@ services:
       MCP_LISTEN_ADDR: ":8080"
       # Every request stands alone; nothing is kept between them.
       MCP_STATELESS: "true"
-      # The person's token goes on to vmauth with every query.
+      # The API's delegated telemetry credential goes on to vmauth.
       MCP_PASSTHROUGH_HEADERS: Authorization
       VM_INSTANCE_ENTRYPOINT: http://vmauth:8427/metrics
       VM_INSTANCE_TYPE: single

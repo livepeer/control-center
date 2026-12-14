@@ -117,20 +117,31 @@ RedeemerUpstreamURL = "http://redeemer:8941"
 	t.Chdir(t.TempDir())
 	t.Setenv("PUBLIC_API_URL", "https://public.example")
 	t.Setenv("CLOUDFLARE_ENABLED", "false")
+	t.Setenv("ASSISTANT_OAUTH_CLIENT_ID", "previous-telemetry-client")
+	t.Setenv("CONTROL_CENTER_MCP_OAUTH_CLIENT_ID", "")
 	var p Params
 	if err := (boa.Cmd[Params]{Params: &p, RawArgs: []string{"--config", filepath.Join(dir, "config.toml"), "--listen", "localhost:43000"}}).Validate(); err != nil {
 		t.Fatal(err)
 	}
 	// Assistant access is off until the client ID is given, which the
 	// deployment does through the environment; an empty one leaves it off.
-	if p.AssistantClientID != "" || p.AssistantMetricsURL != "http://mcp-metrics:8080" || p.AssistantLogsURL != "http://mcp-logs:8080" {
-		t.Fatalf("assistant settings without a client ID: %q %q %q", p.AssistantClientID, p.AssistantMetricsURL, p.AssistantLogsURL)
+	if p.ControlCenterMCPOAuthClientID != "" || p.AssistantMetricsURL != "http://mcp-metrics:8080" || p.AssistantLogsURL != "http://mcp-logs:8080" {
+		t.Fatalf("assistant settings without a client ID: %q %q %q", p.ControlCenterMCPOAuthClientID, p.AssistantMetricsURL, p.AssistantLogsURL)
+	}
+	legacy := filepath.Join(dir, "legacy.toml")
+	requireNoError(t, os.WriteFile(legacy, []byte(files["config.toml"]+"\nAssistantClientID = 'previous-telemetry-client'\n"), 0600))
+	var previous Params
+	if err := (boa.Cmd[Params]{Params: &previous, RawArgs: []string{"--config", legacy}}).Validate(); err != nil || previous.ControlCenterMCPOAuthClientID != "" {
+		t.Fatalf("legacy AssistantClientID enabled unified MCP: %q, %v", previous.ControlCenterMCPOAuthClientID, err)
+	}
+	if err := (boa.Cmd[Params]{Params: &previous, RawArgs: []string{"--config", filepath.Join(dir, "config.toml"), "--assistant-client-id=previous-telemetry-client"}}).Validate(); err == nil {
+		t.Fatal("legacy --assistant-client-id must be rejected")
 	}
 	for given, want := range map[string]string{"": "", "0a1b2c3d-assistants": "0a1b2c3d-assistants"} {
-		t.Setenv("ASSISTANT_OAUTH_CLIENT_ID", given)
+		t.Setenv("CONTROL_CENTER_MCP_OAUTH_CLIENT_ID", given)
 		var with Params
-		if err := (boa.Cmd[Params]{Params: &with, RawArgs: []string{"--config", filepath.Join(dir, "config.toml"), "--listen", "localhost:43000"}}).Validate(); err != nil || with.AssistantClientID != want {
-			t.Fatalf("ASSISTANT_OAUTH_CLIENT_ID=%q gave %q: %v", given, with.AssistantClientID, err)
+		if err := (boa.Cmd[Params]{Params: &with, RawArgs: []string{"--config", filepath.Join(dir, "config.toml"), "--listen", "localhost:43000"}}).Validate(); err != nil || with.ControlCenterMCPOAuthClientID != want {
+			t.Fatalf("CONTROL_CENTER_MCP_OAUTH_CLIENT_ID=%q gave %q: %v", given, with.ControlCenterMCPOAuthClientID, err)
 		}
 	}
 	if p.PGConnstr != files["connection"] || p.PGPassword != files["password"] || p.jwtKey == nil || p.JWTSigningPrivateKeyFile != filepath.Join(dir, "enrollment") || p.MachineTokenSecret != files["machine"] || p.OnchainWebhookSecret != files["webhook"] {

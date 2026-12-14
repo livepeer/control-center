@@ -50,7 +50,10 @@ func Open(t *testing.T) *sql.DB {
 	t.Cleanup(func() { db.Close() })
 	if _, err := db.Exec(`CREATE SCHEMA auth; CREATE TABLE auth.users(
  id UUID PRIMARY KEY, email TEXT, email_confirmed_at TIMESTAMPTZ,
- deleted_at TIMESTAMPTZ, is_anonymous BOOLEAN NOT NULL DEFAULT false)`); err != nil {
+ deleted_at TIMESTAMPTZ, is_anonymous BOOLEAN NOT NULL DEFAULT false, banned_until TIMESTAMPTZ);
+ CREATE TABLE auth.sessions(
+ id UUID PRIMARY KEY, user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+ oauth_client_id UUID, not_after TIMESTAMPTZ)`); err != nil {
 		t.Fatal(err)
 	}
 	return db
