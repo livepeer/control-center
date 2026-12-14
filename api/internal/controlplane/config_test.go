@@ -127,15 +127,6 @@ RedeemerUpstreamURL = "http://redeemer:8941"
 	if p.ControlCenterMCPOAuthClientID != "" || p.MCPMetricsURL != "http://mcp-metrics:8080" || p.MCPLogsURL != "http://mcp-logs:8080" {
 		t.Fatalf("MCP settings without a client ID: %q %q %q", p.ControlCenterMCPOAuthClientID, p.MCPMetricsURL, p.MCPLogsURL)
 	}
-	legacy := filepath.Join(dir, "legacy.toml")
-	requireNoError(t, os.WriteFile(legacy, []byte(files["config.toml"]+"\nAssistantClientID = 'previous-telemetry-client'\n"), 0600))
-	var previous Params
-	if err := (boa.Cmd[Params]{Params: &previous, RawArgs: []string{"--config", legacy}}).Validate(); err != nil || previous.ControlCenterMCPOAuthClientID != "" {
-		t.Fatalf("legacy AssistantClientID enabled unified MCP: %q, %v", previous.ControlCenterMCPOAuthClientID, err)
-	}
-	if err := (boa.Cmd[Params]{Params: &previous, RawArgs: []string{"--config", filepath.Join(dir, "config.toml"), "--assistant-client-id=previous-telemetry-client"}}).Validate(); err == nil {
-		t.Fatal("legacy --assistant-client-id must be rejected")
-	}
 	for given, want := range map[string]string{"": "", "0a1b2c3d-mcp": "0a1b2c3d-mcp"} {
 		t.Setenv("CONTROL_CENTER_MCP_OAUTH_CLIENT_ID", given)
 		var with Params

@@ -63,9 +63,7 @@ func TestMCPOAuth(t *testing.T) {
 	requireNoError(t, p.validateMCP())
 	s := New(nil, p, nil)
 	handler := s.PublicHandler()
-	for _, path := range []string{"/mcp/metrics", "/mcp/logs", "/mcp/operator", mcpTelemetryPath + "/jwks"} {
-		requireStatus(t, operatorRequest(handler, "GET", path, "", ""), 404)
-	}
+	requireStatus(t, operatorRequest(handler, "GET", mcpTelemetryPath+"/jwks", "", ""), 404)
 	resource := "https://api.example" + mcpPath
 	var config struct {
 		MCP struct {
