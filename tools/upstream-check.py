@@ -6,9 +6,9 @@ images. It does not see the K3s, Flux and gVisor releases that
 runtime/bootstrap-livepeer.sh installs on machines, the K3s upgrade image that
 machines upgrade to, the cloudflared release the tunnels run, the System
 Upgrade Controller image in the machine bundle, the Flux controllers that the
-bootstrap installs (FLUX_COMPONENTS), or the components that K3s bundles, such
-as Traefik. This tool reads those pins from the working tree and asks upstream two
-questions:
+bootstrap installs (FLUX_COMPONENTS), or the services that K3s bundles, such as
+Traefik (BUNDLED lists which). This tool reads those pins from the working tree
+and asks upstream two questions:
 
 - Does a published security advisory cover a pinned version? It reads each
   upstream repository's own advisories, which can appear there days before
@@ -61,7 +61,8 @@ from urllib.request import Request, urlopen
 try:
     import yaml
 except ImportError:
-    print('upstream check failed: it needs PyYAML (python3 -m pip install -r tools/requirements.txt)', file=sys.stderr)
+    print('upstream check failed: it needs PyYAML from tools/requirements.txt; see "Run it locally" in '
+          'docs/development.md', file=sys.stderr)
     sys.exit(2)
 
 
@@ -89,7 +90,9 @@ IGNORED = {
 }
 
 # Package names that advisories use for Go itself. Traefik's own advisories
-# list it when a release only rebuilds with a fixed Go.
+# list it when a release only rebuilds with a fixed Go. Such an entry's range is
+# in Go's versions, such as "< 1.23.8", which say nothing about a component's
+# own version, so it is not read against the pin.
 STANDARD_LIBRARY = {'go', 'golang', 'stdlib', 'toolchain', 'golang/go', 'github.com/golang/go',
                     'the go programming language', 'go programming language'}
 
@@ -141,9 +144,10 @@ class Component:
 # a pattern misses would silently leave the bundled Traefik checked instead.
 
 TRAEFIK_CONFIG = 'runtime/config/traefik.yaml'
-# Where else Traefik could be configured or replaced on machines: the
+# Where else Traefik or Flux could be configured or replaced on machines: the
 # bootstrap's files and the machine bundle that Flux applies. No file there but
-# traefik.yaml may hold a HelmChartConfig or name a Traefik image.
+# traefik.yaml may hold a HelmChartConfig or name a Traefik image, and none may
+# name a Flux image (check_flux_overlay).
 HELM_CONFIG_DIRECTORIES = ('runtime', 'api/internal/controlplane/machineconfig')
 # An image whose name has traefik in it, such as rancher/mirrored-library-traefik,
 # with any tag or a digest. The part of the name with traefik in it has no dot,
@@ -350,8 +354,11 @@ COMPONENTS = (
     TRAEFIK,
 )
 
-# Images in K3s's airgap image list that run on machines (servicelb is
-# disabled in runtime/config/k3s.yaml), by image name.
+# The images in K3s's airgap image list that run on machines as services
+# (servicelb is disabled in runtime/config/k3s.yaml), by image name. Not read:
+# klipper-helm, which runs the install job of K3s's Traefik chart, the pause
+# and busybox images, which pods and local volumes start from, and what K3s
+# builds in, such as Kubernetes, containerd and runc.
 BUNDLED = {
     'mirrored-library-traefik': Component(TRAEFIK.name, TRAEFIK.upstream, TRAEFIK.modules,
                                           together=TRAEFIK.together, major_suffix=True),
@@ -673,7 +680,8 @@ def _uncomment(text):
             elif char in '"\'' and previous in ' \t:{[,=\'"':
                 quote = char
             elif char == '#' and previous in ' \t':
-                line = line[:index]
+                # Without the spaces before it, so that a pin can end its line.
+                line = line[:index].rstrip(' \t')
                 break
             previous = char
             index += 1
@@ -795,13 +803,23 @@ def check_kustomization(text, what, read):
 
 
 def check_flux_overlay(root=ROOT):
-    """The bootstrap's overlay must build on what `flux install` exported."""
+    """The bootstrap's overlay must build on what `flux install` exported, and
+    no other file that reaches machines may name a Flux image, as for Traefik."""
     directory, what = root / FLUX_OVERLAY, f'{FLUX_OVERLAY}/kustomization.yaml'
     overlay = check_kustomization((directory / 'kustomization.yaml').read_text(), what,
                                   lambda name: (directory / name).read_text())
     if overlay['resources'] != [FLUX_EXPORT]:
         raise CheckError(f'{what}: expected resources [{FLUX_EXPORT}], which apply_flux exports, found '
                          + json.dumps(overlay['resources'], default=str)[:120])
+    # Any image under fluxcd/, or an installed controller's from another registry.
+    names = '|'.join(map(re.escape, flux_controllers(root)))
+    image = re.compile(rf'(?<![\w.-])(?:[\w.-]+/)*(?:fluxcd/[\w.-]+|{names})(?::\w[\w.-]*|@sha256:)'.encode())
+    for path in _files(root, HELM_CONFIG_DIRECTORIES):
+        if path.is_file() and not path.is_symlink():
+            found = image.search(path.read_bytes())
+            if found:
+                raise CheckError(f'{path.relative_to(root).as_posix()} has {found[0].decode(errors="replace")}; '
+                                 'this check reads Flux\'s images only from the release that FLUX_VERSION installs')
 
 
 def bundled_pins(upstream, k3s, traefik_pinned):
@@ -1000,6 +1018,14 @@ def _applies(entry, pin):
     return not re.match(r'[a-z0-9-]+(?:\.[a-z0-9-]+)+/', package)
 
 
+def _without_revision(version, text):
+    """Whether text names version without the +k3sN revision that version has."""
+    if version.k3s is None:
+        return False
+    bounds = [bound for bound in map(parse_version, BARE_VERSION.findall(text)) if bound]
+    return any(bound.k3s is None and compare(version, bound) == 0 for bound in bounds)
+
+
 def _verdict(version, entries):
     """Whether entries cover version: True with the entries that do, False, or
     None with the entries that cannot be read."""
@@ -1019,6 +1045,9 @@ def evaluate(pins, found):
     an issue fixed in 1.12.4. Otherwise the repository's entries decide: the
     database has none yet, or writes a component released by date, such as
     cloudflared, in commit pseudo-versions that cannot be ordered against it.
+    They also decide where the database names the pinned K3s version without
+    its +k3sN revision, which Go versions cannot hold: "< 1.37.3" does not say
+    whether v1.37.3+k3s1 has the fix if K3s's own range is "< v1.37.3+k3s2".
     """
     findings = []
     for pin in pins:
@@ -1027,7 +1056,9 @@ def evaluate(pins, found):
             entries = [entry for entry in advisory.ranges if _applies(entry, pin)]
             reviewed = _verdict(version, [entry for entry in entries if not entry.repository])
             own = _verdict(version, [entry for entry in entries if entry.repository])
-            if any(not entry.repository for entry in entries) and reviewed[0] is not None:
+            vague = any(_without_revision(version, entry.vulnerable) for entry in entries if not entry.repository)
+            if any(not entry.repository for entry in entries) and reviewed[0] is not None \
+                    and not (vague and own[0] is not None):
                 covered, ranges = reviewed
             elif any(entry.repository for entry in entries) and own[0] is not None:
                 covered, ranges = own

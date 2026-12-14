@@ -10,6 +10,7 @@ import http.client
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -20,6 +21,13 @@ import unittest.mock
 from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parents[2]
+try:
+    import yaml  # noqa: F401
+except ImportError:
+    # `make test` on a Python without it runs the other tools tests; CI has it.
+    if os.environ.get('CI'):
+        raise
+    raise unittest.SkipTest('tools/upstream-check.py needs PyYAML; see "Run it locally" in docs/development.md')
 spec = importlib.util.spec_from_file_location('upstream_check', ROOT / 'tools/upstream-check.py')
 upstream_check = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(upstream_check)
@@ -249,6 +257,10 @@ class PinTests(unittest.TestCase):
             root = fixture_tree(Path(directory))
             bootstrap = root / upstream_check.BOOTSTRAP
             text = bootstrap.read_text()
+            # A comment after a pin is not a move.
+            bootstrap.write_text(text.replace("K3S_VERSION='v1.37.2+k3s1'\n", "K3S_VERSION='v1.37.2+k3s1'  # see k3s.yaml\n"))
+            self.assertEqual([pin.line for pin in upstream_check.read_pins(root)
+                              if pin.path == upstream_check.BOOTSTRAP and pin.component.name == 'K3s'], [4])
             bootstrap.write_text(text.replace("K3S_VERSION='", "K3S_RELEASE='"))
             with self.assertRaisesRegex(CheckError, 'expected one K3s version, found none'):
                 upstream_check.read_pins(root)
@@ -417,7 +429,7 @@ class PinTests(unittest.TestCase):
                     (read['flow style'], '', '')]:
                 with self.subTest(image=image, digest=digest):
                     self.assertEqual([(pin.image, pin.tag, pin.digest) for pin in pinned(text)],
-                                     [(image, 'v3.7.21' if digest else 'v3.7.21', digest)])
+                                     [(image, 'v3.7.21', digest)])
             for label, (text, message) in refused.items():
                 with self.subTest(label), self.assertRaisesRegex(CheckError, re.escape(message)):
                     traefik(text)
@@ -445,6 +457,12 @@ class PinTests(unittest.TestCase):
                     with self.assertRaisesRegex(CheckError, re.escape(f'{name} has {found}')):
                         upstream_check.read_pins(root)
                     other.unlink()
+            # Words such as Traefik's CRD group, or its service's host name and port, are not an image.
+            other = root / 'api/internal/controlplane/machineconfig/ingress.go'
+            other.write_text('apiVersion: traefik.io/v1alpha1\nkind: IngressRoute\n'
+                             'const api = "http://traefik.kube-system.svc.cluster.local:8080"\n')
+            self.assertEqual(len(traefik(TRAEFIK_PIN)), 1)
+            other.unlink()
             # In a checkout only tracked files count, not caches or build output.
             if shutil.which('git'):
                 subprocess.run(['git', 'init', '-q', str(root)], check=True)
@@ -458,12 +476,6 @@ class PinTests(unittest.TestCase):
                     traefik(TRAEFIK_PIN)
                 subprocess.run(['git', '-C', str(root), 'rm', '-q', '--cached', str(cache)], check=True)
                 cache.unlink()
-            # Words such as Traefik's CRD group, or its service's host name and port, are not an image.
-            other = root / 'api/internal/controlplane/machineconfig/ingress.go'
-            other.write_text('apiVersion: traefik.io/v1alpha1\nkind: IngressRoute\n'
-                             'const api = "http://traefik.kube-system.svc.cluster.local:8080"\n')
-            self.assertEqual(len(traefik(TRAEFIK_PIN)), 1)
-            other.unlink()
             # The line is the tag's, also where a merge key brings it.
             self.assertEqual(traefik(read['a merge key']), [('v3.7.21', 7)])
             # Values in a quoted string have no lines of their own: the tag is placed at valuesContent.
@@ -565,6 +577,8 @@ class VersionTests(unittest.TestCase):
                     ('one controller', components('source-controller'), ['source-controller']),
                     ('a name given twice', components('source-controller,source-controller'), ['source-controller']),
                     ('a comment', original + "# FLUX_COMPONENTS='notification-controller'\n",
+                     ['source-controller', 'kustomize-controller']),
+                    ('a comment after it', original.replace(line, line.replace('\n', '\t# see apply_flux\n')),
                      ['source-controller', 'kustomize-controller'])]:
                 with self.subTest(label):
                     bootstrap.write_text(text)
@@ -608,6 +622,28 @@ class VersionTests(unittest.TestCase):
                         (overlay / name).write_text(body)
                     (overlay / 'kustomization.yaml').write_text(text)
                     check(FakeUpstream(root), root)
+            (overlay / 'kustomization.yaml').write_text(FLUX_OVERLAY)
+            # Nor may another file that reaches machines name a Flux image, as for Traefik.
+            for name, text, found in [
+                    ('runtime/manifests/source.yaml', '- image: ghcr.io/fluxcd/source-controller:v1.9.0\n',
+                     'ghcr.io/fluxcd/source-controller:v1.9.0'),
+                    ('api/internal/controlplane/machineconfig/templates/system/helm.yaml',
+                     'image: "fluxcd/helm-controller:v1.4.0"\n', 'fluxcd/helm-controller:v1.4.0'),
+                    ('runtime/lib/mirror.sh', f'image=registry.example/kustomize-controller@{UPGRADE_DIGEST}\n',
+                     'registry.example/kustomize-controller@sha256:')]:
+                with self.subTest(name):
+                    other = root / name
+                    other.parent.mkdir(parents=True, exist_ok=True)
+                    other.write_text(text)
+                    with self.assertRaisesRegex(CheckError, re.escape(f'{name} has {found}; ')):
+                        upstream_check.check_flux_overlay(root)
+                    other.unlink()
+            # Names of the controllers that are not an image, as the scrape and rollout settings write them.
+            other = root / 'runtime/lib/flux.sh'
+            other.write_text('kube rollout status deployment/source-controller\nname: kustomize-controller\n'
+                             "regex: '(source-controller|kustomize-controller)'\n"
+                             'controllers: {"source-controller": "ready"}\n')
+            upstream_check.check_flux_overlay(root)
 
     def test_every_release_page_is_read(self):
         fake, read = FakeUpstream(), []
@@ -996,6 +1032,24 @@ class MatchingTests(unittest.TestCase):
         # And the database's covering range counts when the repository's says otherwise.
         self.assertEqual(self.findings(self.pin(coredns, '1.12.3'), [advisory('GHSA-93mf', 'high', [
             ('github.com/coredns/coredns', '< 1.2.0', '')])], reviewed), {('GHSA-93mf', True)})
+
+    def test_k3ss_own_range_decides_where_the_database_cannot_name_the_revision(self):
+        k3s = next(c for c in upstream_check.COMPONENTS if c.name == 'K3s')
+        # Go versions have no +k3sN revision, so the database writes a fix in
+        # v1.37.3+k3s2 as 1.37.3, as GHSA-m4hf-6vgr-75r2 writes v1.28.1+k3s1 as 1.28.1.
+        own = [advisory('GHSA-k3s2', 'high', [('github.com/k3s-io/k3s', '< v1.37.3+k3s2', 'v1.37.3+k3s2')])]
+        reviewed = [advisory('GHSA-k3s2', 'high', [('github.com/k3s-io/k3s', '>= 1.36.0, < 1.37.3', '1.37.3')])]
+        self.assertEqual(self.findings(self.pin(k3s, 'v1.37.3+k3s1'), own, reviewed), {('GHSA-k3s2', True)})
+        self.assertEqual(self.findings(self.pin(k3s, 'v1.37.3+k3s2'), own, reviewed), set())
+        # Where no bound is the pinned version, or K3s has no range, the database still decides.
+        self.assertEqual(self.findings(self.pin(k3s, 'v1.35.9+k3s1'), own, reviewed), set())
+        self.assertEqual(self.findings(self.pin(k3s, 'v1.37.3+k3s1'), database=reviewed), set())
+        self.assertEqual(self.findings(self.pin(k3s, 'v1.37.3+k3s1'), [advisory('GHSA-k3s2', 'high', [
+            ('github.com/k3s-io/k3s', 'releases before the fix', '')])], reviewed), set())
+        # A database bound that names the revision can decide.
+        self.assertEqual(self.findings(self.pin(k3s, 'v1.37.3+k3s2'), [advisory('GHSA-k3s2', 'high', [
+            ('github.com/k3s-io/k3s', '< v1.37.3+k3s3', '')])], [advisory('GHSA-k3s2', 'high', [
+                ('github.com/k3s-io/k3s', '< 1.37.3+k3s2', '')])]), set())
 
     def test_a_repository_names_its_own_package_in_many_ways(self):
         coredns = upstream_check.BUNDLED['mirrored-coredns-coredns']
