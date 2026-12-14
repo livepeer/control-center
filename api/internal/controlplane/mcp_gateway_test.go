@@ -20,13 +20,13 @@ import (
 )
 
 const (
-	assistantClient = "14d9cc05-6350-43ae-83d5-dee892f3dd52"
-	grafanaClient   = "9f8e7d6c-grafana"
+	mcpClient     = "14d9cc05-6350-43ae-83d5-dee892f3dd52"
+	grafanaClient = "9f8e7d6c-grafana"
 )
 
-// assistantAuth stands in for Auth: it publishes the keys it signs with, and
+// mcpAuth stands in for Auth: it publishes the keys it signs with, and
 // a test can change them or take it away.
-type assistantAuth struct {
+type mcpAuth struct {
 	url string
 
 	mu    sync.Mutex
@@ -37,19 +37,19 @@ type assistantAuth struct {
 	hold chan struct{}
 }
 
-func (a *assistantAuth) timesAsked() int {
+func (a *mcpAuth) timesAsked() int {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.asked
 }
 
-func newAssistantAuth(t *testing.T) *assistantAuth {
+func newMCPAuth(t *testing.T) *mcpAuth {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	auth := &assistantAuth{keys: map[string]any{"key-1": key}}
+	auth := &mcpAuth{keys: map[string]any{"key-1": key}}
 	encode := base64.RawURLEncoding.EncodeToString
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/auth/v1/.well-known/jwks.json" {
@@ -87,11 +87,11 @@ func newAssistantAuth(t *testing.T) *assistantAuth {
 	return auth
 }
 
-// token is one that Auth would issue to the assistants' client for a member,
+// token is one that Auth would issue to the MCP client for a member,
 // changed as the test asks. A nil value removes a claim.
-func (a *assistantAuth) token(t *testing.T, kid string, signer any, change jwt.MapClaims) string {
+func (a *mcpAuth) token(t *testing.T, kid string, signer any, change jwt.MapClaims) string {
 	t.Helper()
-	claims := jwt.MapClaims{"iss": a.url + "/auth/v1", "sub": ownerA, "aud": "https://api.example/mcp", "role": "authenticated", "client_id": assistantClient,
+	claims := jwt.MapClaims{"iss": a.url + "/auth/v1", "sub": ownerA, "aud": "https://api.example/mcp", "role": "authenticated", "client_id": mcpClient,
 		"exp": time.Now().Add(time.Hour).Unix(), "iat": time.Now().Unix(), "session_id": ownerC,
 		"vm_access": map[string]any{"metrics_extra_filters": []string{`{orchestrator=~"0xa"}`}, "logs_extra_filters": []string{`orchestrator:in("0xa")`}}}
 	for name, value := range change {
@@ -117,27 +117,27 @@ func (a *assistantAuth) token(t *testing.T, kid string, signer any, change jwt.M
 	return out
 }
 
-func (a *assistantAuth) key(kid string) any {
+func (a *mcpAuth) key(kid string) any {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.keys[kid]
 }
 
-func assistantServer(t *testing.T) (*Server, *assistantAuth) {
+func mcpServer(t *testing.T) (*Server, *mcpAuth) {
 	t.Helper()
-	auth := newAssistantAuth(t)
+	auth := newMCPAuth(t)
 	p := testParams()
-	p.SupabaseURL, p.ControlCenterMCPOAuthClientID = auth.url, assistantClient
+	p.SupabaseURL, p.ControlCenterMCPOAuthClientID = auth.url, mcpClient
 	return New(nil, p, nil), auth
 }
 
-// settleAssistantKeys waits for a read of Auth's keys that a token started
+// settleMCPKeys waits for a read of Auth's keys that a token started
 // and did not wait for.
-func settleAssistantKeys(t *testing.T, s *Server) {
+func settleMCPKeys(t *testing.T, s *Server) {
 	t.Helper()
-	s.assistants.keyMu.Lock()
-	reading := s.assistants.reading
-	s.assistants.keyMu.Unlock()
+	s.mcp.keyMu.Lock()
+	reading := s.mcp.reading
+	s.mcp.keyMu.Unlock()
 	if reading == nil {
 		return
 	}
@@ -148,19 +148,19 @@ func settleAssistantKeys(t *testing.T, s *Server) {
 	}
 }
 
-func TestAssistantGatewayFollowsAuthsKeys(t *testing.T) {
-	s, auth := assistantServer(t)
+func TestMCPGatewayFollowsAuthsKeys(t *testing.T) {
+	s, auth := mcpServer(t)
 	now := time.Now()
 	first := auth.key("key-1")
 	check := func(token string, at time.Time) int {
 		t.Helper()
-		_, err := s.assistantMCPUser(t.Context(), token, at)
+		_, err := s.mcpUser(t.Context(), token, at)
 		if err == nil {
 			return 200
 		}
 		return errorDetails(err).status
 	}
-	settle := func() { t.Helper(); settleAssistantKeys(t, s) }
+	settle := func() { t.Helper(); settleMCPKeys(t, s) }
 	// While Auth cannot be asked and no key is known, nothing can be said about a token.
 	auth.mu.Lock()
 	auth.down = true
@@ -175,7 +175,7 @@ func TestAssistantGatewayFollowsAuthsKeys(t *testing.T) {
 	auth.mu.Lock()
 	auth.down = false
 	auth.mu.Unlock()
-	now = now.Add(assistantKeysWait + time.Second)
+	now = now.Add(mcpKeysWait + time.Second)
 	if got := check(auth.token(t, "key-1", first, nil), now); got != 200 {
 		t.Fatal("a good token was refused once Auth answered", got)
 	}
@@ -193,7 +193,7 @@ func TestAssistantGatewayFollowsAuthsKeys(t *testing.T) {
 	if got := check(rotated, now.Add(time.Second)); got != 401 || auth.asked != asked {
 		t.Fatal("an unknown key made the gateway ask Auth again at once", got, auth.asked-asked)
 	}
-	now = now.Add(assistantKeysWait + time.Second)
+	now = now.Add(mcpKeysWait + time.Second)
 	if got := check(rotated, now); got != 200 {
 		t.Fatal("a token signed with Auth's new key was refused", got)
 	}
@@ -209,7 +209,7 @@ func TestAssistantGatewayFollowsAuthsKeys(t *testing.T) {
 	auth.mu.Lock()
 	auth.keys["key-3"] = short
 	auth.mu.Unlock()
-	now = now.Add(assistantKeysWait + time.Second)
+	now = now.Add(mcpKeysWait + time.Second)
 	if got := check(auth.token(t, "key-3", short, nil), now); got != 401 {
 		t.Fatal("a token signed with a short key was accepted", got)
 	}
@@ -223,7 +223,7 @@ func TestAssistantGatewayFollowsAuthsKeys(t *testing.T) {
 	}
 	// The keys are old now. The token that finds them so is answered from
 	// them and does not wait for Auth; the next one is checked with the new.
-	now = now.Add(assistantKeysTTL + time.Second)
+	now = now.Add(mcpKeysTTL + time.Second)
 	asked = auth.timesAsked()
 	if got := check(auth.token(t, "key-1", first, nil), now); got != 200 {
 		t.Fatal("a token whose key was known was not answered from the keys held", got)
@@ -238,8 +238,8 @@ func TestAssistantGatewayFollowsAuthsKeys(t *testing.T) {
 	auth.mu.Lock()
 	auth.down = true
 	auth.mu.Unlock()
-	now = now.Add(assistantKeysTTL + time.Second)
-	for _, at := range []time.Time{now, now.Add(time.Second), now.Add(assistantKeysWait + time.Second)} {
+	now = now.Add(mcpKeysTTL + time.Second)
+	for _, at := range []time.Time{now, now.Add(time.Second), now.Add(mcpKeysWait + time.Second)} {
 		if got := check(rotated, at); got != 200 {
 			t.Fatal("a known key stopped working while Auth could not be asked", got)
 		}
@@ -256,12 +256,12 @@ func TestAssistantGatewayFollowsAuthsKeys(t *testing.T) {
 	auth.keys["key-4"] = third
 	auth.mu.Unlock()
 	newest := auth.token(t, "key-4", third, nil)
-	now = now.Add(assistantKeysWait + 2*time.Second)
+	now = now.Add(mcpKeysWait + 2*time.Second)
 	asked = auth.timesAsked()
 	if got := check(newest, now); got != 503 || auth.timesAsked() != asked {
 		t.Fatal("between tries, a token naming an unknown key was called bad or made the gateway ask Auth", got, auth.timesAsked()-asked)
 	}
-	now = now.Add(assistantKeysWait + time.Second)
+	now = now.Add(mcpKeysWait + time.Second)
 	if got := check(newest, now); got != 503 || auth.timesAsked() != asked+1 {
 		t.Fatal("after another failed try, a token naming an unknown key was called bad", got, auth.timesAsked()-asked)
 	}
@@ -273,7 +273,7 @@ func TestAssistantGatewayFollowsAuthsKeys(t *testing.T) {
 	auth.mu.Lock()
 	auth.down = false
 	auth.mu.Unlock()
-	now = now.Add(assistantKeysWait + time.Second)
+	now = now.Add(mcpKeysWait + time.Second)
 	if got := check(newest, now); got != 200 {
 		t.Fatal("a token signed with Auth's newest key was refused once Auth answered", got)
 	}
@@ -283,10 +283,10 @@ func TestAssistantGatewayFollowsAuthsKeys(t *testing.T) {
 }
 
 func TestSlowKeysHoldUpOnlyThoseWhoNeedThem(t *testing.T) {
-	s, auth := assistantServer(t)
+	s, auth := mcpServer(t)
 	now := time.Now()
 	check := func(ctx context.Context, token string) int {
-		_, err := s.assistantMCPUser(ctx, token, now)
+		_, err := s.mcpUser(ctx, token, now)
 		if err == nil {
 			return 200
 		}
@@ -313,12 +313,12 @@ func TestSlowKeysHoldUpOnlyThoseWhoNeedThem(t *testing.T) {
 		auth.mu.Unlock()
 		return release
 	}
-	settle := func() { t.Helper(); settleAssistantKeys(t, s) }
+	settle := func() { t.Helper(); settleMCPKeys(t, s) }
 
 	// The keys grow old while Auth is slow. The token that finds them old
 	// starts the read and does not wait for it, and neither does the next.
 	release := slow()
-	now = now.Add(assistantKeysTTL + time.Second)
+	now = now.Add(mcpKeysTTL + time.Second)
 	for i, why := range []string{"the token that found the keys old", "a token that came during the read"} {
 		quick := make(chan int, 1)
 		go func() { quick <- check(t.Context(), known) }()
@@ -349,7 +349,7 @@ func TestSlowKeysHoldUpOnlyThoseWhoNeedThem(t *testing.T) {
 	auth.keys["key-2"] = second
 	auth.mu.Unlock()
 	rotated := auth.token(t, "key-2", second, nil)
-	now = now.Add(assistantKeysWait + time.Second)
+	now = now.Add(mcpKeysWait + time.Second)
 
 	// The first token signed with the new key makes the gateway read Auth's keys.
 	gone, leave := context.WithCancel(t.Context())
@@ -401,9 +401,9 @@ func TestSlowKeysHoldUpOnlyThoseWhoNeedThem(t *testing.T) {
 	}
 }
 
-func TestAssistantBudgetIsPerPerson(t *testing.T) {
-	state, now := newAssistantState(), time.Now()
-	for range int(assistantBurst) {
+func TestMCPBudgetIsPerPerson(t *testing.T) {
+	state, now := newMCPState(), time.Now()
+	for range int(mcpBurst) {
 		state.allow(ownerA, now)
 	}
 	if ok, wait := state.allow(ownerA, now); ok || wait != time.Second {
@@ -417,11 +417,11 @@ func TestAssistantBudgetIsPerPerson(t *testing.T) {
 	}
 }
 
-func TestAssistantBudgetTimeNeverGoesBack(t *testing.T) {
+func TestMCPBudgetTimeNeverGoesBack(t *testing.T) {
 	// A request is charged after its token is checked, which can take a while,
 	// so one that arrived earlier can be charged later.
-	state, now := newAssistantState(), time.Now()
-	for i := 0; i < int(assistantBurst); i++ {
+	state, now := newMCPState(), time.Now()
+	for i := 0; i < int(mcpBurst); i++ {
 		state.allow("person", now)
 	}
 	if ok, _ := state.allow("person", now.Add(-10*time.Second)); ok {
@@ -439,10 +439,10 @@ func TestAssistantBudgetTimeNeverGoesBack(t *testing.T) {
 	}
 }
 
-func TestAssistantBudgetsAreBounded(t *testing.T) {
-	state, now := newAssistantState(), time.Now()
+func TestMCPBudgetsAreBounded(t *testing.T) {
+	state, now := newMCPState(), time.Now()
 	name := func(i int) string { return fmt.Sprintf("person-%d", i) }
-	for i := 0; i < assistantPeople; i++ {
+	for i := 0; i < mcpPeople; i++ {
 		if ok, _ := state.allow(name(i), now); !ok {
 			t.Fatalf("person %d was refused while there was room", i)
 		}
@@ -450,12 +450,12 @@ func TestAssistantBudgetsAreBounded(t *testing.T) {
 	// With everybody still asking, there is no budget to forget. A newcomer
 	// waits, and is not added to the list.
 	for _, at := range []time.Time{now, now.Add(100 * time.Millisecond)} {
-		if ok, wait := state.allow("newcomer", at); ok || wait != time.Second || len(state.budgets) != assistantPeople {
+		if ok, wait := state.allow("newcomer", at); ok || wait != time.Second || len(state.budgets) != mcpPeople {
 			t.Fatal("a newcomer past the limit was let in, told a wrong wait or kept:", ok, wait, len(state.budgets))
 		}
 	}
 	// Nobody already there loses anything by it: person 0 has spent one request.
-	for i := 1; i < int(assistantBurst); i++ {
+	for i := 1; i < int(mcpBurst); i++ {
 		if ok, _ := state.allow(name(0), now); !ok {
 			t.Fatalf("a full list cost a person their budget: request %d was refused", i+1)
 		}
@@ -464,7 +464,7 @@ func TestAssistantBudgetsAreBounded(t *testing.T) {
 		t.Fatal("a full list gave a person a new budget")
 	}
 	// Ten people keep asking. The rest go quiet for as long as a budget takes to fill.
-	quiet := now.Add(time.Duration(assistantBurst/assistantRate) * time.Second)
+	quiet := now.Add(time.Duration(mcpBurst/mcpRate) * time.Second)
 	for i := 0; i < 10; i++ {
 		for range 10 {
 			state.allow(name(i), quiet.Add(-time.Second))
@@ -483,28 +483,28 @@ func TestAssistantBudgetsAreBounded(t *testing.T) {
 	}
 }
 
-func TestAssistantSettings(t *testing.T) {
+func TestMCPSettings(t *testing.T) {
 	p := testParams()
-	p.ControlCenterMCPOAuthClientID = assistantClient
-	if err := p.validateAssistants(); err != nil {
+	p.ControlCenterMCPOAuthClientID = mcpClient
+	if err := p.validateMCP(); err != nil {
 		t.Fatal(err)
 	}
 	p.TelemetryEnabled = true
-	p.AssistantMetricsURL, p.AssistantLogsURL = "http://mcp-metrics:8080", "http://mcp-logs:8080"
-	if err := p.validateAssistants(); err != nil {
+	p.MCPMetricsURL, p.MCPLogsURL = "http://mcp-metrics:8080", "http://mcp-logs:8080"
+	if err := p.validateMCP(); err != nil {
 		t.Fatal(err)
 	}
 	for _, change := range []func(*Params){
 		func(p *Params) { p.ControlCenterMCPOAuthClientID = "client ID" },
 		func(p *Params) { p.PublicAPIURL = "http://api.example" },
-		func(p *Params) { p.AssistantMetricsURL = p.AssistantLogsURL },
-		func(p *Params) { p.AssistantLogsURL = "http://mcp-logs:8080/mcp" },
-		func(p *Params) { p.AssistantTelemetryIssuer = "http://api:43812/public" },
+		func(p *Params) { p.MCPMetricsURL = p.MCPLogsURL },
+		func(p *Params) { p.MCPLogsURL = "http://mcp-logs:8080/mcp" },
+		func(p *Params) { p.MCPTelemetryIssuer = "http://api:43812/public" },
 	} {
 		bad := p
 		change(&bad)
-		if bad.validateAssistants() == nil {
-			t.Fatalf("invalid assistant settings were accepted")
+		if bad.validateMCP() == nil {
+			t.Fatalf("invalid MCP settings were accepted")
 		}
 	}
 }

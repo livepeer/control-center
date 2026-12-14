@@ -16,9 +16,9 @@ import { MachineStatus, MachineReadinessBadge, type MachineReadinessSummary } fr
 import { FleetPerformance, FleetTelemetry, MachineTelemetry } from './telemetry-lazy'
 import { AppAccess, appAccessPath, appAccessRequest } from './app-access'
 import { grafanaDashboard, type GrafanaDashboard } from './grafana'
-import { AssistantAccess, type AssistantConfig } from './assistant-access'
+import { MCPAccess, type MCPConfig } from './mcp-access'
 
-type AuthConfig = { supabase_url: string; supabase_publishable_key: string; assistant?: AssistantConfig }
+type AuthConfig = { supabase_url: string; supabase_publishable_key: string; mcp?: MCPConfig }
 type OperatorConfig = { public_api_url: string; secrets_url: string }
 type Machine = MachineReadinessSummary & { node_id: string; hostname: string; created_at: string }
 type Enrollment = { token: string; expires_at: string }
@@ -268,7 +268,7 @@ function MachineConsole({ session, address, authorityFailure }: { session: Sessi
   </>
 }
 
-function Dashboard({ client, session, invitation, dismissInvitation, assistant }: { client: SupabaseClient; session: Session; invitation: string | null; dismissInvitation: () => void; assistant?: AssistantConfig }) {
+function Dashboard({ client, session, invitation, dismissInvitation, mcp }: { client: SupabaseClient; session: Session; invitation: string | null; dismissInvitation: () => void; mcp?: MCPConfig }) {
   const [logoutProblem, setLogoutProblem] = useState('')
   const machineView = fleetMachineView(window.location.pathname)
   const orchestratorMachine = orchestratorMachineView(window.location.pathname)
@@ -289,7 +289,7 @@ function Dashboard({ client, session, invitation, dismissInvitation, assistant }
       : blocklistPage ? <OrchestratorBlocklistPage key={session.user.id} session={session} />
       : retirementPage ? <OrchestratorRetirementPage session={session} admin={adminOrchestrators} />
         : <Administration key={session.user.id} session={session} machineView={machineView} />}
-    {assistant && <AssistantAccess {...assistant} />}
+    {mcp && <MCPAccess {...mcp} />}
     <footer className="dashboard-footer"><span>LIVEPEER / CONTROL CENTER</span><span>YOUR MACHINES. OPEN POSSIBILITIES.</span></footer>
   </main>
   return <div className="console">{machineView || orchestratorMachine || performancePage || retirementPage || blocklistPage ? <>{header()}{content()}</> :
@@ -310,7 +310,7 @@ function App() {
     return () => window.removeEventListener('hashchange', receive)
   }, [])
   const [client, setClient] = useState<SupabaseClient | null>(null)
-  const [assistant, setAssistant] = useState<AssistantConfig>()
+  const [mcp, setMCP] = useState<MCPConfig>()
   const [session, setSession] = useState<Session | null>(null)
   const [ready, setReady] = useState(false)
   const [problem, setProblem] = useState('')
@@ -324,7 +324,7 @@ function App() {
         if (!response.ok) throw new Error(unreachable)
         const settings = await response.json() as AuthConfig
         if (!active) return
-        setAssistant(settings.assistant)
+        setMCP(settings.mcp)
         const callbackURL = new URL(window.location.href)
         const callbackError = [callbackURL.searchParams, new URLSearchParams(callbackURL.hash.slice(1))]
           .map(params => params.get('error_description') || params.get('error')).find(Boolean)
@@ -354,8 +354,8 @@ function App() {
   // worth signing in for.
   const access = appAccessRequest()
   if (!client) return <div className="loading-screen"><Brand /><Notice>{problem || 'Configuration unavailable.'}</Notice><button className="button primary" onClick={() => window.location.reload()}>Try again<RefreshCw size={16} /></button></div>
-  return <>{problem && <div className="callback-error"><span>{problem}</span><button className="icon-button" aria-label="Dismiss message" onClick={() => setProblem('')}><X size={16} /></button></div>}{access === '' || (access !== null && session) ? <AppAccess key={session?.user.id ?? 'signed-out'} client={client} request={access} assistant={assistant} />
-    : session ? <Dashboard key={session.user.id} client={client} session={session} invitation={invitation} dismissInvitation={dismissInvitation} assistant={assistant} />
+  return <>{problem && <div className="callback-error"><span>{problem}</span><button className="icon-button" aria-label="Dismiss message" onClick={() => setProblem('')}><X size={16} /></button></div>}{access === '' || (access !== null && session) ? <AppAccess key={session?.user.id ?? 'signed-out'} client={client} request={access} mcp={mcp} />
+    : session ? <Dashboard key={session.user.id} client={client} session={session} invitation={invitation} dismissInvitation={dismissInvitation} mcp={mcp} />
     : <Login client={client} purpose={access !== null ? 'Sign in to continue to the app that sent you here.' : undefined} />}</>
 }
 

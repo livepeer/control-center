@@ -18,14 +18,14 @@ import (
 
 const operatorTestClient = "7806b64b-e2da-42a2-8804-a5c54d7fa8bf"
 
-func assistantTestSession(t *testing.T, s *Server, user, clientID string) string {
+func mcpTestSession(t *testing.T, s *Server, user, clientID string) string {
 	t.Helper()
 	id := uuid.New().String()
 	execSQL(t, s.db, `INSERT INTO auth.sessions (id, user_id, oauth_client_id) VALUES ($1, $2, $3)`, id, user, clientID)
 	return id
 }
 
-func assistantRPCBody(t *testing.T, method string, params any) string {
+func mcpRPCBody(t *testing.T, method string, params any) string {
 	t.Helper()
 	body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
 	requireNoError(t, err)
@@ -45,42 +45,42 @@ func operatorRequest(handler http.Handler, method, path, token, body string) *ht
 	return resp
 }
 
-func TestAssistantMCPOAuth(t *testing.T) {
+func TestMCPOAuth(t *testing.T) {
 	p := testParams()
 	p.PublicAPIURL = "https://api.example/"
 	p.TelemetryEnabled = false
 	off := New(nil, p, nil).PublicHandler()
-	requireStatus(t, operatorRequest(off, "POST", assistantMCPPath, "", ""), 404)
-	requireStatus(t, operatorRequest(off, "GET", assistantMCPMetadataPath, "", ""), 404)
-	requireStatus(t, operatorRequest(off, "GET", assistantMCPMetadataRoot, "", ""), 404)
+	requireStatus(t, operatorRequest(off, "POST", mcpPath, "", ""), 404)
+	requireStatus(t, operatorRequest(off, "GET", mcpMetadataPath, "", ""), 404)
+	requireStatus(t, operatorRequest(off, "GET", mcpMetadataRoot, "", ""), 404)
 
-	auth := newAssistantAuth(t)
+	auth := newMCPAuth(t)
 	p.SupabaseURL = auth.url
 	p.ControlCenterMCPOAuthClientID = operatorTestClient
-	requireNoError(t, p.validateAssistants())
+	requireNoError(t, p.validateMCP())
 	s := New(nil, p, nil)
 	handler := s.PublicHandler()
-	for _, path := range []string{"/mcp/metrics", "/mcp/logs", "/mcp/operator", assistantTelemetryPath + "/jwks"} {
+	for _, path := range []string{"/mcp/metrics", "/mcp/logs", "/mcp/operator", mcpTelemetryPath + "/jwks"} {
 		requireStatus(t, operatorRequest(handler, "GET", path, "", ""), 404)
 	}
-	resource := "https://api.example" + assistantMCPPath
+	resource := "https://api.example" + mcpPath
 	var config struct {
-		Assistant struct {
+		MCP struct {
 			URL       string `json:"url"`
 			ClientID  string `json:"client_id"`
 			Telemetry bool   `json:"telemetry_enabled"`
-		} `json:"assistant"`
+		} `json:"mcp"`
 	}
 	settings := operatorRequest(handler, "GET", "/api/config", "", "")
 	requireStatus(t, settings, 200)
 	requireNoError(t, json.Unmarshal(settings.Body.Bytes(), &config))
-	if config.Assistant.URL != resource || config.Assistant.ClientID != operatorTestClient || config.Assistant.Telemetry {
-		t.Fatalf("unexpected console MCP settings: %+v", config.Assistant)
+	if config.MCP.URL != resource || config.MCP.ClientID != operatorTestClient || config.MCP.Telemetry {
+		t.Fatalf("unexpected console MCP settings: %+v", config.MCP)
 	}
-	wantChallenge := `Bearer resource_metadata="https://api.example` + assistantMCPMetadataPath + `"`
-	metadata := operatorRequest(handler, "GET", assistantMCPMetadataPath, "", "")
+	wantChallenge := `Bearer resource_metadata="https://api.example` + mcpMetadataPath + `"`
+	metadata := operatorRequest(handler, "GET", mcpMetadataPath, "", "")
 	requireStatus(t, metadata, 200)
-	rootMetadata := operatorRequest(handler, "GET", assistantMCPMetadataRoot, "", "")
+	rootMetadata := operatorRequest(handler, "GET", mcpMetadataRoot, "", "")
 	requireStatus(t, rootMetadata, 200)
 	if !bytes.Equal(rootMetadata.Body.Bytes(), metadata.Body.Bytes()) {
 		t.Fatal("root and resource-specific metadata differ")
@@ -93,7 +93,7 @@ func TestAssistantMCPOAuth(t *testing.T) {
 	if document.Resource != resource || !slices.Equal(document.Servers, []string{s.params.tokenIssuer()}) {
 		t.Fatalf("unexpected resource metadata: %+v", document)
 	}
-	unauthenticated := operatorRequest(handler, "POST", assistantMCPPath, "", "")
+	unauthenticated := operatorRequest(handler, "POST", mcpPath, "", "")
 	requireStatus(t, unauthenticated, 401)
 	if got := unauthenticated.Header().Get("WWW-Authenticate"); got != wantChallenge {
 		t.Fatalf("challenge = %q, want %q", got, wantChallenge)
@@ -104,7 +104,7 @@ func TestAssistantMCPOAuth(t *testing.T) {
 		value  any
 		signer any
 	}{
-		{name: "telemetry client", claim: "client_id", value: assistantClient},
+		{name: "telemetry client", claim: "client_id", value: mcpClient},
 		{name: "Grafana client", claim: "client_id", value: grafanaClient},
 		{name: "browser session", claim: "client_id", value: nil},
 		{name: "wrong audience", claim: "aud", value: "authenticated"},
@@ -126,7 +126,7 @@ func TestAssistantMCPOAuth(t *testing.T) {
 				signer = auth.key("key-1")
 			}
 			token := auth.token(t, "key-1", signer, claims)
-			resp := operatorRequest(handler, "POST", assistantMCPPath, token, "")
+			resp := operatorRequest(handler, "POST", mcpPath, token, "")
 			requireStatus(t, resp, 401)
 			if resp.Header().Get("WWW-Authenticate") != wantChallenge+`, error="invalid_token"` {
 				t.Fatal("missing invalid-token challenge")
@@ -142,18 +142,18 @@ func TestAssistantMCPOAuth(t *testing.T) {
 	resp := httptest.NewRecorder()
 	handler.ServeHTTP(resp, req)
 	requireStatus(t, resp, 403)
-	req = httptest.NewRequest("POST", "https://other.example"+assistantMCPPath, nil)
+	req = httptest.NewRequest("POST", "https://other.example"+mcpPath, nil)
 	resp = httptest.NewRecorder()
 	handler.ServeHTTP(resp, req)
 	requireStatus(t, resp, 403)
 }
 
-func TestAssistantMCPDelegatesOnlyTelemetryWithLiveFilters(t *testing.T) {
+func TestMCPDelegatesOnlyTelemetryWithLiveFilters(t *testing.T) {
 	fixture := newTestServer(t)
-	auth := newAssistantAuth(t)
+	auth := newMCPAuth(t)
 	p := fixture.params
 	p.SupabaseURL, p.TelemetryEnabled, p.ControlCenterMCPOAuthClientID = auth.url, true, operatorTestClient
-	signer, issuer := newAssistantTelemetrySigner(p), p.assistantTelemetryIssuer()
+	signer, issuer := newMCPTelemetrySigner(p), p.mcpTelemetryIssuer()
 	start := func(prefix string) *httptest.Server {
 		backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			var req struct {
@@ -188,7 +188,7 @@ func TestAssistantMCPDelegatesOnlyTelemetryWithLiveFilters(t *testing.T) {
 				claims := jwt.MapClaims{}
 				_, err := jwt.ParseWithClaims(token, claims, func(*jwt.Token) (any, error) {
 					return &signer.key.PublicKey, nil
-				}, jwt.WithValidMethods([]string{"ES256"}), jwt.WithAudience(assistantTelemetryAudience),
+				}, jwt.WithValidMethods([]string{"ES256"}), jwt.WithAudience(mcpTelemetryAudience),
 					jwt.WithIssuer(issuer), jwt.WithExpirationRequired())
 				if err != nil || claims["sub"] != ownerA {
 					w.WriteHeader(403)
@@ -206,17 +206,17 @@ func TestAssistantMCPDelegatesOnlyTelemetryWithLiveFilters(t *testing.T) {
 		return backend
 	}
 	metrics, logs := start("metrics"), start("logs")
-	p.AssistantMetricsURL, p.AssistantLogsURL = metrics.URL, logs.URL
+	p.MCPMetricsURL, p.MCPLogsURL = metrics.URL, logs.URL
 	server := New(fixture.db, p, fixture.logger)
 	oauthToken := auth.token(t, "key-1", auth.key("key-1"), jwt.MapClaims{
-		"sub": ownerA, "aud": server.assistantMCPURL(), "client_id": operatorTestClient,
-		"session_id": assistantTestSession(t, fixture, ownerA, operatorTestClient),
+		"sub": ownerA, "aud": server.mcpURL(), "client_id": operatorTestClient,
+		"session_id": mcpTestSession(t, fixture, ownerA, operatorTestClient),
 		"vm_access":  map[string]any{"metrics_extra_filters": []string{`{__name__!=""}`}, "logs_extra_filters": []string{"*"}},
 	})
 	public := server.PublicHandler()
 	rpc := func(method, params string) string {
 		t.Helper()
-		response := operatorRequest(public, "POST", assistantMCPPath, oauthToken, assistantRPCBody(t, method, json.RawMessage(params)))
+		response := operatorRequest(public, "POST", mcpPath, oauthToken, mcpRPCBody(t, method, json.RawMessage(params)))
 		requireStatus(t, response, 200)
 		return response.Body.String()
 	}
@@ -269,11 +269,11 @@ func TestAssistantMCPDelegatesOnlyTelemetryWithLiveFilters(t *testing.T) {
 	}
 }
 
-func TestAssistantMCPTokenHook(t *testing.T) {
+func TestMCPTokenHook(t *testing.T) {
 	s := newTestServer(t)
 	s.params.PublicAPIURL = "https://api.example/"
 	s.params.ControlCenterMCPOAuthClientID = operatorTestClient
-	requireNoError(t, s.ConfigureAssistantMCP(t.Context()))
+	requireNoError(t, s.ConfigureMCP(t.Context()))
 	hook := func(client string) map[string]any {
 		t.Helper()
 		event, err := json.Marshal(map[string]any{
@@ -292,21 +292,21 @@ func TestAssistantMCPTokenHook(t *testing.T) {
 		return out.Claims
 	}
 	operator := hook(operatorTestClient)
-	if operator["aud"] != s.assistantMCPURL() || operator["vm_access"] != nil || operator["grafana_role"] != nil {
+	if operator["aud"] != s.mcpURL() || operator["vm_access"] != nil || operator["grafana_role"] != nil {
 		t.Fatalf("operator claims: %v", operator)
 	}
-	telemetry := hook(assistantClient)
+	telemetry := hook(mcpClient)
 	if telemetry["aud"] != "authenticated" || telemetry["grafana_role"] != "Editor" || telemetry["vm_access"] == nil {
 		t.Fatalf("telemetry claims: %v", telemetry)
 	}
 	s.params.ControlCenterMCPOAuthClientID = ""
-	requireNoError(t, s.ConfigureAssistantMCP(t.Context()))
+	requireNoError(t, s.ConfigureMCP(t.Context()))
 	if got := hook(operatorTestClient)["aud"]; got != "authenticated" {
 		t.Fatalf("disabled operator client audience = %v", got)
 	}
 }
 
-func TestAssistantMCPTools(t *testing.T) {
+func TestMCPTools(t *testing.T) {
 	s := newTestServer(t)
 	adminA(t, s)
 	own := enroll(t, s, ownerA, strings.Repeat("a", 64))["node_id"]
@@ -314,7 +314,7 @@ func TestAssistantMCPTools(t *testing.T) {
 	app := publishAssignmentRevision(t, s, registryFixture(t), "")
 	requireStatus(t, request(t, s, "GET", "/api/machines/"+foreign+"/status", "session-a", nil), 200)
 
-	auth := newAssistantAuth(t)
+	auth := newMCPAuth(t)
 	p := s.params
 	p.PublicAPIURL = "https://api.example"
 	p.SupabaseURL = auth.url
@@ -322,11 +322,11 @@ func TestAssistantMCPTools(t *testing.T) {
 	p.TelemetryEnabled = false
 	operator := New(s.db, p, s.logger)
 	handler := operator.PublicHandler()
-	session := assistantTestSession(t, s, ownerA, operatorTestClient)
+	session := mcpTestSession(t, s, ownerA, operatorTestClient)
 	token := auth.token(t, "key-1", auth.key("key-1"), jwt.MapClaims{
-		"sub": ownerA, "aud": operator.assistantMCPURL(), "client_id": operatorTestClient, "session_id": session,
+		"sub": ownerA, "aud": operator.mcpURL(), "client_id": operatorTestClient, "session_id": session,
 	})
-	batch := httptest.NewRequest("POST", operator.assistantMCPURL(), strings.NewReader(`[{"jsonrpc":"2.0","id":1,"method":"tools/list"}]`))
+	batch := httptest.NewRequest("POST", operator.mcpURL(), strings.NewReader(`[{"jsonrpc":"2.0","id":1,"method":"tools/list"}]`))
 	batch.Header.Set("Authorization", "Bearer "+token)
 	batch.Header.Set("Content-Type", "application/json")
 	batch.Header.Set("Accept", "application/json, text/event-stream")
@@ -338,7 +338,7 @@ func TestAssistantMCPTools(t *testing.T) {
 	}
 	rpc := func(method string, params any) json.RawMessage {
 		t.Helper()
-		response := operatorRequest(handler, "POST", assistantMCPPath, token, assistantRPCBody(t, method, params))
+		response := operatorRequest(handler, "POST", mcpPath, token, mcpRPCBody(t, method, params))
 		requireStatus(t, response, 200)
 		var reply struct {
 			Result json.RawMessage `json:"result"`
@@ -406,8 +406,8 @@ func TestAssistantMCPTools(t *testing.T) {
 	}
 	adminToken := token
 	token = auth.token(t, "key-1", auth.key("key-1"), jwt.MapClaims{
-		"sub": ownerB, "aud": operator.assistantMCPURL(), "client_id": operatorTestClient,
-		"session_id": assistantTestSession(t, s, ownerB, operatorTestClient),
+		"sub": ownerB, "aud": operator.mcpURL(), "client_id": operatorTestClient,
+		"session_id": mcpTestSession(t, s, ownerB, operatorTestClient),
 	})
 	requireContent(call("get_machine_status", map[string]any{"node_id": foreign}), foreign)
 	requireContent(call("get_machine_status", map[string]any{"node_id": own}), "machine_not_found")
@@ -418,12 +418,12 @@ func TestAssistantMCPTools(t *testing.T) {
 	change := map[string]any{"orchestrator_address": orchB, "name": app.Name, "denied": true, "expected_generation": 0}
 	requireContent(call("set_app_policy", change), "orchestrator_access_required")
 	change["orchestrator_address"] = orchA
-	policyBody := assistantRPCBody(t, "tools/call", map[string]any{"name": "set_app_policy", "arguments": change})
+	policyBody := mcpRPCBody(t, "tools/call", map[string]any{"name": "set_app_policy", "arguments": change})
 
 	// A reverse proxy can preserve the configured public Host on a loopback listener.
 	proxyCall := func(ctx context.Context, version, body string) *httptest.ResponseRecorder {
 		ctx = context.WithValue(ctx, http.LocalAddrContextKey, &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 43811})
-		req := httptest.NewRequestWithContext(ctx, "POST", operator.assistantMCPURL(), strings.NewReader(body))
+		req := httptest.NewRequestWithContext(ctx, "POST", operator.mcpURL(), strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept", "application/json, text/event-stream")
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -469,7 +469,7 @@ func TestAssistantMCPTools(t *testing.T) {
 	requireNoError(t, lock.Rollback())
 
 	execSQL(t, s.db, `UPDATE auth.users SET banned_until=now()+interval '1 day' WHERE id=$1`, ownerA)
-	requireStatus(t, operatorRequest(handler, "POST", assistantMCPPath, token, policyBody), 401)
+	requireStatus(t, operatorRequest(handler, "POST", mcpPath, token, policyBody), 401)
 	execSQL(t, s.db, `UPDATE auth.users SET banned_until=now()-interval '1 day' WHERE id=$1`, ownerA)
 	requireContent(call("set_app_policy", change), `"generation":1`)
 	requireContent(call("set_app_policy", change), "policy_conflict")
@@ -489,12 +489,12 @@ func TestAssistantMCPTools(t *testing.T) {
 	requireContent(call("list_machines", ownScope), "orchestrator_access_required")
 	execSQL(t, s.db, `DELETE FROM auth.sessions WHERE id=$1`, session)
 	listBody := `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`
-	for range int(assistantBurst) {
-		requireStatus(t, operatorRequest(handler, "POST", assistantMCPPath, token, listBody), 401)
+	for range int(mcpBurst) {
+		requireStatus(t, operatorRequest(handler, "POST", mcpPath, token, listBody), 401)
 	}
 	renewed := auth.token(t, "key-1", auth.key("key-1"), jwt.MapClaims{
-		"sub": ownerA, "aud": operator.assistantMCPURL(), "client_id": operatorTestClient,
-		"session_id": assistantTestSession(t, s, ownerA, operatorTestClient),
+		"sub": ownerA, "aud": operator.mcpURL(), "client_id": operatorTestClient,
+		"session_id": mcpTestSession(t, s, ownerA, operatorTestClient),
 	})
-	requireStatus(t, operatorRequest(handler, "POST", assistantMCPPath, renewed, listBody), 200)
+	requireStatus(t, operatorRequest(handler, "POST", mcpPath, renewed, listBody), 200)
 }

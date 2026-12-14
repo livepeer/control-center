@@ -49,25 +49,25 @@ type Machine struct {
 }
 
 type Server struct {
-	now                func() time.Time
-	grantsIssued       atomic.Uint64
-	grantsRejected     atomic.Uint64
-	db                 *sql.DB
-	params             Params
-	logger             *slog.Logger
-	client             *http.Client
-	build              func(machineconfig.Desired) ([]byte, string, error)
-	machineReport      func(context.Context, machineconfig.Machine, string) (machineconfig.Report, time.Time, error)
-	denialMu           sync.Mutex
-	denials            map[diagnosticBucket]denialWindow
-	tunnels            *tunnel.Manager
-	configs            *machineconfig.Manager
-	discovery          *fleet.Manager
-	telemetry          *telemetryState
-	telemetryReads     *telemetryReader
-	assistants         *assistantState
-	assistantTelemetry *assistantTelemetrySigner
-	reconcileWake      chan struct{}
+	now            func() time.Time
+	grantsIssued   atomic.Uint64
+	grantsRejected atomic.Uint64
+	db             *sql.DB
+	params         Params
+	logger         *slog.Logger
+	client         *http.Client
+	build          func(machineconfig.Desired) ([]byte, string, error)
+	machineReport  func(context.Context, machineconfig.Machine, string) (machineconfig.Report, time.Time, error)
+	denialMu       sync.Mutex
+	denials        map[diagnosticBucket]denialWindow
+	tunnels        *tunnel.Manager
+	configs        *machineconfig.Manager
+	discovery      *fleet.Manager
+	telemetry      *telemetryState
+	telemetryReads *telemetryReader
+	mcp            *mcpState
+	mcpTelemetry   *mcpTelemetrySigner
+	reconcileWake  chan struct{}
 	// fleetRefreshWake wakes telemetry and discovery membership refreshes,
 	// which run apart from the slower per-machine configuration pass.
 	fleetRefreshWake chan struct{}
@@ -82,10 +82,10 @@ func New(db *sql.DB, p Params, logger *slog.Logger) *Server {
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
 	s.telemetryReads = newTelemetryReader(s.telemetry.transport)
-	s.assistants = newAssistantState()
+	s.mcp = newMCPState()
 	// Use the enclosing request's deadline for telemetry queries.
-	s.assistants.backend = &http.Client{CheckRedirect: s.client.CheckRedirect}
-	s.assistantTelemetry = newAssistantTelemetrySigner(p)
+	s.mcp.backend = &http.Client{CheckRedirect: s.client.CheckRedirect}
+	s.mcpTelemetry = newMCPTelemetrySigner(p)
 	s.configs = s.newConfigurationManager()
 	s.tunnels = s.newTunnelManager(tunnel.Dependencies{})
 	return s
@@ -114,7 +114,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/config", func(w http.ResponseWriter, r *http.Request) {
 		settings := map[string]any{"supabase_url": s.params.SupabaseURL, "supabase_publishable_key": s.params.SupabasePublishableKey}
 		if clientID := s.params.ControlCenterMCPOAuthClientID; clientID != "" {
-			settings["assistant"] = map[string]any{"url": s.assistantMCPURL(), "client_id": clientID, "telemetry_enabled": s.params.TelemetryEnabled}
+			settings["mcp"] = map[string]any{"url": s.mcpURL(), "client_id": clientID, "telemetry_enabled": s.params.TelemetryEnabled}
 		}
 		respond(w, 200, settings)
 	})
@@ -194,11 +194,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/nodes/{node_id}/telemetry/logs", s.telemetryIngest(telemetryLogs))
 	mux.HandleFunc("POST /internal/telemetry/"+secretsHostTelemetryID+"/metrics", s.secretsHostTelemetryIngest(telemetryMetrics))
 	mux.HandleFunc("POST /internal/telemetry/"+secretsHostTelemetryID+"/logs", s.secretsHostTelemetryIngest(telemetryLogs))
-	mux.HandleFunc("GET "+assistantMCPMetadataRoot, s.assistantMCPMetadata)
-	mux.HandleFunc("GET "+assistantMCPMetadataPath, s.assistantMCPMetadata)
-	mux.Handle(assistantMCPPath, s.assistantMCPHandler())
-	mux.HandleFunc("GET "+assistantTelemetryPath+"/.well-known/openid-configuration", s.assistantTelemetryDiscovery)
-	mux.HandleFunc("GET "+assistantTelemetryPath+"/jwks", s.assistantTelemetryJWKS)
+	mux.HandleFunc("GET "+mcpMetadataRoot, s.mcpMetadata)
+	mux.HandleFunc("GET "+mcpMetadataPath, s.mcpMetadata)
+	mux.Handle(mcpPath, s.mcpHandler())
+	mux.HandleFunc("GET "+mcpTelemetryPath+"/.well-known/openid-configuration", s.mcpTelemetryDiscovery)
+	mux.HandleFunc("GET "+mcpTelemetryPath+"/jwks", s.mcpTelemetryJWKS)
 	routes := s.cors(mux)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
@@ -215,8 +215,8 @@ func (s *Server) operatorConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	respond(w, 200, map[string]string{"public_api_url": s.params.PublicAPIURL, "secrets_url": s.params.SecretsURL, "mode": s.params.networkMode(),
-		// Empty while assistant access is off.
-		"assistant_client_id": s.params.ControlCenterMCPOAuthClientID})
+		// Empty while MCP is off.
+		"mcp_client_id": s.params.ControlCenterMCPOAuthClientID})
 }
 
 func (s *Server) bootstrapToken(w http.ResponseWriter, r *http.Request) {

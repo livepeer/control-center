@@ -123,10 +123,10 @@ RedeemerUpstreamURL = "http://redeemer:8941"
 	if err := (boa.Cmd[Params]{Params: &p, RawArgs: []string{"--config", filepath.Join(dir, "config.toml"), "--listen", "localhost:43000"}}).Validate(); err != nil {
 		t.Fatal(err)
 	}
-	// Assistant access is off until the client ID is given, which the
+	// MCP is off until the client ID is given, which the
 	// deployment does through the environment; an empty one leaves it off.
-	if p.ControlCenterMCPOAuthClientID != "" || p.AssistantMetricsURL != "http://mcp-metrics:8080" || p.AssistantLogsURL != "http://mcp-logs:8080" {
-		t.Fatalf("assistant settings without a client ID: %q %q %q", p.ControlCenterMCPOAuthClientID, p.AssistantMetricsURL, p.AssistantLogsURL)
+	if p.ControlCenterMCPOAuthClientID != "" || p.MCPMetricsURL != "http://mcp-metrics:8080" || p.MCPLogsURL != "http://mcp-logs:8080" {
+		t.Fatalf("MCP settings without a client ID: %q %q %q", p.ControlCenterMCPOAuthClientID, p.MCPMetricsURL, p.MCPLogsURL)
 	}
 	legacy := filepath.Join(dir, "legacy.toml")
 	requireNoError(t, os.WriteFile(legacy, []byte(files["config.toml"]+"\nAssistantClientID = 'previous-telemetry-client'\n"), 0600))
@@ -137,7 +137,7 @@ RedeemerUpstreamURL = "http://redeemer:8941"
 	if err := (boa.Cmd[Params]{Params: &previous, RawArgs: []string{"--config", filepath.Join(dir, "config.toml"), "--assistant-client-id=previous-telemetry-client"}}).Validate(); err == nil {
 		t.Fatal("legacy --assistant-client-id must be rejected")
 	}
-	for given, want := range map[string]string{"": "", "0a1b2c3d-assistants": "0a1b2c3d-assistants"} {
+	for given, want := range map[string]string{"": "", "0a1b2c3d-mcp": "0a1b2c3d-mcp"} {
 		t.Setenv("CONTROL_CENTER_MCP_OAUTH_CLIENT_ID", given)
 		var with Params
 		if err := (boa.Cmd[Params]{Params: &with, RawArgs: []string{"--config", filepath.Join(dir, "config.toml"), "--listen", "localhost:43000"}}).Validate(); err != nil || with.ControlCenterMCPOAuthClientID != want {

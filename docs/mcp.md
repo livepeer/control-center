@@ -1,6 +1,6 @@
 # Control Center MCP
 
-Open **Connect an AI assistant** in the console for the MCP address
+Open **Connect to MCP** in the console for the MCP address
 and OAuth client ID. Connect to `<API address>/mcp` and sign in once to check
 machine status, query metrics and logs, and manage app policy.
 
@@ -86,4 +86,4 @@ Metrics and logs follow Grafana's read permissions, including fleet-wide access
 for administrators.
 
 Administrators enable the connector and register its callbacks during deployment.
-[MCP deployment setup](../deploy/README.md#assistant-access)
+[MCP deployment setup](../deploy/README.md#mcp)

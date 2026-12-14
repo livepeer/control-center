@@ -6,7 +6,7 @@
 # The %{...} values come from the environment:
 #   TELEMETRY_TOKEN_ISSUER    Auth's issuer, https://<project>.supabase.co/auth/v1
 #   GRAFANA_OAUTH_CLIENT_ID   the client ID Auth gave Grafana
-#   ASSISTANT_TELEMETRY_ISSUER private Control Center issuer URL
+#   MCP_TELEMETRY_ISSUER private Control Center issuer URL
 #
 # Give every one of them a value, and a client ID that does not exist a word
 # that is no client ID: an empty one would match a token whose client ID is
@@ -42,10 +42,10 @@ users:
           - "/logs/select/logsql/(query|hits|facets|stats_query|stats_query_range|streams|stream_ids|stream_field_names|stream_field_values|field_names|field_values)"
         drop_src_path_prefix_parts: 1
         url_prefix: "%{TELEMETRY_LOGS_URL}/?extra_filters={{.LogsExtraFilters}}"
-  - name: assistants
+  - name: mcp
     jwt:
       oidc:
-        issuer: "%{ASSISTANT_TELEMETRY_ISSUER}"
+        issuer: "%{MCP_TELEMETRY_ISSUER}"
       match_claims:
         aud: "^control-center-telemetry$"
         vm_access.metrics_extra_filters: ".+"

@@ -21,22 +21,22 @@ import (
 	"time"
 )
 
-// AssistantParams configure the Control Center MCP and its private telemetry backends.
-type AssistantParams struct {
-	ControlCenterMCPOAuthClientID string `env:"CONTROL_CENTER_MCP_OAUTH_CLIENT_ID" optional:"true" descr:"Client ID Auth gave the AI assistants people connect; empty keeps assistant access off"`
-	AssistantMetricsURL           string `env:"ASSISTANT_METRICS_URL" default:"http://mcp-metrics:8080" descr:"Private base URL of the metrics MCP server"`
-	AssistantLogsURL              string `env:"ASSISTANT_LOGS_URL" default:"http://mcp-logs:8080" descr:"Private base URL of the logs MCP server"`
-	AssistantTelemetryIssuer      string `env:"ASSISTANT_TELEMETRY_ISSUER" default:"http://api:43812/internal/assistant-telemetry" descr:"Private issuer URL for delegated assistant telemetry tokens"`
+// MCPParams configure the Control Center MCP and its private telemetry backends.
+type MCPParams struct {
+	ControlCenterMCPOAuthClientID string `env:"CONTROL_CENTER_MCP_OAUTH_CLIENT_ID" optional:"true" descr:"OAuth client ID for MCP. Leave empty to disable MCP."`
+	MCPMetricsURL                 string `env:"MCP_METRICS_URL" default:"http://mcp-metrics:8080" descr:"Private base URL of the metrics MCP server"`
+	MCPLogsURL                    string `env:"MCP_LOGS_URL" default:"http://mcp-logs:8080" descr:"Private base URL of the logs MCP server"`
+	MCPTelemetryIssuer            string `env:"MCP_TELEMETRY_ISSUER" default:"http://api:43812/internal/mcp-telemetry" descr:"Private issuer URL for delegated MCP telemetry tokens"`
 }
 
-var assistantClientPattern = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
+var mcpClientPattern = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
 
-func (p Params) validateAssistants() error {
+func (p Params) validateMCP() error {
 	if p.ControlCenterMCPOAuthClientID == "" {
 		return nil
 	}
-	if !assistantClientPattern.MatchString(p.ControlCenterMCPOAuthClientID) {
-		return errors.New("ControlCenterMCPOAuthClientID must be the client ID Auth gave the assistants")
+	if !mcpClientPattern.MatchString(p.ControlCenterMCPOAuthClientID) {
+		return errors.New("ControlCenterMCPOAuthClientID must be a valid MCP OAuth client ID")
 	}
 	if !validTelemetryURL(p.PublicAPIURL) || !strings.HasPrefix(p.PublicAPIURL, "https://") {
 		return errors.New("ControlCenterMCPOAuthClientID requires PublicAPIURL to be an HTTPS origin")
@@ -44,10 +44,10 @@ func (p Params) validateAssistants() error {
 	if !p.TelemetryEnabled {
 		return nil
 	}
-	if !validTelemetryURL(p.AssistantMetricsURL) || !validTelemetryURL(p.AssistantLogsURL) || p.AssistantMetricsURL == p.AssistantLogsURL {
-		return errors.New("AssistantMetricsURL and AssistantLogsURL must be two HTTP(S) origins without credentials, paths, query strings, or fragments")
+	if !validTelemetryURL(p.MCPMetricsURL) || !validTelemetryURL(p.MCPLogsURL) || p.MCPMetricsURL == p.MCPLogsURL {
+		return errors.New("MCPMetricsURL and MCPLogsURL must be two HTTP(S) origins without credentials, paths, query strings, or fragments")
 	}
-	if err := validateAssistantTelemetryIssuer(p.AssistantTelemetryIssuer); err != nil {
+	if err := validateMCPTelemetryIssuer(p.MCPTelemetryIssuer); err != nil {
 		return err
 	}
 	return nil
@@ -57,27 +57,26 @@ func (p Params) validateAssistants() error {
 func (p Params) tokenIssuer() string { return strings.TrimRight(p.SupabaseURL, "/") + "/auth/v1" }
 
 const (
-	// One person's assistant may ask this often. A burst covers an assistant
-	// that looks around before it answers.
-	assistantRate  = 2.0
-	assistantBurst = 60.0
+	// One budget covers all MCP requests from the same user.
+	mcpRate  = 2.0
+	mcpBurst = 60.0
 	// Budgets are kept for this many people at once. Only a person with a
 	// good token gets one, so this is far more than ever ask together.
-	assistantPeople   = 4096
-	assistantMaxBody  = 1 << 20
-	assistantKeysTTL  = 10 * time.Minute
-	assistantKeysWait = 30 * time.Second
+	mcpPeople   = 4096
+	mcpMaxBody  = 1 << 20
+	mcpKeysTTL  = 10 * time.Minute
+	mcpKeysWait = 30 * time.Second
 )
 
-// errAssistantKeys means a token could not be checked because Auth's keys
+// errMCPKeys means a token could not be checked because Auth's keys
 // could not be read, which says nothing about the token.
-var errAssistantKeys = errors.New("the sign-in service's keys are unavailable")
+var errMCPKeys = errors.New("the sign-in service's keys are unavailable")
 
-var assistantResults = []string{"forwarded", "unauthorized", "forbidden", "rate_limited", "invalid", "unavailable"}
+var mcpResults = []string{"forwarded", "unauthorized", "forbidden", "rate_limited", "invalid", "unavailable"}
 
-// assistantState holds what the gateway keeps between requests: Auth's
+// mcpState holds what the gateway keeps between requests: Auth's
 // signing keys, each person's budget and the counters in /metrics.
-type assistantState struct {
+type mcpState struct {
 	// clock is the time, which a test can hold still.
 	clock   func() time.Time
 	backend *http.Client
@@ -94,25 +93,25 @@ type assistantState struct {
 	// It is nil while none is.
 	reading chan struct{}
 
-	assistantBudget
+	mcpBudget
 	results map[string]*atomic.Uint64
 }
 
-type assistantBudget struct {
+type mcpBudget struct {
 	budgetMu sync.Mutex
 	budgets  map[string]*telemetryBucket
 }
 
-func newAssistantState() *assistantState {
-	a := &assistantState{clock: time.Now, assistantBudget: assistantBudget{budgets: map[string]*telemetryBucket{}}, results: map[string]*atomic.Uint64{}}
-	for _, result := range assistantResults {
+func newMCPState() *mcpState {
+	a := &mcpState{clock: time.Now, mcpBudget: mcpBudget{budgets: map[string]*telemetryBucket{}}, results: map[string]*atomic.Uint64{}}
+	for _, result := range mcpResults {
 		a.results[result] = new(atomic.Uint64)
 	}
 	return a
 }
 
 // allow charges one request to the person's budget.
-func (a *assistantBudget) allow(person string, now time.Time) (bool, time.Duration) {
+func (a *mcpBudget) allow(person string, now time.Time) (bool, time.Duration) {
 	a.budgetMu.Lock()
 	defer a.budgetMu.Unlock()
 	if a.budgets == nil {
@@ -123,7 +122,7 @@ func (a *assistantBudget) allow(person string, now time.Time) (bool, time.Durati
 	// goes back for a budget: it would be credited twice for the same seconds.
 	refill := func(b *telemetryBucket) {
 		if elapsed := now.Sub(b.last).Seconds(); elapsed > 0 {
-			b.tokens = math.Min(assistantBurst, b.tokens+elapsed*assistantRate)
+			b.tokens = math.Min(mcpBurst, b.tokens+elapsed*mcpRate)
 			b.last = now
 		}
 	}
@@ -131,29 +130,29 @@ func (a *assistantBudget) allow(person string, now time.Time) (bool, time.Durati
 	if b == nil {
 		// The budgets are looked through only to make room for somebody new.
 		// A full budget is the same as none, so idle people cost nothing to forget.
-		if len(a.budgets) >= assistantPeople {
+		if len(a.budgets) >= mcpPeople {
 			for key, idle := range a.budgets {
-				if refill(idle); idle.tokens >= assistantBurst {
+				if refill(idle); idle.tokens >= mcpBurst {
 					delete(a.budgets, key)
 				}
 			}
 		}
 		// Everybody kept is still asking. The newcomer waits, and nobody's budget starts over.
-		if len(a.budgets) >= assistantPeople {
-			return false, time.Duration(math.Ceil(1/assistantRate)) * time.Second
+		if len(a.budgets) >= mcpPeople {
+			return false, time.Duration(math.Ceil(1/mcpRate)) * time.Second
 		}
-		b = &telemetryBucket{tokens: assistantBurst, last: now}
+		b = &telemetryBucket{tokens: mcpBurst, last: now}
 		a.budgets[person] = b
 	}
 	refill(b)
 	if b.tokens < 1 {
-		return false, time.Duration(math.Ceil((1-b.tokens)/assistantRate)) * time.Second
+		return false, time.Duration(math.Ceil((1-b.tokens)/mcpRate)) * time.Second
 	}
 	b.tokens--
 	return true, 0
 }
 
-// assistantKey returns the key Auth signs with under kid. Auth's keys are
+// mcpKey returns the key Auth signs with under kid. Auth's keys are
 // read again when they are old, and when a token names a key not seen yet,
 // which is how a rotated key arrives; the wait between tries keeps tokens
 // with made-up key names from turning into requests to Auth.
@@ -166,29 +165,29 @@ func (a *assistantBudget) allow(person string, now time.Time) (bool, time.Durati
 //
 // An unknown key is called unknown only against keys that were read. After
 // a read that failed, the answer is that the token cannot be checked.
-func (s *Server) assistantKey(ctx context.Context, kid string, now time.Time) (crypto.PublicKey, error) {
-	a := s.assistants
+func (s *Server) mcpKey(ctx context.Context, kid string, now time.Time) (crypto.PublicKey, error) {
+	a := s.mcp
 	a.keyMu.Lock()
 	key, known := a.keys[kid]
 	reading, mine := a.reading, false
-	if stale := now.Sub(a.fetched) > assistantKeysTTL; reading == nil && (stale || !known) && now.Sub(a.tried) > assistantKeysWait {
+	if stale := now.Sub(a.fetched) > mcpKeysTTL; reading == nil && (stale || !known) && now.Sub(a.tried) > mcpKeysWait {
 		reading, mine = make(chan struct{}), true
 		a.tried, a.reading = now, reading
 	}
 	a.keyMu.Unlock()
 	switch {
 	case mine && known:
-		go s.readAssistantKeys(ctx, now, reading)
+		go s.readMCPKeys(ctx, now, reading)
 		return key, nil
 	case mine:
-		s.readAssistantKeys(ctx, now, reading)
+		s.readMCPKeys(ctx, now, reading)
 	case known:
 		return key, nil
 	case reading != nil:
 		select {
 		case <-reading:
 		case <-ctx.Done():
-			return nil, errAssistantKeys
+			return nil, errMCPKeys
 		}
 	}
 	a.keyMu.Lock()
@@ -201,22 +200,22 @@ func (s *Server) assistantKey(ctx context.Context, kid string, now time.Time) (c
 		// or could not be read just now, and Auth may have started signing
 		// with a new one meanwhile. Calling the token bad would send the
 		// person to sign in again, for a token just like it.
-		return nil, errAssistantKeys
+		return nil, errMCPKeys
 	}
 	return nil, errors.New("signed with an unknown key")
 }
 
-// readAssistantKeys reads Auth's keys and closes reading when that is over,
+// readMCPKeys reads Auth's keys and closes reading when that is over,
 // whichever way it ends. A key Auth published earlier stands when it fails.
 // It can run outside any request, where nothing else would catch a panic.
-func (s *Server) readAssistantKeys(ctx context.Context, now time.Time, reading chan struct{}) {
-	a := s.assistants
+func (s *Server) readMCPKeys(ctx context.Context, now time.Time, reading chan struct{}) {
+	a := s.mcp
 	var keys map[string]crypto.PublicKey
 	err := errors.New("the read did not finish")
 	defer func() {
 		if stopped := recover(); stopped != nil {
 			err = fmt.Errorf("the read stopped: %v", stopped)
-			s.assistantWarning("reading the sign-in service's keys failed", "assistant.keys", err)
+			s.mcpWarning("reading the sign-in service's keys failed", "mcp.keys", err)
 		}
 		a.keyMu.Lock()
 		if err == nil {
@@ -226,14 +225,14 @@ func (s *Server) readAssistantKeys(ctx context.Context, now time.Time, reading c
 		a.keyMu.Unlock()
 		close(reading)
 	}()
-	if keys, err = s.fetchAssistantKeys(ctx); err != nil {
-		s.assistantWarning("reading the sign-in service's keys failed", "assistant.keys", err)
+	if keys, err = s.fetchMCPKeys(ctx); err != nil {
+		s.mcpWarning("reading the sign-in service's keys failed", "mcp.keys", err)
 	}
 }
 
-// fetchAssistantKeys asks Auth for its keys. Everybody's tokens are checked
+// fetchMCPKeys asks Auth for its keys. Everybody's tokens are checked
 // with the answer, so the request outlives the caller that started it.
-func (s *Server) fetchAssistantKeys(ctx context.Context) (map[string]crypto.PublicKey, error) {
+func (s *Server) fetchMCPKeys(ctx context.Context) (map[string]crypto.PublicKey, error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.params.tokenIssuer()+"/.well-known/jwks.json", nil)
@@ -312,19 +311,19 @@ func noFilter(raw json.RawMessage) bool {
 	return true
 }
 
-func (s *Server) assistantWarning(message string, action AdminAction, err error) {
+func (s *Server) mcpWarning(message string, action AdminAction, err error) {
 	if s.logger != nil {
 		s.logLimited(message, action, "", err)
 	}
 }
 
-func (s *Server) assistantMetricsText() string {
+func (s *Server) mcpMetricsText() string {
 	if s.params.ControlCenterMCPOAuthClientID == "" {
 		return ""
 	}
 	var b strings.Builder
-	for _, result := range assistantResults {
-		fmt.Fprintf(&b, "control_assistant_requests_total{kind=\"mcp\",result=%q} %d\n", result, s.assistants.results[result].Load())
+	for _, result := range mcpResults {
+		fmt.Fprintf(&b, "control_mcp_requests_total{kind=\"mcp\",result=%q} %d\n", result, s.mcp.results[result].Load())
 	}
 	return b.String()
 }

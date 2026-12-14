@@ -196,9 +196,11 @@ mode is gone, and `GRAFANA_SIGN_IN`, `CF_ACCESS_TEAM_DOMAIN` and
 in with the console: start Grafana on an empty
 `/opt/controlcenter-telemetry/grafana` when moving over.
 
-## Assistant access
+<a name="assistant-access"></a>
 
-Connect an assistant at `<PublicAPIURL>/mcp` with one OAuth sign-in.
+## MCP
+
+MCP is available at `<PublicAPIURL>/mcp` and uses one OAuth sign-in.
 
 When upgrading, publish the console with the new OAuth consent screen before
 enabling the new client. Share the connection details after every API replica
@@ -217,12 +219,22 @@ serves the unified endpoint with the new client ID.
    | Codex | Register the exact callback URL the setup command prints on port 3118, including any server-specific suffix. [Codex callbacks](https://learn.chatgpt.com/docs/extend/mcp?surface=cli#oauth-client-registration-and-callbacks) |
    | Antigravity App, CLI, or IDE | `https://antigravity.google/oauth-callback`. [Antigravity redirect URIs](https://antigravity.google/docs/mcp/#redirect-uris-and-dynamic-client-registration) |
 
-3. Set `CONTROL_CENTER_MCP_OAUTH_CLIENT_ID` in `compose.env` and deploy the API
-   and vmauth together. Use the same client ID, signing key, and HTTPS
-   `PublicAPIURL` on all API replicas. An empty setting disables MCP access.
-   On self-hosted installations, remove any previous `AssistantClientID` setting
-   or legacy CLI flag. Use `ControlCenterMCPOAuthClientID` for the new client
-   in TOML.
+3. Set `CONTROL_CENTER_MCP_OAUTH_CLIENT_ID` in `compose.env` and
+   [redeploy the full stack](#operate) so the API, vmauth, and both telemetry
+   backends join the MCP network. Use the same client ID, signing key, and
+   HTTPS `PublicAPIURL` on all API replicas. An empty setting disables MCP.
+   For TOML, use `ControlCenterMCPOAuthClientID` and remove the legacy
+   `AssistantClientID` setting or CLI flag.
+
+For custom backends, set `MCPMetricsURL` and `MCPLogsURL` in `config.toml`.
+Outside Compose, use `MCP_METRICS_URL` and `MCP_LOGS_URL` in place of the old
+`ASSISTANT_METRICS_URL` and `ASSISTANT_LOGS_URL`. If you use a custom issuer
+URL, set `MCPTelemetryIssuer` in `config.toml` and override vmauth's
+`MCP_TELEMETRY_ISSUER` in Compose to match. The URL must end in
+`/internal/mcp-telemetry`.
+
+Clients that read `GET /api/operator/config` should use `mcp_client_id` in
+place of `assistant_client_id`.
 
 For client commands and sign-in steps, see the [Control Center MCP guide](../docs/mcp.md).
 
@@ -240,7 +252,8 @@ ML-DSA key requires a compatible verifier. The pinned vmauth release rejected
 ML-DSA-65 tokens in local testing.
 
 MCP allows two requests per second per person with a burst of 60. vmauth allows
-up to four concurrent assistant queries.
+up to four concurrent MCP queries. Update monitoring to use
+`control_mcp_requests_total`.
 
 ## UI hosting
 

@@ -15,11 +15,11 @@ const session = {
 const details = { authorization_id: request, redirect_uri: 'https://grafana.test/login/generic_oauth', scope: 'openid email',
   client: { id: 'client-1', name: 'Grafana', uri: '', logo_uri: '' }, user: { id: user, email: session.user.email } }
 const cors = { 'Access-Control-Allow-Origin': '*' }
-const assistant = { url: 'https://controlcenter-api.livepeer.live/mcp', client_id: '0a1b2c3d-assistants', telemetry_enabled: true }
+const mcp = { url: 'https://controlcenter-api.livepeer.live/mcp', client_id: '0a1b2c3d-mcp', telemetry_enabled: true }
 
 // consent opens the page another app sends a person to. answers gives the
 // sign-in service's reply to each request about it; calls records them.
-async function consent(page: Page, answers: { details?: object; decision?: (action: string) => object; signedIn?: boolean; assistant?: typeof assistant }, path = `/oauth/consent?authorization_id=${request}`) {
+async function consent(page: Page, answers: { details?: object; decision?: (action: string) => object; signedIn?: boolean; mcp?: typeof mcp }, path = `/oauth/consent?authorization_id=${request}`) {
   const calls: string[] = []
   if (answers.signedIn !== false) await page.addInitScript(saved => localStorage.setItem('sb-auth-auth-token', JSON.stringify(saved)), session)
   await page.route('http://auth.test/**', (route: Route) => {
@@ -39,7 +39,7 @@ async function consent(page: Page, answers: { details?: object; decision?: (acti
   })
   await page.route('https://grafana.test/**', route => route.fulfill({ contentType: 'text/html', body: '<title>Grafana</title><h1>Back in Grafana</h1>' }))
   await page.route('**/api/**', route => new URL(route.request().url()).pathname === '/api/config'
-    ? route.fulfill({ json: { supabase_url: 'http://auth.test', supabase_publishable_key: 'fixture', assistant: answers.assistant } })
+    ? route.fulfill({ json: { supabase_url: 'http://auth.test', supabase_publishable_key: 'fixture', mcp: answers.mcp } })
     : route.fulfill({ status: 404, json: { error: 'Unexpected request' } }))
   await page.goto(path)
   return calls
@@ -122,13 +122,13 @@ test('an app that asks to be opened somewhere that is not a web address is refus
 })
 
 test('a helper on this computer may receive the answer', async ({ page }) => {
-  await consent(page, { details: { ...details, redirect_uri: 'http://127.0.0.1:38211/callback', client: { ...details.client, name: 'Assistant' } } })
-  await expect(page.getByRole('heading', { name: 'Sign in to Assistant?' })).toBeVisible()
+  await consent(page, { details: { ...details, redirect_uri: 'http://127.0.0.1:38211/callback', client: { ...details.client, name: 'Example MCP client' } } })
+  await expect(page.getByRole('heading', { name: 'Sign in to Example MCP client?' })).toBeVisible()
   await expect(page.getByText('You will go back to 127.0.0.1:38211.')).toBeVisible()
 })
 
-test('assistant consent shows app policy and telemetry permissions before approval', async ({ page }) => {
-  const calls = await consent(page, { assistant, details: { ...details, client: { ...details.client, id: assistant.client_id, name: 'Control Center MCP' } } })
+test('MCP consent shows app policy and telemetry permissions before approval', async ({ page }) => {
+  const calls = await consent(page, { mcp, details: { ...details, client: { ...details.client, id: mcp.client_id, name: 'Control Center MCP' } } })
   await expect(page.getByText('see member email addresses', { exact: false })).toBeVisible()
   await expect(page.getByText('Denying an app can stop it on your machines.', { exact: false })).toBeVisible()
   await expect(page.getByText('fleet-wide access for administrators.', { exact: false })).toBeVisible()
@@ -204,13 +204,13 @@ test('the console links to the orchestrator and machine dashboards in Grafana', 
 
 // The orchestrator page of a member with one machine, with the operator
 // settings the API returns.
-async function orchestratorPage(page: Page, assistantConfig?: typeof assistant, administrator = false) {
+async function orchestratorPage(page: Page, mcpConfig?: typeof mcp, administrator = false) {
   await page.addInitScript(saved => localStorage.setItem('sb-auth-auth-token', JSON.stringify(saved)), session)
   await page.route('http://auth.test/**', route => route.fulfill({ json: session.user, headers: cors }))
-  const machine = { node_id: node, hostname: 'worker-assistant', k3s_version: 'v1.37.2+k3s1', created_at: '2026-11-09T00:00:00Z', last_config_fetch_at: null, report_state: 'observed', terminal: false }
+  const machine = { node_id: node, hostname: 'worker-mcp', k3s_version: 'v1.37.2+k3s1', created_at: '2026-11-09T00:00:00Z', last_config_fetch_at: null, report_state: 'observed', terminal: false }
   await page.route('**/api/**', route => {
     switch (new URL(route.request().url()).pathname) {
-      case '/api/config': return route.fulfill({ json: { supabase_url: 'http://auth.test', supabase_publishable_key: 'fixture', assistant: assistantConfig } })
+      case '/api/config': return route.fulfill({ json: { supabase_url: 'http://auth.test', supabase_publishable_key: 'fixture', mcp: mcpConfig } })
       case '/api/orchestrators': return route.fulfill({ json: { orchestrators: administrator ? [] : [{ address, display_name: 'Test orchestrator' }] } })
       case '/api/operator/config': return route.fulfill({ json: { public_api_url: 'https://controlcenter-api.livepeer.live/', secrets_url: secretsURL } })
       case '/api/bootstrap-token': return route.fulfill({ json: { token: 'header.payload.signature', expires_at: new Date(expires * 1000).toISOString() } })
@@ -224,23 +224,23 @@ async function orchestratorPage(page: Page, assistantConfig?: typeof assistant, 
   if (!administrator) await expect(page.getByRole('link', { name: 'Open in Grafana' })).toBeVisible()
 }
 
-test('the console tells a person how to connect an AI assistant', async ({ page }) => {
-  await orchestratorPage(page, assistant)
-  const panel = page.locator('details.assistant-panel')
+test('the console tells a person how to connect to MCP', async ({ page }) => {
+  await orchestratorPage(page, mcp)
+  const panel = page.locator('details.mcp-panel')
   // Closed until the person asks.
   await expect(panel.getByText('OAuth client ID')).toBeHidden()
-  await panel.getByText('Connect an AI assistant').click()
+  await panel.getByText('Connect to MCP').click()
   await expect(panel.getByText('https://controlcenter-api.livepeer.live/mcp', { exact: true })).toBeVisible()
-  await expect(panel.getByText('0a1b2c3d-assistants', { exact: true })).toBeVisible()
+  await expect(panel.getByText('0a1b2c3d-mcp', { exact: true })).toBeVisible()
   await expect(panel.getByLabel('Claude Code command')).toHaveText(
-    'claude mcp add --transport http --client-id 0a1b2c3d-assistants --callback-port 3118 livepeer-control-center https://controlcenter-api.livepeer.live/mcp')
+    'claude mcp add --transport http --client-id 0a1b2c3d-mcp --callback-port 3118 livepeer-control-center https://controlcenter-api.livepeer.live/mcp')
   await expect(panel.getByLabel('Codex command')).toHaveText(
-    `codex -c mcp_oauth_callback_port=3118 -c 'mcp_oauth_callback_url="http://127.0.0.1:3118/callback"' mcp add livepeer-control-center --url https://controlcenter-api.livepeer.live/mcp --oauth-client-id 0a1b2c3d-assistants`)
+    `codex -c mcp_oauth_callback_port=3118 -c 'mcp_oauth_callback_url="http://127.0.0.1:3118/callback"' mcp add livepeer-control-center --url https://controlcenter-api.livepeer.live/mcp --oauth-client-id 0a1b2c3d-mcp`)
   expect(JSON.parse(await panel.getByLabel('Antigravity configuration').innerText())).toEqual({
     mcpServers: {
       'livepeer-control-center': {
         serverUrl: 'https://controlcenter-api.livepeer.live/mcp',
-        oauth: { clientId: '0a1b2c3d-assistants' },
+        oauth: { clientId: '0a1b2c3d-mcp' },
       },
     },
   })
@@ -249,9 +249,9 @@ test('the console tells a person how to connect an AI assistant', async ({ page 
 
 // The panel's heading is styled with the page, like the "Fleet metrics" one
 // above it, and not by a stylesheet that arrives only once a chart is opened.
-test('the assistant panel\'s heading is laid out before any chart is opened', async ({ page }) => {
-  await orchestratorPage(page, assistant)
-  for (const heading of [page.locator('details.assistant-panel > summary'), page.locator('summary', { hasText: 'Fleet metrics' })]) {
+test('the MCP panel\'s heading is laid out before any chart is opened', async ({ page }) => {
+  await orchestratorPage(page, mcp)
+  for (const heading of [page.locator('details.mcp-panel > summary'), page.locator('summary', { hasText: 'Fleet metrics' })]) {
     await expect(heading).toHaveCSS('padding', '18px 22px')
     await expect(heading).toHaveCSS('font-size', '14px')
     await expect(heading).toHaveCSS('font-weight', '600')
@@ -259,14 +259,14 @@ test('the assistant panel\'s heading is laid out before any chart is opened', as
   }
 })
 
-// Everything in the panel has to be read to connect an assistant, so all of
+// Everything in the panel has to be read to connect to MCP, so all of
 // it is held to a size and a contrast that people with low vision can read.
 for (const [name, width] of [['a desk', 1280], ['a phone', 390]] as const) {
-  test(`the assistant panel can be read on ${name}`, async ({ page }) => {
+  test(`the MCP panel can be read on ${name}`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 })
-    await orchestratorPage(page, assistant)
-    const panel = page.locator('details.assistant-panel')
-    await panel.getByText('Connect an AI assistant').click()
+    await orchestratorPage(page, mcp)
+    const panel = page.locator('details.mcp-panel')
+    await panel.getByText('Connect to MCP').click()
     await expect(panel.getByText('Leave the secret blank.')).toBeVisible()
     const texts = await panel.evaluate(root => {
       const parts = (color: string) => (color.match(/[\d.]+/g) || []).map(Number)
@@ -300,22 +300,22 @@ for (const [name, width] of [['a desk', 1280], ['a phone', 390]] as const) {
   })
 }
 
-test('the console offers no AI assistant when the API names no client', async ({ page }) => {
+test('the console offers no MCP setup when the API names no client', async ({ page }) => {
   await orchestratorPage(page)
-  await expect(page.locator('details.assistant-panel')).toHaveCount(0)
+  await expect(page.locator('details.mcp-panel')).toHaveCount(0)
 })
 
-test('an administrator without memberships can connect an assistant', async ({ page }) => {
-  await orchestratorPage(page, assistant, true)
-  const panel = page.locator('details.assistant-panel')
-  await panel.getByText('Connect an AI assistant').click()
-  await expect(panel.getByText(assistant.url, { exact: true })).toBeVisible()
+test('an administrator without memberships can connect to MCP', async ({ page }) => {
+  await orchestratorPage(page, mcp, true)
+  const panel = page.locator('details.mcp-panel')
+  await panel.getByText('Connect to MCP').click()
+  await expect(panel.getByText(mcp.url, { exact: true })).toBeVisible()
 })
 
-test('assistant setup reflects a telemetry opt-out', async ({ page }) => {
-  await orchestratorPage(page, { ...assistant, telemetry_enabled: false })
-  const panel = page.locator('details.assistant-panel')
-  await panel.getByText('Connect an AI assistant').click()
+test('MCP setup reflects a telemetry opt-out', async ({ page }) => {
+  await orchestratorPage(page, { ...mcp, telemetry_enabled: false })
+  const panel = page.locator('details.mcp-panel')
+  await panel.getByText('Connect to MCP').click()
   await expect(panel.getByText('Use one sign-in to check machine status and manage app policy.')).toBeVisible()
   await expect(panel.getByText('query metrics and logs', { exact: false })).toHaveCount(0)
 })

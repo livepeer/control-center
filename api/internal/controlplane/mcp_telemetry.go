@@ -22,37 +22,37 @@ import (
 )
 
 const (
-	assistantTelemetryPath     = "/internal/assistant-telemetry"
-	assistantTelemetryAudience = "control-center-telemetry"
-	defaultAssistantIssuer     = "http://api:43812" + assistantTelemetryPath
+	mcpTelemetryPath     = "/internal/mcp-telemetry"
+	mcpTelemetryAudience = "control-center-telemetry"
+	defaultMCPIssuer     = "http://api:43812" + mcpTelemetryPath
 )
 
-func (p Params) assistantTelemetryIssuer() string {
-	if p.AssistantTelemetryIssuer != "" {
-		return strings.TrimRight(p.AssistantTelemetryIssuer, "/")
+func (p Params) mcpTelemetryIssuer() string {
+	if p.MCPTelemetryIssuer != "" {
+		return strings.TrimRight(p.MCPTelemetryIssuer, "/")
 	}
-	return defaultAssistantIssuer
+	return defaultMCPIssuer
 }
 
-func validateAssistantTelemetryIssuer(raw string) error {
+func validateMCPTelemetryIssuer(raw string) error {
 	if raw == "" {
 		return nil
 	}
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil ||
-		u.ForceQuery || u.RawQuery != "" || u.Fragment != "" || strings.TrimRight(u.EscapedPath(), "/") != assistantTelemetryPath {
-		return errors.New("AssistantTelemetryIssuer must be a private HTTP(S) URL ending in " + assistantTelemetryPath)
+		u.ForceQuery || u.RawQuery != "" || u.Fragment != "" || strings.TrimRight(u.EscapedPath(), "/") != mcpTelemetryPath {
+		return errors.New("MCPTelemetryIssuer must be a private HTTP(S) URL ending in " + mcpTelemetryPath)
 	}
 	return nil
 }
 
-type assistantTelemetrySigner struct {
+type mcpTelemetrySigner struct {
 	key   *ecdsa.PrivateKey
 	point []byte
 	id    string
 }
 
-func newAssistantTelemetrySigner(p Params) *assistantTelemetrySigner {
+func newMCPTelemetrySigner(p Params) *mcpTelemetrySigner {
 	if p.ControlCenterMCPOAuthClientID == "" || !p.TelemetryEnabled || p.jwtKey == nil {
 		return nil
 	}
@@ -73,21 +73,21 @@ func newAssistantTelemetrySigner(p Params) *assistantTelemetrySigner {
 			return nil
 		}
 		digest := sha256.Sum256(point)
-		return &assistantTelemetrySigner{key: key, point: point, id: base64.RawURLEncoding.EncodeToString(digest[:])}
+		return &mcpTelemetrySigner{key: key, point: point, id: base64.RawURLEncoding.EncodeToString(digest[:])}
 	}
 }
 
-func (s *Server) assistantTelemetryDiscovery(w http.ResponseWriter, _ *http.Request) {
-	if s.assistantTelemetry == nil {
+func (s *Server) mcpTelemetryDiscovery(w http.ResponseWriter, _ *http.Request) {
+	if s.mcpTelemetry == nil {
 		fail(w, http.StatusNotFound, "not found")
 		return
 	}
-	issuer := s.params.assistantTelemetryIssuer()
+	issuer := s.params.mcpTelemetryIssuer()
 	respond(w, http.StatusOK, map[string]string{"issuer": issuer, "jwks_uri": issuer + "/jwks"})
 }
 
-func (s *Server) assistantTelemetryJWKS(w http.ResponseWriter, _ *http.Request) {
-	signer := s.assistantTelemetry
+func (s *Server) mcpTelemetryJWKS(w http.ResponseWriter, _ *http.Request) {
+	signer := s.mcpTelemetry
 	if signer == nil {
 		fail(w, http.StatusNotFound, "not found")
 		return
@@ -100,8 +100,8 @@ func (s *Server) assistantTelemetryJWKS(w http.ResponseWriter, _ *http.Request) 
 	}}})
 }
 
-func (s *Server) assistantTelemetryToken(ctx context.Context, user string) (string, error) {
-	if s.assistantTelemetry == nil {
+func (s *Server) mcpTelemetryToken(ctx context.Context, user string) (string, error) {
+	if s.mcpTelemetry == nil {
 		return "", errors.New("telemetry signer is unavailable")
 	}
 	// Reuse the Grafana policy. The database evaluates current memberships and
@@ -121,18 +121,18 @@ func (s *Server) assistantTelemetryToken(ctx context.Context, user string) (stri
 	if json.Unmarshal(raw, &filters) != nil || noFilter(filters.Metrics) || noFilter(filters.Logs) {
 		return "", errors.New("telemetry filters are unavailable")
 	}
-	now := s.assistants.clock()
+	now := s.mcp.clock()
 	token := jwt.NewWithClaims(jwt.SigningMethodES256, jwt.MapClaims{
-		"iss": s.params.assistantTelemetryIssuer(), "aud": assistantTelemetryAudience, "sub": user,
+		"iss": s.params.mcpTelemetryIssuer(), "aud": mcpTelemetryAudience, "sub": user,
 		"iat": now.Unix(), "exp": now.Add(45 * time.Second).Unix(), "vm_access": json.RawMessage(raw),
 	})
-	token.Header["kid"] = s.assistantTelemetry.id
-	return token.SignedString(s.assistantTelemetry.key)
+	token.Header["kid"] = s.mcpTelemetry.id
+	return token.SignedString(s.mcpTelemetry.key)
 }
 
 // The private backends retain their own tool schemas. This allowlist controls
 // which of their tools the public connection can discover and invoke.
-var assistantTelemetryAllowlist = map[string]map[string]bool{
+var mcpTelemetryAllowlist = map[string]map[string]bool{
 	telemetryMetrics: {
 		"query": true, "query_range": true, "series": true, "labels": true,
 		"label_values": true, "metrics": true, "documentation": true,
@@ -145,7 +145,7 @@ var assistantTelemetryAllowlist = map[string]map[string]bool{
 	},
 }
 
-func (s *Server) assistantTelemetryTools(next mcp.MethodHandler) mcp.MethodHandler {
+func (s *Server) mcpTelemetryTools(next mcp.MethodHandler) mcp.MethodHandler {
 	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 		switch method {
 		case "tools/list":
@@ -157,14 +157,14 @@ func (s *Server) assistantTelemetryTools(next mcp.MethodHandler) mcp.MethodHandl
 			for _, kind := range telemetryKinds {
 				var remote mcp.ListToolsResult
 				discovery, cancel := context.WithTimeout(ctx, 2*time.Second)
-				err := s.askAssistantBackend(discovery, kind, "", "tools/list", nil, &remote)
+				err := s.askMCPBackend(discovery, kind, "", "tools/list", nil, &remote)
 				cancel()
 				if err != nil {
-					s.assistantWarning("assistant tool discovery failed", AdminAction("assistant.upstream."+kind), err)
+					s.mcpWarning("MCP tool discovery failed", AdminAction("mcp.upstream."+kind), err)
 					continue
 				}
 				for _, tool := range remote.Tools {
-					if tool == nil || !assistantTelemetryAllowlist[kind][tool.Name] {
+					if tool == nil || !mcpTelemetryAllowlist[kind][tool.Name] {
 						continue
 					}
 					tool.Name = kind + "_" + tool.Name
@@ -177,8 +177,8 @@ func (s *Server) assistantTelemetryTools(next mcp.MethodHandler) mcp.MethodHandl
 			in := req.(*mcp.CallToolRequest).Params
 			if in != nil {
 				kind, name, _ := strings.Cut(in.Name, "_")
-				if assistantTelemetryAllowlist[kind][name] {
-					return s.callAssistantTelemetry(ctx, kind, name, in.Arguments), nil
+				if mcpTelemetryAllowlist[kind][name] {
+					return s.callMCPTelemetry(ctx, kind, name, in.Arguments), nil
 				}
 			}
 		}
@@ -186,28 +186,28 @@ func (s *Server) assistantTelemetryTools(next mcp.MethodHandler) mcp.MethodHandl
 	}
 }
 
-func (s *Server) callAssistantTelemetry(ctx context.Context, kind, name string, args json.RawMessage) *mcp.CallToolResult {
+func (s *Server) callMCPTelemetry(ctx context.Context, kind, name string, args json.RawMessage) *mcp.CallToolResult {
 	result := new(mcp.CallToolResult)
-	user, _ := ctx.Value(assistantMCPUserKey{}).(string)
+	user, _ := ctx.Value(mcpUserKey{}).(string)
 	if user == "" {
 		result.SetError(errors.New("sign in to use this"))
 		return result
 	}
-	token, err := s.assistantTelemetryToken(ctx, user)
+	token, err := s.mcpTelemetryToken(ctx, user)
 	if err == nil {
-		err = s.askAssistantBackend(ctx, kind, token, "tools/call", &mcp.CallToolParamsRaw{Name: name, Arguments: args}, result)
+		err = s.askMCPBackend(ctx, kind, token, "tools/call", &mcp.CallToolParamsRaw{Name: name, Arguments: args}, result)
 	}
 	if err != nil {
-		s.assistantWarning("assistant telemetry query failed", AdminAction("assistant.upstream."+kind), err)
+		s.mcpWarning("MCP telemetry query failed", AdminAction("mcp.upstream."+kind), err)
 		result.SetError(errors.New("telemetry is temporarily unavailable"))
 	}
 	return result
 }
 
-func (s *Server) askAssistantBackend(ctx context.Context, kind, token, method string, params any, result any) error {
-	origin := s.params.AssistantMetricsURL
+func (s *Server) askMCPBackend(ctx context.Context, kind, token, method string, params any, result any) error {
+	origin := s.params.MCPMetricsURL
 	if kind == telemetryLogs {
-		origin = s.params.AssistantLogsURL
+		origin = s.params.MCPLogsURL
 	}
 	data, err := json.Marshal(struct {
 		JSONRPC string `json:"jsonrpc"`
@@ -228,7 +228,7 @@ func (s *Server) askAssistantBackend(ctx context.Context, kind, token, method st
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	resp, err := s.assistants.backend.Do(req)
+	resp, err := s.mcp.backend.Do(req)
 	if err != nil {
 		return err
 	}

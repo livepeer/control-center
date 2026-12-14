@@ -116,7 +116,7 @@ Grafana provisions read-only dashboards from `deploy/grafana/dashboards` into **
 - **Node events** parses the Node's log lines (`unpack_logfmt`) and keeps `runner_*`, `session_*`, `proxy_*` and `payment_*` events, plus `payment` events that did not succeed.
 - **Session lookup** shows every log line on the selected machines that contains the entered session ID: Node lines, app output while `TelemetryAppLogsEnabled` is on, host logs and Kubernetes events. The Node logs a session's end and its failures, not each stage of a job.
 
-Query telemetry through an assistant with [Control Center MCP](mcp.md).
+Query telemetry with [Control Center MCP](mcp.md).
 
 ## Secrets host telemetry
 
