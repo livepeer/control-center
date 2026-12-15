@@ -135,6 +135,9 @@ class Component:
     # The Go module path carries the major version from v2 on, so
     # github.com/traefik/traefik alone is Traefik v1.
     major_suffix: bool = False
+    # Its own advisories give the fix on each release line as an upper bound
+    # alone, such as "< v1.27.5+k3s1" beside "< v1.28.1+k3s1" (_on_line).
+    fixes_per_line: bool = False
 
 
 # The Traefik pin -----------------------------------------------------------
@@ -230,15 +233,26 @@ def _files(root, directories):
     return sorted(path for directory in directories for path in (root / directory).rglob('*'))
 
 
+def _no_traefik_image(data, what, why):
+    """Stops the check where decoded YAML names a Traefik image. It is read as
+    JSON, so that an escape does not hide one."""
+    try:
+        found = OTHER_TRAEFIK.search(json.dumps(data, default=str).encode())
+    except (TypeError, ValueError) as error:
+        raise CheckError(f'{TRAEFIK_CONFIG}: cannot read {what}: {error}') from error
+    if found:
+        raise CheckError(f'{TRAEFIK_CONFIG}: {what} has {found[0].decode(errors="replace")}, {why}')
+
+
 def read_traefik(root):
     """The Traefik release that runtime/config/traefik.yaml sets, its line and
     any image digest, or None when it sets no image, so K3s's bundled Traefik
     runs.
 
     The file must hold the one HelmChartConfig that K3s applies to its Traefik
-    chart, traefik in kube-system, and nothing else in it, nor any other file
-    that reaches machines, may hold
-    a HelmChartConfig or name a Traefik image. Anything
+    chart, traefik in kube-system. Nothing else in it, no value of the chart
+    but image, and no other file that reaches machines may hold a
+    HelmChartConfig or name a Traefik image. Anything
     else that it does to the image stops the check: values from elsewhere, an
     image that is not a mapping, a key the chart does not have, a repository
     that is not Traefik, or a tag that is missing or not a version.
@@ -258,18 +272,11 @@ def read_traefik(root):
         raise CheckError(f'{TRAEFIK_CONFIG}: expected one HelmChartConfig, traefik in kube-system, found '
                          + (', '.join(json.dumps(document.get('metadata'), default=str) for document, _ in configs) or 'none'))
     # K3s applies every document in the file, such as its NetworkPolicy, so no
-    # other may name a Traefik image either. They are read as YAML, so that an
-    # escape does not hide one.
+    # other may name a Traefik image either.
     for other in documents:
         if other is not None and other is not configs[0][0]:
             kind = other.get('kind') if isinstance(other, dict) else type(other).__name__
-            try:
-                found = OTHER_TRAEFIK.search(json.dumps(other, default=str).encode())
-            except (TypeError, ValueError) as error:
-                raise CheckError(f'{TRAEFIK_CONFIG}: cannot read the {kind} beside the HelmChartConfig: {error}') from error
-            if found:
-                raise CheckError(f'{TRAEFIK_CONFIG}: the {kind} beside the HelmChartConfig has '
-                                 f'{found[0].decode(errors="replace")}, and K3s applies it too')
+            _no_traefik_image(other, f'the {kind} beside the HelmChartConfig', 'and K3s applies it too')
     document, node = configs[0]
     spec = document.get('spec')
     unknown = sorted(map(str, set(spec) - SPEC_KEYS)) if isinstance(spec, dict) else []
@@ -287,6 +294,10 @@ def read_traefik(root):
     if len(loaded) > 1 or not isinstance(loaded[0] if loaded else {}, (dict, type(None))):
         raise CheckError(f'{TRAEFIK_CONFIG}: valuesContent must be one mapping of Helm values')
     values = (loaded[0] if loaded else None) or {}
+    # The chart also runs the images of other values, such as
+    # deployment.additionalContainers and deployment.initContainers.
+    _no_traefik_image({key: value for key, value in values.items() if key != 'image'},
+                      'valuesContent outside image', 'and the chart can run it too')
     # The chart takes its image from these instead of image when they are set:
     # Traefik Hub's, a registry's OCI metadata, or Azure's.
     other = [key for key in ('hub', 'oci_meta') if key in values]
@@ -358,7 +369,7 @@ COMPONENTS = (
     Component('K3s', 'k3s-io/k3s', ('github.com/k3s-io/k3s', 'k3s-io/k3s'),
               (Location(BOOTSTRAP, r"^K3S_VERSION='([^']+)'$"),
                Location(K3S_UPGRADE_IMAGE, reader=read_k3s_upgrade_image)),
-              together=('runtime/tests/test_bootstrap.py',)),
+              together=('runtime/tests/test_bootstrap.py',), fixes_per_line=True),
     Component('Flux', 'fluxcd/flux2', ('github.com/fluxcd/flux2', 'github.com/fluxcd/flux2/v2'),
               (Location(BOOTSTRAP, r"^FLUX_VERSION='([^']+)'$"),)),
     Component('gVisor', 'google/gvisor', ('gvisor.dev/gvisor',),
@@ -476,6 +487,11 @@ HOLDS = {'>=': lambda c: c >= 0, '<=': lambda c: c <= 0, '>': lambda c: c > 0,
          '<': lambda c: c < 0, '=': lambda c: c == 0}
 
 
+def _ascii(text):
+    """A range with \u2265 and \u2264 written as >= and <=."""
+    return text.replace('\u2265', '>=').replace('\u2264', '<=')
+
+
 def in_range(version, text):
     """Whether an advisory's vulnerable range covers version; None if unreadable.
 
@@ -483,7 +499,7 @@ def in_range(version, text):
     ">= v3.7.0, <= v3.7.20" or "< v0.35.0 >= v0.1.0". Free text such as
     "v3.0.0 and later" is not read.
     """
-    text = text.replace('\u2265', '>=').replace('\u2264', '<=').strip()
+    text = _ascii(text).strip()
     if PSEUDO_VERSION.search(text):
         return None
     constraints = [(operator, parse_version(bound)) for operator, bound in CONSTRAINT.findall(text)]
@@ -1044,11 +1060,45 @@ def _applies(entry, pin):
 
 
 def _without_revision(version, text):
-    """Whether text names version without the +k3sN revision that version has."""
+    """Whether an upper bound in text is version without the +k3sN revision
+    that version has. A lower bound such as ">= 1.37.3" covers every revision."""
     if version.k3s is None:
         return False
-    bounds = [bound for bound in map(parse_version, BARE_VERSION.findall(text)) if bound]
-    return any(bound.k3s is None and compare(version, bound) == 0 for bound in bounds)
+    bounds = [parse_version(bound) for operator, bound in CONSTRAINT.findall(_ascii(text)) if operator in ('<', '<=')]
+    return any(bound and bound.k3s is None and compare(version, bound) == 0 for bound in bounds)
+
+
+def _line(version):
+    """The release line, major.minor, that version is on."""
+    return tuple(version.numbers[:2])
+
+
+def _lines(text):
+    """The release lines of the versions that text names."""
+    return {_line(bound) for bound in map(parse_version, BARE_VERSION.findall(text)) if bound}
+
+
+def _upper_bounds(text):
+    """Whether text holds upper bounds alone, such as "< v1.28.1+k3s1"."""
+    operators = {operator for operator, _ in CONSTRAINT.findall(_ascii(text))}
+    return bool(operators) and operators <= {'<', '<='}
+
+
+def _names_line(version, entries):
+    """Whether a readable entry names the release line of version."""
+    return any(_line(version) in _lines(entry.vulnerable) and in_range(version, entry.vulnerable) is not None
+               for entry in entries)
+
+
+def _on_line(version, entries):
+    """The entries of a component with fixes_per_line that count for version.
+    Read together, "< v1.28.1+k3s1" would cover 1.27's fix "< v1.27.5+k3s1". So
+    where a readable entry names the pin's release line, a readable range of
+    upper bounds alone on other lines does not count."""
+    if not _names_line(version, entries):
+        return entries
+    return [entry for entry in entries if _line(version) in _lines(entry.vulnerable)
+            or not _upper_bounds(entry.vulnerable) or in_range(version, entry.vulnerable) is None]
 
 
 def _verdict(version, entries):
@@ -1070,22 +1120,35 @@ def evaluate(pins, found):
     an issue fixed in 1.12.4. Otherwise the repository's entries decide: the
     database has none yet, or writes a component released by date, such as
     cloudflared, in commit pseudo-versions that cannot be ordered against it.
-    They also decide where the database names the pinned K3s version without
-    its +k3sN revision, which Go versions cannot hold: "< 1.37.3" does not say
-    whether v1.37.3+k3s1 has the fix if K3s's own range is "< v1.37.3+k3s2".
+
+    Where the database names the pinned K3s version without its +k3sN
+    revision, which Go versions cannot hold, it cannot say whether the pin has
+    the fix: "< 1.37.3" does not say whether v1.37.3+k3s1 has it if K3s's own
+    range is "< v1.37.3+k3s2". The database's other entries still count if
+    they cover the pin. Otherwise K3s's own entries decide if a readable one
+    names the pin's release line, and failing that the advisory is reported
+    to be checked by hand.
     """
     findings = []
     for pin in pins:
         version = parse_version(pin.version)
         for advisory in found.values():
             entries = [entry for entry in advisory.ranges if _applies(entry, pin)]
-            reviewed = _verdict(version, [entry for entry in entries if not entry.repository])
-            own = _verdict(version, [entry for entry in entries if entry.repository])
-            vague = any(_without_revision(version, entry.vulnerable) for entry in entries if not entry.repository)
-            if any(not entry.repository for entry in entries) and reviewed[0] is not None \
-                    and not (vague and own[0] is not None):
+            database = [entry for entry in entries if not entry.repository]
+            repository = [entry for entry in entries if entry.repository]
+            if pin.component.fixes_per_line:
+                repository = _on_line(version, repository)
+            reviewed, own = _verdict(version, database), _verdict(version, repository)
+            vague = [entry for entry in database if _without_revision(version, entry.vulnerable)]
+            sure = _verdict(version, [entry for entry in database if entry not in vague])
+            if vague and sure[0] is not True:
+                if _names_line(version, repository) and own[0] is not None:
+                    covered, ranges = own
+                else:
+                    covered, ranges = None, list(dict.fromkeys(vague + reviewed[1] + own[1]))
+            elif database and reviewed[0] is not None:
                 covered, ranges = reviewed
-            elif any(entry.repository for entry in entries) and own[0] is not None:
+            elif repository and own[0] is not None:
                 covered, ranges = own
             else:
                 covered, ranges = None, reviewed[1] + own[1]

@@ -390,6 +390,14 @@ class PinTests(unittest.TestCase):
                                                  'the list beside the HelmChartConfig has image": "traefik"'),
             'an escaped image': (TRAEFIK_PIN + '\n---\nkind: Pod\nspec: {containers: [{"im\\u0061ge": "tr\\u0061efik"}]}\n',
                                  'the Pod beside the HelmChartConfig has image": "traefik"'),
+            # The chart runs the containers of other values beside Traefik's own.
+            'another Traefik container': (
+                TRAEFIK_PIN + '    deployment:\n      additionalContainers:\n      - name: proxy\n'
+                              '        image: docker.io/library/traefik:v3.8.1\n',
+                'valuesContent outside image has docker.io/library/traefik:v3.8.1, and the chart can run it too'),
+            'a Traefik init container without a tag': (
+                unpinned + '    deployment: {initContainers: [{name: setup, image: traefik}]}\n',
+                'valuesContent outside image has image": "traefik"'),
             # A HelmChartConfig applies only to the chart of the same name and namespace.
             'another namespace': (TRAEFIK_PIN.replace('namespace: kube-system', 'namespace: default'),
                                   'found {"name": "traefik", "namespace": "default"}'),
@@ -416,6 +424,7 @@ class PinTests(unittest.TestCase):
             'a dotted key': unpinned + '    image.tag: v3.7.21\n',
             'a tag outside image': unpinned + '    tag: v3.7.21\n',
             'other global values': unpinned + '    global: {checkNewVersion: false}\n',
+            'another container': unpinned + '    deployment: {initContainers: [{name: setup, image: busybox:1.37}]}\n',
         }
         with tempfile.TemporaryDirectory() as directory:
             root = fixture_tree(Path(directory))
@@ -1064,15 +1073,82 @@ class MatchingTests(unittest.TestCase):
         reviewed = [advisory('GHSA-k3s2', 'high', [('github.com/k3s-io/k3s', '>= 1.36.0, < 1.37.3', '1.37.3')])]
         self.assertEqual(self.findings(self.pin(k3s, 'v1.37.3+k3s1'), own, reviewed), {('GHSA-k3s2', True)})
         self.assertEqual(self.findings(self.pin(k3s, 'v1.37.3+k3s2'), own, reviewed), set())
-        # Where no bound is the pinned version, or K3s has no range, the database still decides.
+        # Where no bound is the pinned version, the database still decides.
         self.assertEqual(self.findings(self.pin(k3s, 'v1.35.9+k3s1'), own, reviewed), set())
-        self.assertEqual(self.findings(self.pin(k3s, 'v1.37.3+k3s1'), database=reviewed), set())
+        # Where K3s has no range on the pin's line, or none it can read, nobody can tell: it is reported.
+        for repository in [(), [advisory('GHSA-k3s2', 'high', [('github.com/k3s-io/k3s', 'releases before the fix', '')])],
+                           [advisory('GHSA-k3s2', 'high', [('github.com/k3s-io/k3s', '< v1.38.1+k3s1', '')])]]:
+            with self.subTest(repository=repository):
+                self.assertEqual(self.findings(self.pin(k3s, 'v1.37.3+k3s1'), repository, reviewed),
+                                 {('GHSA-k3s2', False)})
+        # So is the last vulnerable release without its revision.
+        self.assertEqual(self.findings(self.pin(k3s, 'v1.37.3+k3s2'), database=[advisory('GHSA-k3s2', 'high', [
+            ('github.com/k3s-io/k3s', '<= 1.37.3', '1.37.4')])]), {('GHSA-k3s2', False)})
+        # A lower bound without the revision covers every revision: the database decides.
+        introduced = [advisory('GHSA-k3s2', 'high', [('github.com/k3s-io/k3s', '>= 1.37.3, < 1.37.5', '1.37.5')])]
+        self.assertEqual(self.findings(self.pin(k3s, 'v1.37.3+k3s1'), database=introduced), {('GHSA-k3s2', True)})
         self.assertEqual(self.findings(self.pin(k3s, 'v1.37.3+k3s1'), [advisory('GHSA-k3s2', 'high', [
-            ('github.com/k3s-io/k3s', 'releases before the fix', '')])], reviewed), set())
+            ('github.com/k3s-io/k3s', '< v1.37.2+k3s1', '')])], introduced), {('GHSA-k3s2', True)})
+        # Any other range that covers the pin still counts, from either source.
+        for repository, database in [
+                ([('github.com/k3s-io/k3s', '< v1.37.3+k3s1', ''), ('github.com/k3s-io/k3s', '>= v1.30.0, < v1.38.0', '')],
+                 [('github.com/k3s-io/k3s', '< 1.37.3', '')]),
+                ([('github.com/k3s-io/k3s', '< v1.37.3+k3s1', '')],
+                 [('github.com/k3s-io/k3s', '< 1.37.3', ''), ('github.com/k3s-io/k3s', '>= 1.30.0, < 1.38.0', '')])]:
+            with self.subTest(repository=repository, database=database):
+                self.assertEqual(self.findings(self.pin(k3s, 'v1.37.3+k3s1'), [advisory('GHSA-k3s2', 'high', repository)],
+                                               [advisory('GHSA-k3s2', 'high', database)]), {('GHSA-k3s2', True)})
         # A database bound that names the revision can decide.
         self.assertEqual(self.findings(self.pin(k3s, 'v1.37.3+k3s2'), [advisory('GHSA-k3s2', 'high', [
             ('github.com/k3s-io/k3s', '< v1.37.3+k3s3', '')])], [advisory('GHSA-k3s2', 'high', [
                 ('github.com/k3s-io/k3s', '< 1.37.3+k3s2', '')])]), set())
+
+    def test_a_fix_on_another_release_line_does_not_cover_the_pins_line(self):
+        k3s = next(c for c in upstream_check.COMPONENTS if c.name == 'K3s')
+        # As GHSA-m4hf-6vgr-75r2: K3s gives each line's fix as an upper bound
+        # alone, and the database gives the same fixes without the revision.
+        own = [advisory('GHSA-m4hf', 'high', [('k3s-io/k3s', f'< v{fix}+k3s1', f'v{fix}+k3s1')
+                                              for fix in ('1.24.17', '1.25.13', '1.26.8', '1.27.5', '1.28.1')])]
+        reviewed = [advisory('GHSA-m4hf', 'high', [('github.com/k3s-io/k3s', '< 1.24.17', '1.24.17')] + [
+            ('github.com/k3s-io/k3s', f'>= {line}.0, < {fix}', fix)
+            for line, fix in (('1.25', '1.25.13'), ('1.26', '1.26.8'), ('1.27', '1.27.5'), ('1.28', '1.28.1'))])]
+        for repository, database in [(own, reviewed), (own, ())]:
+            with self.subTest(database=bool(database)):
+                for fix in ('1.24.17', '1.25.13', '1.26.8', '1.27.5', '1.28.1'):
+                    self.assertEqual(self.findings(self.pin(k3s, f'v{fix}+k3s1'), repository, database), set())
+                self.assertEqual(self.findings(self.pin(k3s, 'v1.27.4+k3s1'), repository, database), {('GHSA-m4hf', True)})
+                # A line with no fix of its own, and one older than every fix, are covered.
+                self.assertEqual(self.findings(self.pin(k3s, 'v1.23.9+k3s1'), repository, database), {('GHSA-m4hf', True)})
+        self.assertEqual(self.findings(self.pin(k3s, 'v1.27.9+k3s1'), [advisory('GHSA-m4hf', 'high', [
+            ('k3s-io/k3s', '< v1.26.8+k3s1', ''), ('k3s-io/k3s', '< v1.28.1+k3s1', '')])]), {('GHSA-m4hf', True)})
+        # As GHSA-jxr7-mqhw-9p98, with the last vulnerable release of each line.
+        last = [advisory('GHSA-jxr7', 'high', [('github.com/k3s-io/k3s', '<=v1.35.2+k3s1', 'v1.35.3+k3s1'),
+                                               ('github.com/k3s-io/k3s', '<=v1.34.5+k3s1', 'v1.34.6+k3s1')])]
+        self.assertEqual(self.findings(self.pin(k3s, 'v1.34.6+k3s1'), last), set())
+        self.assertEqual(self.findings(self.pin(k3s, 'v1.34.5+k3s1'), last), {('GHSA-jxr7', True)})
+        # A range with a lower bound says which lines it covers, and one that cannot be read is still reported.
+        for range_, expected in [('>= v1.20.0, < v1.30.0', True), ('\u2265 v1.20.0, < v1.30.0', True),
+                                 ('releases before the fix', False), ('v1.20.0 through v1.29.9', False),
+                                 ('< v1.28.1+k3s1 on every older line', False)]:
+            with self.subTest(range_=range_):
+                self.assertEqual(self.findings(self.pin(k3s, 'v1.27.5+k3s1'), [advisory('GHSA-m4hf', 'high', [
+                    ('k3s-io/k3s', '< v1.27.5+k3s1', ''), ('k3s-io/k3s', range_, '')])]), {('GHSA-m4hf', expected)})
+        # The pin's line counts as named only by a range that can be read.
+        self.assertEqual(self.findings(self.pin(k3s, 'v1.27.4+k3s1'), [advisory('GHSA-m4hf', 'high', [
+            ('k3s-io/k3s', 'v1.27.0 through v1.27.4+k3s1', ''), ('k3s-io/k3s', '< v1.28.1+k3s1', '')])]),
+            {('GHSA-m4hf', True)})
+        # Only K3s writes its fixes so. Elsewhere, and in the database, an
+        # upper bound alone on a later line still covers the pin: 1.11.4 may
+        # have been a fix that did not hold.
+        coredns = upstream_check.BUNDLED['mirrored-coredns-coredns']
+        lines = [('github.com/coredns/coredns', '< 1.11.4', '1.11.4'), ('github.com/coredns/coredns', '< 1.12.4', '1.12.4')]
+        self.assertEqual(self.findings(self.pin(coredns, '1.11.5'), database=[advisory('GHSA-line', 'high', lines)]),
+                         {('GHSA-line', True)})
+        self.assertEqual(self.findings(self.pin(coredns, '1.11.5'), [advisory('GHSA-line', 'high', lines)]),
+                         {('GHSA-line', True)})
+        self.assertEqual(self.findings(self.pin(k3s, 'v1.27.5+k3s1'), database=[advisory('GHSA-m4hf', 'high', [
+            ('github.com/k3s-io/k3s', '< 1.27.5+k3s1', ''), ('github.com/k3s-io/k3s', '< 1.28.1+k3s1', '')])]),
+            {('GHSA-m4hf', True)})
 
     def test_a_repository_names_its_own_package_in_many_ways(self):
         coredns = upstream_check.BUNDLED['mirrored-coredns-coredns']
