@@ -1,14 +1,12 @@
 # vmauth stands between the telemetry stores and readers who write their own
-# queries: people signed in to Grafana, and the AI assistants people have
-# connected. Each request carries the token that Auth issued to the app the
-# person signed in to. vmauth checks the token, lets through only the read
-# endpoints listed here and adds the filters the token carries, so each person
-# sees only what their token allows.
+# queries: Grafana uses the signed-in user's Auth token. The unified MCP
+# issues a separate short-lived credential for its private telemetry backends.
+# vmauth verifies the credentials and applies their filters to each read.
 #
 # The %{...} values come from the environment:
 #   TELEMETRY_TOKEN_ISSUER    Auth's issuer, https://<project>.supabase.co/auth/v1
 #   GRAFANA_OAUTH_CLIENT_ID   the client ID Auth gave Grafana
-#   ASSISTANT_OAUTH_CLIENT_ID the client ID Auth gave the assistants
+#   MCP_TELEMETRY_ISSUER private Control Center issuer URL
 #
 # Give every one of them a value, and a client ID that does not exist a word
 # that is no client ID: an empty one would match a token whose client ID is
@@ -44,17 +42,13 @@ users:
           - "/logs/select/logsql/(query|hits|facets|stats_query|stats_query_range|streams|stream_ids|stream_field_names|stream_field_values|field_names|field_values)"
         drop_src_path_prefix_parts: 1
         url_prefix: "%{TELEMETRY_LOGS_URL}/?extra_filters={{.LogsExtraFilters}}"
-  # The MCP servers, which turn an assistant's questions into queries and send
-  # each with the token of the person the assistant acts for.
-  - name: assistants
+  - name: mcp
     jwt:
       oidc:
-        issuer: "%{TELEMETRY_TOKEN_ISSUER}"
+        issuer: "%{MCP_TELEMETRY_ISSUER}"
       match_claims:
-        # Only tokens that Auth issued to the assistants.
-        client_id: "^%{ASSISTANT_OAUTH_CLIENT_ID}$"
+        aud: "^control-center-telemetry$"
         vm_access.metrics_extra_filters: ".+"
         vm_access.logs_extra_filters: ".+"
-    # Fewer at once than Grafana gets: an assistant asks on its own, and often.
     max_concurrent_requests: 4
     url_map: *read_endpoints

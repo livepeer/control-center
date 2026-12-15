@@ -1,7 +1,6 @@
 package controlplane
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -19,9 +18,9 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-// assistantService returns the environment deploy/compose.yaml gives one of
+// mcpService returns the environment deploy/compose.yaml gives one of
 // the MCP servers, so that the test runs them as the deployment does.
-func assistantService(t *testing.T, name string) map[string]string {
+func mcpService(t *testing.T, name string) map[string]string {
 	t.Helper()
 	raw, err := os.ReadFile("../../../deploy/compose.yaml")
 	if err != nil {
@@ -42,9 +41,9 @@ func assistantService(t *testing.T, name string) map[string]string {
 	return environment
 }
 
-// startAssistantServer runs an MCP server with the deployment's settings,
+// startMCPServer runs an MCP server with the deployment's settings,
 // pointed at this test's vmauth in place of the deployment's.
-func startAssistantServer(t *testing.T, binary, service, gateway string) string {
+func startMCPServer(t *testing.T, binary, service, gateway string) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -53,7 +52,7 @@ func startAssistantServer(t *testing.T, binary, service, gateway string) string 
 	address := listener.Addr().String()
 	listener.Close()
 	home := t.TempDir()
-	environment, pointed := assistantService(t, service), 0
+	environment, pointed := mcpService(t, service), 0
 	cmd := exec.Command(binary)
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "TMPDIR=" + home}
 	for name, value := range environment {
@@ -102,13 +101,12 @@ func startAssistantServer(t *testing.T, binary, service, gateway string) string 
 	return ""
 }
 
-// TestAssistantSeesOnlyWhatThePersonMaySee runs the whole way an assistant's
-// question takes: this API's gateway, the pinned MCP servers with the
+// TestMCPSeesOnlyWhatThePersonMaySee exercises the complete request path: this API's gateway, the pinned MCP servers with the
 // deployment's settings, the pinned vmauth with deploy/vmauth.yaml, and the
 // pinned stores. It calls every tool the servers offer for a member, an
 // administrator and someone with no orchestrator, and checks whose data each
 // answer holds.
-func TestAssistantSeesOnlyWhatThePersonMaySee(t *testing.T) {
+func TestMCPSeesOnlyWhatThePersonMaySee(t *testing.T) {
 	vmauth, vmBinary, vlBinary := os.Getenv("VMAUTH_BINARY"), os.Getenv("VICTORIAMETRICS_BINARY"), os.Getenv("VICTORIALOGS_BINARY")
 	binaries := map[string]string{telemetryMetrics: os.Getenv("MCP_METRICS_BINARY"), telemetryLogs: os.Getenv("MCP_LOGS_BINARY")}
 	if vmauth == "" || vmBinary == "" || vlBinary == "" || binaries[telemetryMetrics] == "" || binaries[telemetryLogs] == "" {
@@ -131,38 +129,54 @@ func TestAssistantSeesOnlyWhatThePersonMaySee(t *testing.T) {
 		return strings.Join(named, "+")
 	}
 
+	fixture := newTestServer(t)
+	adminA(t, fixture)
+	execSQL(t, fixture.db, `INSERT INTO auth.users(id,email) VALUES($1,'c@example.invalid')`, ownerC)
+	// B represents a non-admin member. Move their test membership to A so
+	// the existing telemetry fixtures still distinguish members from admins.
+	execSQL(t, fixture.db, `UPDATE lpcc.orchestrator_memberships SET orchestrator_address=$1 WHERE user_id=$2`, orchA, ownerB)
+
 	auth := newReaderIssuer(t, nil)
-	token := func(client, metricsFilter, logsFilter string) string {
-		return auth.sign(t, auth.key, jwt.MapClaims{"iss": auth.url, "aud": "authenticated", "role": "authenticated", "sub": "person-" + metricsFilter, "client_id": client,
-			"iat": now.Add(-time.Minute).Unix(), "exp": now.Add(time.Hour).Unix(),
-			"vm_access": map[string]any{"metrics_extra_filters": []string{metricsFilter}, "logs_extra_filters": []string{logsFilter}}})
+	p := fixture.params
+	p.SupabaseURL, p.TelemetryEnabled, p.ControlCenterMCPOAuthClientID = strings.TrimSuffix(auth.url, "/auth/v1"), true, mcpClient
+	issuer := httptest.NewUnstartedServer(nil)
+	p.MCPTelemetryIssuer = "http://" + issuer.Listener.Addr().String() + mcpTelemetryPath
+	operator := New(fixture.db, p, fixture.logger)
+	issuer.Config.Handler = operator.Handler()
+	issuer.Start()
+	t.Cleanup(issuer.Close)
+
+	token := func(client, user string) string {
+		session := mcpTestSession(t, fixture, user, mcpClient)
+		return auth.sign(t, auth.key, jwt.MapClaims{
+			"iss": auth.url, "aud": operator.mcpURL(), "role": "authenticated", "sub": user, "client_id": client,
+			"session_id": session,
+			"iat":        now.Add(-time.Minute).Unix(), "exp": now.Add(time.Hour).Unix(),
+		})
 	}
-	// The filters lpcc.app_session_claims writes for each kind of person.
-	member := token(assistantClient, `{orchestrator=~"`+orchA+`"}`, `orchestrator:in("`+orchA+`")`)
-	administrator := token(assistantClient, `{__name__!=""}`, "*")
-	nobody := token(assistantClient, `{orchestrator="-"}`, `orchestrator:="-"`)
-
+	member, administrator, nobody := token(mcpClient, ownerB), token(mcpClient, ownerA), token(mcpClient, ownerC)
 	stores := &gatewayUpstream{}
-	gateway := startReadGateway(t, vmauth, map[string]string{"TELEMETRY_TOKEN_ISSUER": auth.url, "GRAFANA_OAUTH_CLIENT_ID": gatewayClient, "ASSISTANT_OAUTH_CLIENT_ID": assistantClient,
-		"TELEMETRY_METRICS_URL": stores.front(t, metricsURL), "TELEMETRY_LOGS_URL": stores.front(t, logsURL)})
+	gateway := startReadGateway(t, vmauth, map[string]string{
+		"TELEMETRY_TOKEN_ISSUER": auth.url, "GRAFANA_OAUTH_CLIENT_ID": gatewayClient,
+		"MCP_TELEMETRY_ISSUER":  p.MCPTelemetryIssuer,
+		"TELEMETRY_METRICS_URL": stores.front(t, metricsURL), "TELEMETRY_LOGS_URL": stores.front(t, logsURL),
+	})
 
-	p := testParams()
-	p.SupabaseURL, p.PublicAPIURL, p.TelemetryEnabled = strings.TrimSuffix(auth.url, "/auth/v1"), "https://api.example", true
-	p.AssistantClientID = assistantClient
-	p.AssistantMetricsURL = startAssistantServer(t, binaries[telemetryMetrics], "mcp-metrics", gateway)
-	p.AssistantLogsURL = startAssistantServer(t, binaries[telemetryLogs], "mcp-logs", gateway)
-	api := httptest.NewServer(New(nil, p, nil).PublicHandler())
+	p.MCPMetricsURL = startMCPServer(t, binaries[telemetryMetrics], "mcp-metrics", gateway)
+	p.MCPLogsURL = startMCPServer(t, binaries[telemetryLogs], "mcp-logs", gateway)
+	api := httptest.NewServer(New(fixture.db, p, fixture.logger).PublicHandler())
 	t.Cleanup(api.Close)
 
-	// ask sends one request the way an assistant does and returns the HTTP
+	// ask sends one MCP request and returns the HTTP
 	// status, the answer's text and whether the answer is an error.
 	ask := func(kind, session, method string, params any) (int, string, bool) {
 		t.Helper()
-		body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
-		req, _ := http.NewRequest("POST", api.URL+"/mcp/"+kind, bytes.NewReader(body))
+		req, err := http.NewRequest("POST", api.URL+mcpPath, strings.NewReader(mcpRPCBody(t, method, params)))
+		requireNoError(t, err)
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept", "application/json, text/event-stream")
 		req.Header.Set("Authorization", "Bearer "+session)
+		req.Header.Set("MCP-Protocol-Version", "2025-06-18")
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -188,7 +202,9 @@ func TestAssistantSeesOnlyWhatThePersonMaySee(t *testing.T) {
 			text = append(text, part.Text, part.Resource.Text)
 		}
 		for _, tool := range answer.Result.Tools {
-			text = append(text, tool.Name)
+			if name, ok := strings.CutPrefix(tool.Name, kind+"_"); ok {
+				text = append(text, name)
+			}
 		}
 		if answer.Error != nil {
 			return 200, answer.Error.Message, true
@@ -197,7 +213,7 @@ func TestAssistantSeesOnlyWhatThePersonMaySee(t *testing.T) {
 	}
 	call := func(kind, session, tool string, arguments map[string]any) (string, bool) {
 		t.Helper()
-		status, text, failed := ask(kind, session, "tools/call", map[string]any{"name": tool, "arguments": arguments})
+		status, text, failed := ask(kind, session, "tools/call", map[string]any{"name": kind + "_" + tool, "arguments": arguments})
 		if status != 200 {
 			t.Fatalf("%s %s answered %d: %s", kind, tool, status, text)
 		}
@@ -328,118 +344,65 @@ func TestAssistantSeesOnlyWhatThePersonMaySee(t *testing.T) {
 		t.Fatalf("%d of %d requests reached a store without a filter", len(requests)-filtered, len(requests))
 	}
 
-	// A token that Auth issued to Grafana is no way in for an assistant.
-	if status, text, _ := ask(telemetryMetrics, token(gatewayClient, `{__name__!=""}`, "*"), "tools/list", nil); status != 401 {
+	// The MCP endpoint rejects Grafana tokens.
+	if status, text, _ := ask(telemetryMetrics, token(gatewayClient, ownerA), "tools/list", nil); status != 401 {
 		t.Fatal("a token issued to Grafana was let through:", status, text)
 	}
 }
 
-// TestReadGatewayKeepsAssistantsAndGrafanaApart runs deploy/vmauth.yaml on the
-// pinned vmauth and checks which app's tokens it lets through, with the
-// assistants' client ID set, and with the word the Compose file gives it
-// while there are no assistants.
-//
-// The Compose file never leaves either client ID empty or out: vmauth takes an
-// empty one to mean an app whose ID is empty, and keeps the name of a value it
-// is not given at all as written in its rules.
-func TestReadGatewayKeepsAssistantsAndGrafanaApart(t *testing.T) {
-	vmauth, vmBinary, vlBinary := os.Getenv("VMAUTH_BINARY"), os.Getenv("VICTORIAMETRICS_BINARY"), os.Getenv("VICTORIALOGS_BINARY")
-	if vmauth == "" || vmBinary == "" || vlBinary == "" {
-		t.Skip("set VMAUTH_BINARY, VICTORIAMETRICS_BINARY and VICTORIALOGS_BINARY to the pinned releases")
+// TestReadGatewayKeepsMCPAndGrafanaApart exercises both issuer
+// rules on the pinned vmauth using the real deployment configuration.
+func TestReadGatewayKeepsMCPAndGrafanaApart(t *testing.T) {
+	vmauth := os.Getenv("VMAUTH_BINARY")
+	if vmauth == "" {
+		t.Skip("set VMAUTH_BINARY to the pinned release")
 	}
-	metricsURL, logsURL := startVictoria(t, vmBinary), startVictoria(t, vlBinary)
-	now := time.Now().Truncate(time.Second)
-	markers := seedReaderStores(t, metricsURL, logsURL, now)
-	auth := newReaderIssuer(t, nil)
-	// A member of orchestrator A, signed in to the app that client names. nil leaves the claim out.
-	issued := func(client any, access map[string]any) string {
-		claims := jwt.MapClaims{"iss": auth.url, "aud": "authenticated", "role": "authenticated", "sub": ownerA,
-			"iat": now.Add(-time.Minute).Unix(), "exp": now.Add(time.Hour).Unix()}
-		if client != nil {
-			claims["client_id"] = client
-		}
-		if access != nil {
-			claims["vm_access"] = access
-		}
-		return auth.sign(t, auth.key, claims)
-	}
-	metricsFilter, logsFilter := []string{`{orchestrator=~"` + orchA + `"}`}, []string{`orchestrator:in("` + orchA + `")`}
-	session := func(client any) string {
-		return issued(client, map[string]any{"metrics_extra_filters": metricsFilter, "logs_extra_filters": logsFilter})
-	}
-	// What the Compose file gives vmauth for a client ID that is not set.
-	unset := map[string]string{}
-	for _, setting := range []string{"GRAFANA_OAUTH_CLIENT_ID", "ASSISTANT_OAUTH_CLIENT_ID"} {
-		given := assistantService(t, "vmauth")[setting]
-		word, found := strings.CutPrefix(given, "${"+setting+":-")
-		word, closed := strings.CutSuffix(word, "}")
-		if !found || !closed || word == "" || strings.ContainsAny(word, "${}") {
-			t.Fatalf("the Compose file must give vmauth a word that is no client ID while %s is not set, not %q", setting, given)
-		}
-		unset[setting] = word
-	}
-	for name, c := range map[string]struct {
-		assistants string
-		lets       bool
+	grafanaAuth, mcpAuth := newReaderIssuer(t, nil), newReaderIssuer(t, nil)
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		respond(w, http.StatusOK, map[string]string{"filter": r.URL.Query().Get("extra_filters")})
+	}))
+	t.Cleanup(backend.Close)
+	gateway := startReadGateway(t, vmauth, map[string]string{
+		"TELEMETRY_TOKEN_ISSUER": grafanaAuth.url, "GRAFANA_OAUTH_CLIENT_ID": gatewayClient,
+		"MCP_TELEMETRY_ISSUER":  mcpAuth.url,
+		"TELEMETRY_METRICS_URL": backend.URL, "TELEMETRY_LOGS_URL": backend.URL,
+	})
+	metricsFilter, logsFilter := `{orchestrator=~"`+orchA+`"}`, `orchestrator:in("`+orchA+`")`
+	access := map[string]any{"metrics_extra_filters": []string{metricsFilter}, "logs_extra_filters": []string{logsFilter}}
+	for _, tc := range []struct {
+		name, aud, client string
+		issuer            *readerIssuer
+		filters           map[string]any
+		status            int
 	}{
-		"with the assistants' client ID":     {assistantClient, true},
-		"with the word that is no client ID": {unset["ASSISTANT_OAUTH_CLIENT_ID"], false},
+		{"Grafana OAuth", "authenticated", gatewayClient, grafanaAuth, access, 200},
+		{"delegated telemetry", mcpTelemetryAudience, "", mcpAuth, access, 200},
+		{"unified OAuth", "https://api.example/mcp", mcpClient, grafanaAuth, access, 401},
+		{"another issuer", mcpTelemetryAudience, "", grafanaAuth, access, 401},
+		{"another audience", "another-service", "", mcpAuth, access, 401},
+		{"missing filters", mcpTelemetryAudience, "", mcpAuth, nil, 401},
+		{"missing logs filter", mcpTelemetryAudience, "", mcpAuth, map[string]any{"metrics_extra_filters": []string{metricsFilter}}, 401},
 	} {
-		gateway := startReadGateway(t, vmauth, map[string]string{"TELEMETRY_TOKEN_ISSUER": auth.url, "GRAFANA_OAUTH_CLIENT_ID": gatewayClient,
-			"ASSISTANT_OAUTH_CLIENT_ID": c.assistants, "TELEMETRY_METRICS_URL": metricsURL, "TELEMETRY_LOGS_URL": logsURL})
-		read := func(token, path string) (int, string) {
-			req, _ := http.NewRequest("GET", gateway+path, nil)
-			req.Header.Set("Authorization", "Bearer "+token)
-			resp, err := http.DefaultClient.Do(req)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer resp.Body.Close()
-			body, _ := io.ReadAll(resp.Body)
-			var owners []string
-			for owner, marks := range markers {
-				for _, mark := range marks {
-					if bytes.Contains(body, []byte(mark)) {
-						owners = append(owners, owner)
-						break
-					}
+		t.Run(tc.name, func(t *testing.T) {
+			token := tc.issuer.sign(t, tc.issuer.key, jwt.MapClaims{
+				"iss": tc.issuer.url, "aud": tc.aud, "client_id": tc.client, "sub": ownerA,
+				"exp": time.Now().Add(time.Minute).Unix(), "vm_access": tc.filters,
+			})
+			for path, want := range map[string]string{"/metrics/api/v1/query": metricsFilter, "/logs/select/logsql/query": logsFilter} {
+				req, err := http.NewRequest("GET", gateway+path, nil)
+				requireNoError(t, err)
+				req.Header.Set("Authorization", "Bearer "+token)
+				resp, err := http.DefaultClient.Do(req)
+				requireNoError(t, err)
+				var result map[string]string
+				if tc.status == 200 {
+					requireNoError(t, json.NewDecoder(resp.Body).Decode(&result))
+				}
+				resp.Body.Close()
+				if resp.StatusCode != tc.status || (tc.status == 200 && result["filter"] != want) {
+					t.Fatalf("%s status %d, response %v", path, resp.StatusCode, result)
 				}
 			}
-			sort.Strings(owners)
-			return resp.StatusCode, strings.Join(owners, "+")
-		}
-		for _, path := range []string{"/metrics/api/v1/query?query=last_over_time(up[10m])", "/logs/select/logsql/query?query=*"} {
-			// Grafana's tokens work whatever the assistants' setting is.
-			if status, sees := read(session(gatewayClient), path); status != 200 || sees != "A" {
-				t.Fatalf("%s, a token issued to Grafana got %d and the data of %q on %s", name, status, sees, path)
-			}
-			status, sees := read(session(assistantClient), path)
-			if c.lets && (status != 200 || sees != "A") {
-				t.Fatalf("%s, a token issued to the assistants got %d and the data of %q on %s", name, status, sees, path)
-			}
-			if !c.lets && (status != 401 || sees != "") {
-				t.Fatalf("%s, a token issued to the assistants got %d and the data of %q on %s", name, status, sees, path)
-			}
-			// No setting makes a token of no app, or of another app, pass as an assistant's.
-			for app, client := range map[string]any{"no app": nil, "another app": "4c1d0a52-other",
-				"an app whose ID only contains the assistants'": "x" + assistantClient + "x", "an app whose ID only starts as the assistants'": assistantClient + "-2"} {
-				if status, sees := read(session(client), path); status != 401 || sees != "" {
-					t.Fatalf("%s, a token issued to %s got %d and the data of %q on %s", name, app, status, sees, path)
-				}
-			}
-			// An assistant's token that does not say what it may read shows nothing:
-			// vmauth adds no filter for one that is missing or empty.
-			for lack, access := range map[string]map[string]any{
-				"nothing about what it may read": nil,
-				"no metrics filter":              {"logs_extra_filters": logsFilter},
-				"no logs filter":                 {"metrics_extra_filters": metricsFilter},
-				"an empty metrics filter":        {"metrics_extra_filters": []string{""}, "logs_extra_filters": logsFilter},
-				"an empty logs filter":           {"metrics_extra_filters": metricsFilter, "logs_extra_filters": []string{""}},
-			} {
-				if status, sees := read(issued(assistantClient, access), path); status != 401 || sees != "" {
-					t.Fatalf("%s, an assistant's token with %s got %d and the data of %q on %s", name, lack, status, sees, path)
-				}
-			}
-		}
+		})
 	}
 }

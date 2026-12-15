@@ -54,6 +54,9 @@ func serve(ctx context.Context, p controlplane.Params) error {
 	if err := app.ConfigureMode(ctx); err != nil {
 		return fmt.Errorf("initialize Control Center mode: %w", err)
 	}
+	if err := app.ConfigureMCP(ctx); err != nil {
+		return fmt.Errorf("initialize MCP: %w", err)
+	}
 	if err := app.ConfigureDiscovery(); err != nil {
 		return fmt.Errorf("initialize fleet discovery: %w", err)
 	}

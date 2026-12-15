@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { ArrowRight, ShieldCheck } from 'lucide-react'
+import type { MCPConfig } from './mcp-access'
 
 // The sign-in service sends a person here when another app, such as Grafana,
 // asks to sign them in with their console account.
@@ -28,8 +29,8 @@ function destination(raw: string) {
 // What an app may ask to learn about the person, in the sign-in service's own
 // terms, and how this page says it. "openid" asks for nothing beyond the fact
 // that the person signed in. "offline_access" asks to stay signed in, which
-// the sign-in service lets every app do, with or without it; AI assistants
-// ask for it by name.
+// the sign-in service lets every app do, with or without it; MCP clients
+// may ask for it by name.
 const disclosures = new Map([
   ['openid', ''],
   ['offline_access', ''],
@@ -53,9 +54,9 @@ function sentence(items: string[]) {
   return items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`
 }
 
-type Request = { app: string; host: string; email: string; learns: string[] }
+type Request = { app: string; host: string; email: string; learns: string[]; isMCP: boolean }
 
-export function AppAccess({ client, request }: { client: SupabaseClient; request: string }) {
+export function AppAccess({ client, request, mcp }: { client: SupabaseClient; request: string; mcp?: MCPConfig }) {
   const [details, setDetails] = useState<Request | null>(null)
   const [problem, setProblem] = useState(request ? '' : 'This sign-in link is incomplete. Go back to the app and start again.')
   const [busy, setBusy] = useState(false)
@@ -82,10 +83,10 @@ export function AppAccess({ client, request }: { client: SupabaseClient; request
       if (!back) { setProblem('This app asks to be opened at an address this console will not open.'); return }
       const disclosed = learns(data.scope ?? '')
       if (!disclosed) { setProblem('This app asks for something this console cannot explain, so it will not ask you to agree. Go back to the app and start again.'); return }
-      setDetails({ app: data.client.name || 'An app', host: back.host, email: data.user.email, learns: disclosed })
+      setDetails({ app: data.client.name || 'An app', host: back.host, email: data.user.email, learns: disclosed, isMCP: data.client.id === mcp?.client_id })
     })
     return () => { active = false }
-  }, [client, request])
+  }, [client, request, mcp])
 
   async function decide(allow: boolean) {
     setBusy(true); setProblem('')
@@ -101,7 +102,8 @@ export function AppAccess({ client, request }: { client: SupabaseClient; request
       <div className="small-icon"><ShieldCheck size={21} /></div>
       {details && !leaving ? <>
         <h2>Sign in to {details.app}?</h2>
-        <p className="muted auth-description">{details.app} is asking to sign you in with your Control Center account, {details.email}.{details.learns.length > 0 && ` It will see ${sentence(details.learns)}.`} It can read the metrics and logs of your orchestrators.</p>
+        <p className="muted auth-description">{details.app} is asking to sign you in with your Control Center account, {details.email}.{details.learns.length > 0 && ` It will see ${sentence(details.learns)}.`}{!details.isMCP && ' It can read the metrics and logs of your orchestrators.'}</p>
+        {details.isMCP && <p className="muted auth-description">It can list orchestrators you belong to, see member email addresses, check machine status, and change app policy. Denying an app can stop it on your machines.{mcp?.telemetry_enabled && " It can also read metrics and logs using your Grafana permissions, including fleet-wide access for administrators."}</p>}
         <p className="muted auth-description">You will go back to <strong>{details.host}</strong>.</p>
         {problem && <div className="notice error" role="alert">{problem}</div>}
         <button className="button primary" onClick={() => decide(true)} disabled={busy}>{busy ? 'Please wait…' : 'Allow'}<ArrowRight size={17} /></button>

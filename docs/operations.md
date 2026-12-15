@@ -5,16 +5,16 @@ For production Compose, registry, UI, and bootstrap releases, see [production de
 ## Initial setup
 
 1. Copy `api/config.example.toml` to `api/config.toml` and create its secret files.
-2. Publish the Runtime image and set `RuntimeImage` to its digest ([Runtime prerequisites](../runtime/README.md#prerequisites)).
-3. In [Supabase](https://supabase.com/dashboard), enable sign-in methods and allow redirect URL `http://localhost:5173/auth/callback`.
+2. Publish the Runtime image and set `RuntimeImage` to its digest. [Runtime prerequisites](../runtime/README.md#prerequisites)
+3. In your Supabase project's authentication settings, enable sign-in methods, enable the OAuth server when connecting apps, and allow the redirect URL `http://localhost:5173/auth/callback`.
 
-Authentication and the database must use the same trusted Supabase project. `make api` loads `api/config.toml`.
+Supabase Auth and the database must belong to the same trusted project. `make api` loads `api/config.toml`.
 
-If the project's OAuth server lets other apps sign people in with their console account, Supabase issues those apps a session of the person's, marked with the app's client ID. The API and the secrets service refuse such sessions (`403` `app_session_refused`, and `401` from the secrets service), so another app can never act in the console for the person.
+When someone signs in to another app with a console account, Supabase Auth issues a session with that app's client ID. The REST API rejects those sessions with `403` `app_session_refused`, and the secrets service rejects them with `401`. Control Center MCP uses a dedicated OAuth client and tokens for the unified `/mcp` endpoint. [Control Center MCP](mcp.md)
 
-Once other apps sign people in, set `lpcc.app_session_claims` as the project's Custom Access Token hook (**Authentication → Hooks**, a Postgres function in schema `lpcc`). It leaves the console's own sessions untouched. To a session issued to another app it adds the person's Grafana role (`grafana_role`) and what they may read from the telemetry stores (`vm_access`): administrators read everything, members read their orchestrators, and anyone else reads nothing. Switch the hook off before rolling its migration back: while the hook names a function that does not exist, nobody can sign in.
+Once other apps sign people in, configure `lpcc.app_session_claims` as the Supabase project's Custom Access Token hook under **Authentication → Hooks** (a Postgres function in schema `lpcc`). The hook binds Control Center MCP tokens to the unified `/mcp` endpoint. For other app sessions, it adds the person's Grafana role (`grafana_role`) and telemetry filters (`vm_access`). Administrators can read all telemetry, and members can read telemetry for their orchestrators. Switch the hook off before rolling back the migration that introduced it, because Auth requires the configured hook to issue tokens.
 
-The console is where a person agrees to such a sign-in: set the OAuth server's authorization path to `/oauth/consent`. The page names the app and where the person will be sent, and it follows the sign-in service only to an HTTPS address or to a helper on the person's own computer. A console built with `VITE_CONTROLCENTER_GRAFANA_URL` links each orchestrator and machine to its Grafana dashboards.
+Set the Supabase OAuth server's authorization path to `/oauth/consent` so people approve app sign-ins in the console. The consent page names the app and its redirect destination, and it follows Supabase Auth only to an HTTPS address or to a helper on the person's own computer. Building the console with `VITE_CONTROLCENTER_GRAFANA_URL` links each orchestrator and machine to its Grafana dashboards.
 
 ## Manage orchestrators and members
 
@@ -70,7 +70,7 @@ Ownership migrations need fresh Control Center and secrets databases and refuse 
 
 ## Manage administrator access
 
-Enable **Confirm Email** in Supabase (**Authentication → Sign In / Providers → Email**) and verify admin emails. Admins initiate signup themselves and ignore unsolicited confirmations. Losing email confirmation blocks new grants while active admins remain.
+In the sign-in project's settings, open **Authentication → Sign In / Providers → Email** and enable **Confirm Email**. Verify administrator email addresses. Admins initiate signup themselves and ignore unsolicited confirmations. Losing email confirmation blocks new grants while active admins remain.
 
 `DefaultAdminEmail` (`DEFAULT_ADMIN_EMAIL`) seeds one pending grant only when zero active grants exist. Recipients claim grants by signing in with a confirmed account. Use **Administration** to grant by exact email or revoke another admin.
 

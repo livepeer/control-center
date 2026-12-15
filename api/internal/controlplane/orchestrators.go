@@ -69,11 +69,15 @@ func member(ctx context.Context, q rowQuerier, user, address string) (bool, erro
 }
 
 func (s *Server) orchestrator(r *http.Request, user string) (string, error) {
-	address, err := protocol.OrchestratorAddress(r.URL.Query().Get("orchestrator_address"))
+	return s.requireOrchestrator(r.Context(), user, r.URL.Query().Get("orchestrator_address"))
+}
+
+func (s *Server) requireOrchestrator(ctx context.Context, user, raw string) (string, error) {
+	address, err := protocol.OrchestratorAddress(raw)
 	if err != nil {
 		return "", problem(400, "invalid_orchestrator", "Choose an orchestrator.")
 	}
-	yes, err := member(r.Context(), s.db, user, address)
+	yes, err := member(ctx, s.db, user, address)
 	if err != nil {
 		return "", err
 	}
@@ -89,30 +93,34 @@ func (s *Server) listOrchestrators(w http.ResponseWriter, r *http.Request) {
 		s.respondError(w, err)
 		return
 	}
-	rows, err := s.db.QueryContext(r.Context(), `SELECT o.address,COALESCE(o.display_name,'') FROM lpcc.orchestrators o JOIN lpcc.orchestrator_memberships m ON m.orchestrator_address=o.address JOIN auth.users u ON u.id=m.user_id WHERE m.user_id=$1 AND u.deleted_at IS NULL AND o.retirement_requested_at IS NULL ORDER BY o.address`, u.ID)
+	result, err := s.userOrchestrators(r.Context(), u.ID)
 	if err != nil {
 		s.respondError(w, err)
 		return
 	}
-	defer rows.Close()
-	type orchestrator struct {
-		Address     string `json:"address"`
-		DisplayName string `json:"display_name"`
+	respond(w, 200, map[string]any{"orchestrators": result})
+}
+
+type operatorOrchestrator struct {
+	Address     string `json:"address"`
+	DisplayName string `json:"display_name"`
+}
+
+func (s *Server) userOrchestrators(ctx context.Context, user string) ([]operatorOrchestrator, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT o.address,COALESCE(o.display_name,'') FROM lpcc.orchestrators o JOIN lpcc.orchestrator_memberships m ON m.orchestrator_address=o.address JOIN auth.users u ON u.id=m.user_id WHERE m.user_id=$1 AND u.deleted_at IS NULL AND o.retirement_requested_at IS NULL ORDER BY o.address`, user)
+	if err != nil {
+		return nil, err
 	}
-	result := []orchestrator{}
+	defer rows.Close()
+	result := []operatorOrchestrator{}
 	for rows.Next() {
-		var o orchestrator
+		var o operatorOrchestrator
 		if err = rows.Scan(&o.Address, &o.DisplayName); err != nil {
-			s.respondError(w, err)
-			return
+			return nil, err
 		}
 		result = append(result, o)
 	}
-	if err = rows.Err(); err != nil {
-		s.respondError(w, err)
-		return
-	}
-	respond(w, 200, map[string]any{"orchestrators": result})
+	return result, rows.Err()
 }
 
 func (s *Server) orchestratorMembership(w http.ResponseWriter, r *http.Request) {

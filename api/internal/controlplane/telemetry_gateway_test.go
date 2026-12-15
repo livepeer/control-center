@@ -113,7 +113,7 @@ func TestReadGatewayShowsEachReaderTheirOwnData(t *testing.T) {
 	administrator := everything(key, nil)
 
 	upstream := &gatewayUpstream{}
-	gateway := startReadGateway(t, vmauth, map[string]string{"TELEMETRY_TOKEN_ISSUER": issuer, "GRAFANA_OAUTH_CLIENT_ID": gatewayClient, "ASSISTANT_OAUTH_CLIENT_ID": "not-configured",
+	gateway := startReadGateway(t, vmauth, map[string]string{"TELEMETRY_TOKEN_ISSUER": issuer, "GRAFANA_OAUTH_CLIENT_ID": gatewayClient, "MCP_TELEMETRY_ISSUER": "http://127.0.0.1:1",
 		"TELEMETRY_METRICS_URL": upstream.front(t, metricsURL), "TELEMETRY_LOGS_URL": upstream.front(t, logsURL)})
 
 	// read sends one request and reports its status and, for an answer with

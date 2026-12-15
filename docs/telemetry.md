@@ -109,31 +109,14 @@ Grafana provisions read-only dashboards from `deploy/grafana/dashboards` into **
 | **Machine logs** | Logs filtered by machine, source, and regex |
 | **Apps and sessions** | Calls, failed calls and latency by orchestrator; Node app calls, failures, latency, load, sessions, runner requests, payments and runners by app and runner; the Node's runner and session events; a **Session ID** lookup |
 | **Telemetry pipeline** | Ingest rates/rejections, relay errors, token expiry, buffers, storage size |
-| **Secrets host** | The operator secrets service on its own host: health, requests, errors and latency by route, calls to Supabase, Control Center and Vault, dependency checks, Vault token TTL, enrollment grants, clean-up, tunnel connections, backups, host CPU/memory/disk; its logs: volume, errors and warnings, SSH logins, and a filterable log view ([below](#secrets-host-telemetry)) |
+| **Secrets host** | The operator secrets service on its own host: health, requests, errors and latency by route, calls to the sign-in service, Control Center and Vault, dependency checks, Vault token TTL, enrollment grants, clean-up, tunnel connections, backups, host CPU/memory/disk; its logs: volume, errors and warnings, SSH logins, and a filterable log view ([below](#secrets-host-telemetry)) |
 
 **Apps and sessions** is filterable by app and runner too, and **Machine detail** links to it. Its **By orchestrator** row compares the selected orchestrators side by side; operators see the same measures for their own orchestrator in the console's [app performance](#app-performance). Its panels use the Node's own metrics and logs; Node metrics never carry session IDs, so a session is traced through logs:
 
 - **Node events** parses the Node's log lines (`unpack_logfmt`) and keeps `runner_*`, `session_*`, `proxy_*` and `payment_*` events, plus `payment` events that did not succeed.
 - **Session lookup** shows every log line on the selected machines that contains the entered session ID: Node lines, app output while `TelemetryAppLogsEnabled` is on, host logs and Kubernetes events. The Node logs a session's end and its failures, not each stage of a job.
 
-
-## AI assistants
-
-Where an administrator has switched it on, you can connect an AI assistant that speaks the Model Context Protocol (MCP) and ask it about your machines in your own words. It queries the same metrics and logs as Grafana and sees what you see there: an administrator's assistant reads every machine, a member's reads the machines of their orchestrators.
-
-There are two addresses, one for metrics and one for logs. Add either or both:
-
-- `<API address>/mcp/metrics`
-- `<API address>/mcp/logs`
-
-On your orchestrator's page, **Connect an AI assistant** shows both addresses, the client ID to enter with them and the commands for Claude Code.
-
-- **Claude on the web, desktop and mobile:** add a custom connector with the address, choose your own OAuth client and enter the client ID. Leave the secret blank.
-- **Claude Code:** `claude mcp add --transport http --client-id <client ID> --callback-port 3118 livepeer-metrics <API address>/mcp/metrics`, and the same for logs under another name.
-
-When you connect, the console asks you to sign in and to allow the assistant. The assistant can only read. It cannot change anything in Control Center, and the console and the secrets service refuse its token.
-
-Operators set this up as [assistant access](../deploy/README.md#assistant-access) describes.
+Query telemetry with [Control Center MCP](mcp.md).
 
 ## Secrets host telemetry
 
