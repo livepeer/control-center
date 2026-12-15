@@ -492,6 +492,40 @@ python3 -c 'import os; assert "LIVEPEER_ENROLLMENT_TOKEN" not in os.environ; ass
             self.assertFalse((self.root / 'new').exists())
             self.assertNotIn('header.payload.signature', result.stderr)
 
+    @staticmethod
+    def pinned(name):
+        # The one line that tools/upstream-check.py reads a pin from, as it reads it.
+        found = re.findall(rf"^{name}='([^']*)'(?:[ \t]+#.*)?$", SCRIPT.read_text(), re.M)
+        if len(found) != 1:
+            raise AssertionError(f'{name}: expected one line, found {found}')
+        return found[0]
+
+    def test_pins_are_the_lines_that_upstream_check_reads(self):
+        # Setting a pin again, as FLUX_COMPONENTS+=',helm-controller' would,
+        # installs what tools/upstream-check.py does not check.
+        names = ('K3S_VERSION', 'FLUX_VERSION', 'FLUX_COMPONENTS', 'GVISOR_VERSION')
+        result = self.shell("printf '%s\\n' " + ' '.join(f'"${name}"' for name in names))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [self.pinned(name) for name in names])
+
+    def test_flux_installs_exactly_the_listed_components(self):
+        # tools/upstream-check.py checks the controllers in FLUX_COMPONENTS for
+        # advisories. Any other flag, such as --components-extra, --manifests or
+        # --registry, or another value set on the way, could install something
+        # that it does not read.
+        (self.root / 'bin').mkdir()
+        (self.root / 'manifests/flux').mkdir(parents=True)
+        flux = self.root / 'bin/flux'
+        flux.write_text('#!/usr/bin/env bash\nprintf \'%s\\0\' "$@" > "${0%/bin/flux}/flux-arguments"\necho \'kind: List\'\n')
+        flux.chmod(0o755)
+        result = self.shell('INSTALL_DIR="$1"\nkube() { :; }\napply_flux\n', str(self.root))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        components = self.pinned('FLUX_COMPONENTS')
+        self.assertRegex(components, r'^[a-z-]+(,[a-z-]+)*$')
+        self.assertEqual((self.root / 'flux-arguments').read_text().split('\0'),
+                         ['install', '--version', self.pinned('FLUX_VERSION'), '--components', components, '--export', ''])
+        self.assertEqual((self.root / 'manifests/flux/flux.yaml').read_text(), 'kind: List\n')
+
 
 class EnrollmentHTTPTests(TempTest):
     shell = ShellTests.shell

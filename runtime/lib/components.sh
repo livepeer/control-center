@@ -126,7 +126,7 @@ install_components() {
 
 apply_flux() {
   "$INSTALL_DIR/bin/flux" install --version "$FLUX_VERSION" \
-    --components source-controller,kustomize-controller --export > "$INSTALL_DIR/manifests/flux/flux.yaml"
+    --components "$FLUX_COMPONENTS" --export > "$INSTALL_DIR/manifests/flux/flux.yaml"
   kube apply --server-side --field-manager=livepeer-bootstrap -k "$INSTALL_DIR/manifests/flux"
   kube wait --for=condition=Established crd/externalartifacts.source.toolkit.fluxcd.io --timeout=120s
   kube -n flux-system rollout status deployment/source-controller --timeout=300s

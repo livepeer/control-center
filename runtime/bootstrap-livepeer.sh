@@ -9,6 +9,8 @@ set -Eeuo pipefail
 
 K3S_VERSION='v1.37.3+k3s1'
 FLUX_VERSION='v2.10.1'
+# The Flux controllers that apply_flux installs; tools/upstream-check.py reads this list.
+FLUX_COMPONENTS='source-controller,kustomize-controller'
 GVISOR_VERSION='release-20261207.2'
 INSTALL_DIR='/opt/livepeer'
 CHECK_ONLY=0
