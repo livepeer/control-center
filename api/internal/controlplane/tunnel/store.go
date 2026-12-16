@@ -338,8 +338,8 @@ func (s *Manager) Metrics(ctx context.Context) string {
 
 const secureRuntimeReport = `r.component='runtime' AND r.credential_version=m.credential_version AND m.tunnel_eligible
  AND report->>'https'='true' AND received_at>now()-make_interval(secs=>$1) AND (report->>'report_version')::int=1
- AND COALESCE((report->>'clock_uncertain')::boolean,false)=false AND (report->>'observed_at')::timestamptz>now()-make_interval(secs=>$1)
- AND (report->>'observed_at')::timestamptz<=now()+interval '5 seconds'`
+ AND COALESCE((report->>'clock_uncertain')::boolean,false)=false AND COALESCE(observation->>'observed_at',report->>'observed_at')::timestamptz>now()-make_interval(secs=>$1)
+ AND COALESCE(observation->>'observed_at',report->>'observed_at')::timestamptz<=now()+interval '5 seconds'`
 
 func (s *Manager) SecureRuntime(ctx context.Context, m Machine) (bool, error) {
 	var yes bool

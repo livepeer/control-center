@@ -187,7 +187,7 @@ func currentReport(t *testing.T, s *Server, node string, report machineconfig.Re
 	report.ReportVersion = 1
 	report.ObservedAt = time.Now().UTC()
 	var previous uint64
-	err := s.db.QueryRow(`SELECT COALESCE((report->>'sequence')::numeric,0) FROM lpcc.machine_reports WHERE node_id=$1 AND component=$2`, node, report.Component).Scan(&previous)
+	err := s.db.QueryRow(`SELECT COALESCE((observation->>'sequence')::numeric,(report->>'sequence')::numeric,0) FROM lpcc.machine_reports WHERE node_id=$1 AND component=$2`, node, report.Component).Scan(&previous)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		t.Fatal(err)
 	}

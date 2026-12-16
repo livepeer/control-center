@@ -938,14 +938,16 @@ func TestOnchainReportDoesNotBlockRetirementAfterGrantRevocation(t *testing.T) {
 	}
 }
 
-func TestOnchainReportChecksClockAcrossGrantWait(t *testing.T) {
+func TestOnchainReportChecksClockAcrossDatabaseWait(t *testing.T) {
 	for _, test := range []struct {
 		name           string
 		observedOffset time.Duration
 		clockUncertain bool
+		rolloutWait    bool
 	}{
 		{name: "expired"},
 		{name: "future-dated", observedOffset: 7 * time.Second, clockUncertain: true},
+		{name: "future-dated before rollout read", observedOffset: 7 * time.Second, clockUncertain: true, rolloutWait: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			s, _, c := onchainMachine(t)
@@ -955,16 +957,23 @@ func TestOnchainReportChecksClockAcrossGrantWait(t *testing.T) {
 			issueReportGrant(t, s, c, "a")
 			grant := issueReportGrant(t, s, c, "b")
 			meta := onchainMetadata(t, s, node)
-			gate := holdReportLock(t, s, `SELECT 1 FROM lpcc.onchain_grants WHERE grant_id=$1 FOR UPDATE`, grant.GrantID)
+			var gate *sql.Tx
+			waitingQuery := "SELECT issued_sequence,ready_at IS NULL FROM lpcc.onchain_grants%"
+			if test.rolloutWait {
+				gate = holdReportLock(t, s, `LOCK TABLE lpcc.machine_states IN ACCESS EXCLUSIVE MODE`)
+				waitingQuery = "%LEFT JOIN lpcc.machine_states s USING(node_id)%"
+			} else {
+				gate = holdReportLock(t, s, `SELECT 1 FROM lpcc.onchain_grants WHERE grant_id=$1 FOR UPDATE`, grant.GrantID)
+			}
 			report := onchainAdmissionReport(meta, grant)
 			releaseAt := report.ObservedAt.Add(s.params.TunnelStatusTTL)
 			report.ObservedAt = report.ObservedAt.Add(test.observedOffset)
 			done := make(chan *httptest.ResponseRecorder, 1)
 			go func() { done <- request(t, s, "POST", "/v1/nodes/"+node+"/status", c["token"], report) }()
-			waitForStateLock(t, s, "SELECT issued_sequence,ready_at IS NULL FROM lpcc.onchain_grants%", 1)
+			waitForStateLock(t, s, waitingQuery, 1)
 			untilRelease := time.Until(releaseAt)
 			if untilRelease <= 0 {
-				t.Fatal("report crossed the clock threshold before reaching the grant wait")
+				t.Fatal("report crossed the clock threshold before reaching the database wait")
 			}
 			time.Sleep(untilRelease + time.Millisecond)
 			requireNoError(t, gate.Commit())

@@ -183,9 +183,18 @@ func TestAppSessionClaimsPrivileges(t *testing.T) {
 		if execute, _ := can(role); execute {
 			t.Fatal("a browser role can run the function", role)
 		}
-		var reportFence bool
-		if err := db.QueryRow(`SELECT has_function_privilege($1,'lpcc.fence_machine_report(text,text,bigint,boolean,boolean,boolean)','EXECUTE')`, role).Scan(&reportFence); err != nil || reportFence {
-			t.Fatal("report fence access", role, reportFence, err)
+		for _, function := range []string{
+			"lpcc.fence_machine_report(text,text,bigint,boolean,boolean,boolean)",
+			"lpcc.fence_machine_report_row(text,text,bigint,boolean,boolean,boolean)",
+			"lpcc.replace_report_observation()",
+			"lpcc.record_machine_contact(text)",
+			"lpcc.write_machine_report(text,text,bigint,bigint,boolean,jsonb,boolean)",
+			"lpcc.record_active_machine_report(text,text,bigint,bigint,jsonb,jsonb,boolean)",
+		} {
+			var executable bool
+			if err := db.QueryRow(`SELECT has_function_privilege($1,$2,'EXECUTE')`, role, function).Scan(&executable); err != nil || executable {
+				t.Fatal("machine report function access", role, function, executable, err)
+			}
 		}
 	}
 	if execute, schema := can("supabase_auth_admin"); !execute || !schema {
