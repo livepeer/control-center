@@ -28,8 +28,6 @@ Only fresh discovery matching current source and credentials verifies membership
 
 ## Diagnose failures
 
-Start at the first unresolved stage and compare generation, identity, and observation time.
-
 | Symptom | Check |
 | --- | --- |
 | App input fails to reach the machine | Delivery errors and Runtime adapter logs (retained last-good input keeps original identity) |
