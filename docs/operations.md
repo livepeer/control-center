@@ -121,5 +121,3 @@ The API's `/metrics` also reports the database connection pool (`control_db_*`) 
 Machine removal can leave pending tickets unredeemed, and forced removal revokes submission grants and stops Node early. Keep consistent backups of `/data/onchain.sqlite` with sidecars, plus separate redeemer DB and wallet backups. Recipient, chain, and controller stay immutable across re-enrollment.
 
 Private endpoints need exact `IP:port` `rpc_grants` and `redeemer_grants` for the orchestrator only (apps receive zero RPC or redemption grants or credentials). Losing onchain readiness keeps the private Node Service reachable for management and cleanup.
-
-To roll back migration 020, stop the upgraded API replicas, run the migration downgrade with the upgraded binary, then start the older API. The downgrade preserves the latest observation in each stored report.
