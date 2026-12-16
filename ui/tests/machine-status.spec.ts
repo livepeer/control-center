@@ -18,17 +18,16 @@ const machine = { node_id: node, hostname: 'worker-status', k3s_version: 'v1.37.
 
 function evidence(): MachineObservation {
   const stamp = new Date().toISOString(), expires = new Date(Date.now() + 120000).toISOString()
-  const stage = { generation: 1, apps_digest: digest, artifact_digest: digest }
-  return { node_id: node, hostname: machine.hostname, lifecycle: 'active', rollout_generation: 1, requested: { generation: 2 }, delivered: stage, delivered_at: stamp, assignments_omitted: false, server_time: stamp,
+  return { node_id: node, hostname: machine.hostname, lifecycle: 'active', requested: { generation: 2 }, delivered: { generation: 1, apps_digest: digest }, assignments_omitted: false, server_time: stamp,
     components: [
-      { component: 'runtime', generation: 1, observed_at: stamp, received_at: stamp, expires_at: expires, fresh: true, current: true, ready: true, reason: 'ready', clock_uncertain: false, downloaded: stage, downloaded_at: stamp },
-      { component: 'runner', generation: 1, observed_at: stamp, received_at: stamp, expires_at: expires, fresh: true, current: true, ready: true, reason: 'ready', clock_uncertain: false, apps: { owner_recreated_at: '0001-01-01T00:00:00Z', desired_generation: 1, desired_digest: digest, staged: stage, published: stage, applied: stage, instances_total: 1, instances_omitted: 0, assignments: [{ revision_id: revision, generation: 1, activation_generation: 1, instances: 1, ready: 1, registered: 1, cleanup_pending: 0, node_expires_at: expires, probe_expires_at: expires }], instances: [{ revision_id: revision, generation: 1, activation_generation: 1, instance_id: 'instance-preserved', pod_uid: 'pod-preserved', runner_id: 'runner-preserved', app_id: 'app-preserved', phase: 'running', ready: true, registered: true, capacity: 4, sessions: 2, node_observed_at: stamp, node_expires_at: expires, startup_deadline: expires, probe: { observed_at: stamp, due_at: expires, expires_at: expires, success: true, failures: 0, started: true } }] } },
-      { component: 'app-reconciler', observer_id: 'reconciler-process-1', observer_started_at: stamp, generation: 1, observed_at: stamp, received_at: stamp, expires_at: expires, fresh: true, current: true, ready: true, reason: 'ready', clock_uncertain: false },
-      { component: 'connector', generation: 1, observed_at: stamp, received_at: stamp, expires_at: expires, connector_observed_at: stamp, connector_expires_at: expires, fresh: true, current: true, ready: true, reason: 'ready', clock_uncertain: false },
+      { component: 'runtime', observed_at: stamp, received_at: stamp, expires_at: expires, fresh: true, current: true, ready: true, reason: 'ready', clock_uncertain: false },
+      { component: 'runner', observed_at: stamp, received_at: stamp, expires_at: expires, fresh: true, current: true, ready: true, reason: 'ready', clock_uncertain: false, apps: { owner_recreated_at: '0001-01-01T00:00:00Z', desired_generation: 1, desired_digest: digest, instances_total: 1, instances_omitted: 0, assignments: [{ revision_id: revision, generation: 1, activation_generation: 1, instances: 1, ready: 1, registered: 1, cleanup_pending: 0, node_expires_at: expires, probe_expires_at: expires }], instances: [{ revision_id: revision, generation: 1, activation_generation: 1, instance_id: 'instance-preserved', pod_uid: 'pod-preserved', runner_id: 'runner-preserved', app_id: 'app-preserved', phase: 'running', ready: true, registered: true, capacity: 4, sessions: 2, node_observed_at: stamp, node_expires_at: expires, startup_deadline: expires, probe: { observed_at: stamp, due_at: expires, expires_at: expires, success: true, failures: 0, started: true } }] } },
+      { component: 'app-reconciler', observer_id: 'reconciler-process-1', observer_started_at: stamp, observed_at: stamp, received_at: stamp, expires_at: expires, fresh: true, current: true, ready: true, reason: 'ready', clock_uncertain: false },
+      { component: 'connector', observed_at: stamp, received_at: stamp, expires_at: expires, connector_observed_at: stamp, connector_expires_at: expires, fresh: true, current: true, ready: true, reason: 'ready', clock_uncertain: false },
     ],
     assignments: [{ revision_id: revision, digest, name: 'whoami', version: '1', revision: 1, generation: 1, activation_generation: 1, desired: 'present', replicas: 1, start_allowed: true, completed_at: stamp, health: { type: 'http', interval: '5s', timeout: '2s', failure_threshold: 3 } }],
     tunnel: { enabled: true, ready: true, reason: 'ready', verified_at: stamp, expires_at: expires, cleanup_complete: false }, discovery_enabled: true, discovery_initialized: true, discovery_selection_stale: false, discovery_selection_expires_at: expires,
-    discovery_source: { state: 'fresh', selection_reason: 'selected', stale: false, expires_at: expires, failures: 0, last_success: stamp, transport_outcome: 'response_received', publication_blocked: false }, membership: { 'instance-preserved': { state: 'present', queried_at: stamp, observed_at: stamp, expires_at: expires } }, external_reachability: 'unverified' }
+    discovery_source: { state: 'fresh', selection_reason: 'selected', stale: false, expires_at: expires, failures: 0, last_success: stamp, transport_outcome: 'response_received', publication_blocked: false }, membership: { 'instance-preserved': { state: 'present', queried_at: stamp, observed_at: stamp, expires_at: expires } } }
 }
 
 async function mockMachines(page: Page, { admin = false, reportState = 'observed', terminal = false, signedIn = true } = {}) {
@@ -88,7 +87,7 @@ function runtimeStatusAction(page: Page, admin: boolean) {
 async function openRuntimeStatus(page: Page, admin: boolean) {
   await runtimeStatusAction(page, admin).click()
   await expect(page.getByRole('heading', { name: 'Runtime status on worker-status' })).toBeVisible()
-  await expect(page.getByText('External app reachability: unverified.', { exact: false })).toBeVisible()
+  await expect(page.getByRole('region', { name: 'Work readiness' })).toBeVisible()
 }
 
 function readyEvidence(validForMS: number): ReadinessEvidence {
@@ -296,11 +295,11 @@ for (const admin of [false, true]) test(`${admin ? 'administrator' : 'owner'} se
   await expect(title).toHaveText('Not ready to receive work')
 })
 
-for (const admin of [false, true]) test(`${admin ? 'administrator' : 'owner'} sees distinct rollout and configured-health evidence`, async ({ page }, info) => {
+for (const admin of [false, true]) test(`${admin ? 'administrator' : 'owner'} sees reconciliation and configured health as separate signals`, async ({ page }, info) => {
   await setup(page, admin)
   const panel = page.getByRole('region', { name: 'Runtime status for worker-status' })
-  await expect(panel.getByText('App generation 2', { exact: true })).toBeVisible()
   await expect(panel.getByText('Resource reconciliation confirmed', { exact: false })).toBeVisible()
+  await expect(panel.getByText('Configured health: Unverified / stale', { exact: false })).toBeVisible()
   await expect(panel.getByText('HTTP readiness · every 5s · timeout 2s · 3 failures', { exact: false })).toBeVisible()
   await panel.getByText('Instance evidence and correlation (1)').click()
   await expect(panel.getByText('Present in published inventory', { exact: false })).toBeVisible()
@@ -311,7 +310,7 @@ for (const admin of [false, true]) test(`${admin ? 'administrator' : 'owner'} se
   await page.screenshot({ path: info.outputPath('runtime-status.png'), fullPage: true })
 })
 
-for (const admin of [false, true]) test(`${admin ? 'administrator' : 'owner'} sees work blockers before rollout details`, async ({ page }, info) => {
+for (const admin of [false, true]) test(`${admin ? 'administrator' : 'owner'} sees work blockers before component details`, async ({ page }, info) => {
   const state = await setup(page, admin, 'observed', false, false)
   const row = page.getByRole('row').filter({ hasText: 'worker-status' })
   await expect(row.getByText('Readiness unverified', { exact: true })).toBeVisible()
@@ -330,8 +329,9 @@ for (const admin of [false, true]) test(`${admin ? 'administrator' : 'owner'} se
   await expect(summary.getByRole('listitem').filter({ hasText: 'Apps' }).first()).toContainText('No apps assigned')
   await expect(summary.getByRole('listitem').filter({ hasText: 'Discovery inventory' })).toContainText('This node is excluded from fleet discovery')
   const summaryBox = await summary.boundingBox()
-  const artifactBox = await page.getByText('Requested', { exact: true }).boundingBox()
-  expect(summaryBox!.y + summaryBox!.height).toBeLessThan(artifactBox!.y)
+  const componentTable = page.getByRole('table').filter({ has: page.getByRole('columnheader', { name: 'COMPONENT', exact: true }) })
+  const componentBox = await componentTable.boundingBox()
+  expect(summaryBox!.y + summaryBox!.height).toBeLessThan(componentBox!.y)
   await summary.screenshot({ path: info.outputPath('work-readiness.png') })
   if (!admin) {
     await page.setViewportSize({ width: 390, height: 844 })
@@ -551,13 +551,15 @@ for (const admin of [false, true]) test(`${admin ? 'administrator' : 'owner'} ca
   await expect(page.getByRole('button', { name: 'Assign selected revision', exact: true })).toHaveCount(0)
 })
 
-test('onchain readiness stays separate from remote handoff', async ({ page }) => {
-  await page.clock.install()
-  const state = await setup(page, false)
-  state.view.onchain = { desired: { mode: 'onchain', generation: 3, recipient: `0x${'2'.repeat(40)}`, network: 'custom' }, delivered_generation: 3 }
-  state.view.components[0].onchain = { generation: 3, mode: 'onchain', applied: true, ready: true, handoff: 'degraded' }
-  await page.clock.fastForward(5100)
-  await expect(page.getByRole('region', { name: 'Onchain operation' })).toContainText('Local onchain admission: ready')
-  await expect(page.getByRole('region', { name: 'Onchain operation' })).toContainText('Remote handoff: degraded')
+test('configured onchain address accompanies the machine label and admission appears in work readiness', async ({ page }) => {
+  const state = await setup(page, false, 'observed', false, false)
+  state.view.onchain = { desired: { recipient: otherAddress } }
+  state.view.readiness_evidence = { ...readyEvidence(120000), onchain: { state: 'ready', valid_for_ms: 120000 } }
+  await openRuntimeStatus(page, false)
 
+  const status = page.getByRole('region', { name: 'Runtime status for worker-status' })
+  const identifiers = status.getByText(node, { exact: true }).locator('..')
+  await expect(identifiers.getByText(`Onchain address ${otherAddress}`, { exact: true })).toBeVisible()
+  const admission = status.getByRole('region', { name: 'Work readiness' }).getByRole('listitem').filter({ hasText: 'Onchain admission' })
+  await expect(admission.getByText('Ready', { exact: true })).toBeVisible()
 })

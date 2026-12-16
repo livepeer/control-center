@@ -69,12 +69,11 @@ func TestObservedStateScalarProjection(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil {
 			t.Fatal(err)
 		}
-		if v.Lifecycle != lifecycle || v.Onchain.Desired.Generation != 2 || v.Onchain.DeliveredGeneration != 1 || v.Onchain.Desired.RPCSecret != "" || len(v.Onchain.Desired.RPCGrants)+len(v.Onchain.Desired.RedeemerGrants) != 0 {
+		if v.Lifecycle != lifecycle || v.Onchain.Desired.Generation != 2 || v.Onchain.Desired.Recipient != desired.Recipient || v.Onchain.Desired.RPCSecret != "" || len(v.Onchain.Desired.RPCGrants)+len(v.Onchain.Desired.RedeemerGrants) != 0 {
 			t.Fatalf("incorrect lifecycle or onchain projection: %+v", v)
 		}
 		return v
 	}
-	// Desired onchain state can advance while the published bundle stays older.
 	desired.Generation = 2
 	desired.RPCGrants, desired.RedeemerGrants = []string{"10.0.0.1:443"}, []string{"10.0.0.2:443"}
 	raw, err := json.Marshal(desired)
@@ -98,19 +97,10 @@ func TestObservedStateScalarProjection(t *testing.T) {
 	if v.Requested.Generation != 23 || v.DeliveryReason != "unknown_failure" || v.Delivered == nil || v.Delivered.Generation != 11 || v.Delivered.AppsDigest != "sha256:"+fmt.Sprintf("%064x", 11) || v.Delivered.ArtifactDigest != v.Delivered.AppsDigest || v.DeliveredAt == nil || !v.DeliveredAt.Equal(at) {
 		t.Fatalf("incorrect requested/latest delivery projection: %+v", v)
 	}
-	// Retirement removes machine_configs; delivered onchain evidence uses the
-	// retained live bundle, even if a terminal bundle is present.
 	execSQL(t, s.db, `DELETE FROM lpcc.machines WHERE node_id=$1`, node)
-	execSQL(t, s.db, `UPDATE lpcc.enrollments SET terminal_bundle='invalid',terminal_sha256=$2 WHERE node_id=$1`, node, strings.Repeat("a", 64))
 	read("cleanup_pending")
 	execSQL(t, s.db, `UPDATE lpcc.enrollments SET removal_ack_at=now() WHERE node_id=$1`, node)
 	read("removed")
-	// Invalid retained archives are ignored, as for invalid live archives.
-	execSQL(t, s.db, `UPDATE lpcc.enrollments SET retained_bundle='invalid' WHERE node_id=$1`, node)
-	v, err = s.machineObservation(t.Context(), Machine{NodeID: node, CredentialVersion: 1, Terminal: true})
-	if err != nil || v.Onchain.DeliveredGeneration != 0 {
-		t.Fatal("invalid retained bundle produced delivery evidence", err)
-	}
 }
 
 func TestObservedStateMissingScalars(t *testing.T) {
@@ -118,10 +108,9 @@ func TestObservedStateMissingScalars(t *testing.T) {
 	machine := enroll(t, s, ownerA, strings.Repeat("a", 64))
 	node := machine["node_id"]
 	execSQL(t, s.db, `DELETE FROM lpcc.machine_states WHERE node_id=$1`, node)
-	execSQL(t, s.db, `DELETE FROM lpcc.machine_configs WHERE node_id=$1`, node)
 	for _, id := range []string{node, "missing"} {
 		v, err := s.machineObservation(t.Context(), Machine{NodeID: id, CredentialVersion: 1})
-		if err != nil || v.Lifecycle != "active" || v.RolloutGeneration != 1 || v.Requested.Generation != 0 || v.DeliveryReason != "" || v.Delivered != nil || v.DeliveredAt != nil || v.Onchain.Desired.Mode != "offchain" || v.Onchain.DeliveredGeneration != 0 {
+		if err != nil || v.Lifecycle != "active" || v.RolloutGeneration != 1 || v.Requested.Generation != 0 || v.DeliveryReason != "" || v.Delivered != nil || v.DeliveredAt != nil || v.Onchain.Desired.Mode != "offchain" {
 			t.Fatalf("missing scalar defaults: %+v, %v", v, err)
 		}
 	}

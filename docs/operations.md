@@ -114,7 +114,7 @@ Grant requests need a fresh signature from the enrolled runtime key after Pod ch
 
 ### Monitoring, backups, and removal
 
-Inspect config, local admission, and handoff health separately in **Runtime status** ([machine status](machine-status.md)). Redeemer confirms tickets.
+**Runtime status** shows the configured onchain address and local admission. For remote handoff health, check `onchain.handoff` on the `runtime` component in `GET /api/machines/<NODE_ID>/status`. Redeemer confirms tickets. See [machine status](machine-status.md).
 
 The API's `/metrics` also reports the database connection pool (`control_db_*`) and the latest per-machine configuration pass (`control_config_reconcile_last_pass_seconds`, `control_config_reconcile_last_pass_end_timestamp_seconds`). Rising `control_db_wait_duration_seconds_total` means queries wait for a connection, which shows up as `keeping previous configuration` warnings and slow rollouts.
 

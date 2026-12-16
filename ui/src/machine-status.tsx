@@ -4,16 +4,15 @@ import { CircleAlert, CircleCheck, CircleHelp, Minus } from 'lucide-react'
 import { api, APIError } from './api'
 import { appEvidenceAt, classifyReadiness, nextReadinessExpiry, observationState, type ReadinessSnapshot, type ReadinessState } from './readiness'
 
-type Stage = { generation: number; apps_digest?: string; artifact_digest?: string }
+type AppInput = { generation: number; apps_digest?: string }
 type Probe = { observed_at: string; due_at: string; expires_at: string; success: boolean; failures: number; started: boolean }
 type Instance = { revision_id: string; generation: number; activation_generation: number; instance_id: string; pod_uid?: string; runner_id?: string; app_id?: string; phase: string; ready: boolean; registered: boolean; capacity: number; sessions: number; reason?: string; workload_reason?: string; deadline?: string; withdrawal_id?: string; drain_expired_at?: string; forced?: boolean; removal_published_at?: string; terminated_at?: string; registration_gone?: boolean; node_observed_at?: string; node_expires_at?: string; accepted_sequence?: number; startup_deadline?: string; probe?: Probe }
 type AssignmentObservation = { revision_id: string; generation: number; activation_generation: number; reason?: string; instances: number; ready: number; registered: number; cleanup_pending: number; node_expires_at?: string; probe_expires_at?: string }
-type Apps = { managed_secrets?: boolean; secrets_identity_ready?: boolean; secrets_encryption_ready?: boolean; secrets_protocol?: number; secret_rollouts?: Record<string,{generation:number;desired:string;applied?:string;reason?:string}>; desired_generation: number; desired_digest?: string; staged?: Stage; published?: Stage; applied?: Stage; reason?: string; instances: Instance[]; assignments?: AssignmentObservation[]; instances_total?: number; instances_omitted?: number; owner_recreated_at?: string }
-type OnchainEvidence = { generation: number; mode: string; applied: boolean; ready: boolean; handoff: string }
-type Component = { onchain?: OnchainEvidence; observer_id?: string; observer_started_at?: string; component: string; generation: number; observed_at?: string; received_at?: string; expires_at?: string; fresh: boolean; current: boolean; ready: boolean; reason: string; clock_uncertain: boolean; bundle_sha256?: string; downloaded?: Stage; downloaded_at?: string; delivery_reason?: string; apps_error?: string; apps?: Apps; connector_observed_at?: string; connector_expires_at?: string }
+type Apps = { managed_secrets?: boolean; secrets_identity_ready?: boolean; secrets_encryption_ready?: boolean; secrets_protocol?: number; secret_rollouts?: Record<string,{generation:number;desired:string;applied?:string;reason?:string}>; desired_generation: number; desired_digest?: string; reason?: string; instances: Instance[]; assignments?: AssignmentObservation[]; instances_total?: number; instances_omitted?: number; owner_recreated_at?: string }
+type Component = { observer_id?: string; observer_started_at?: string; component: string; observed_at?: string; received_at?: string; expires_at?: string; fresh: boolean; current: boolean; ready: boolean; reason: string; clock_uncertain: boolean; delivery_reason?: string; apps_error?: string; apps?: Apps; connector_observed_at?: string; connector_expires_at?: string }
 type Assignment = { revision_id: string; digest: string; name: string; version: string; revision: number; generation: number; activation_generation: number; desired: string; replicas: number; start_allowed: boolean; completed_at: string | null; failure?: string; health: { type: string; interval: string; timeout: string; failure_threshold: number } }
 type Membership = { state: string; queried_at?: string; observed_at?: string; expires_at?: string }
-export type MachineObservation = ReadinessSnapshot & { onchain?: { desired: { mode: string; generation: number; network?: string; chain_id?: number; recipient?: string; controller?: string; wei_per_usd?: string; eth_usd_feed?: string; ticket_face_value?: string; ticket_win_prob?: string }; delivered_generation: number }; node_id: string; hostname: string; lifecycle: string; rollout_generation: number; requested: Stage; delivered?: Stage; delivered_at?: string; delivery_reason?: string; assignments: Assignment[]; assignments_omitted: boolean; components: Component[]; tunnel: { enabled: boolean; ready: boolean; reason: string; verified_at?: string; expires_at?: string; cleanup_complete: boolean }; discovery_enabled: boolean; discovery_initialized: boolean; discovery_selection_stale: boolean; discovery_selection_expires_at?: string; discovery_source?: { state: string; selection_reason: string; stale: boolean; expires_at?: string; failures: number; transport_outcome?: string; last_attempt?: string; last_success?: string; publication_blocked: boolean }; membership: Record<string, Membership>; external_reachability: string; server_time: string }
+export type MachineObservation = ReadinessSnapshot & { onchain?: { desired: { recipient?: string } }; node_id: string; hostname: string; lifecycle: string; requested: AppInput; delivered?: AppInput; delivery_reason?: string; assignments: Assignment[]; assignments_omitted: boolean; components: Component[]; tunnel: { enabled: boolean; ready: boolean; reason: string; verified_at?: string; expires_at?: string; cleanup_complete: boolean }; discovery_enabled: boolean; discovery_initialized: boolean; discovery_selection_stale: boolean; discovery_selection_expires_at?: string; discovery_source?: { state: string; selection_reason: string; stale: boolean; expires_at?: string; failures: number; transport_outcome?: string; last_attempt?: string; last_success?: string; publication_blocked: boolean }; membership: Record<string, Membership>; server_time: string }
 
 const readinessLabels = {
   ready: 'Ready to receive work',
@@ -124,10 +123,6 @@ function WorkReadiness({ view, offlineSince }: { view: MachineObservation; offli
   </section>
 }
 
-function Identity({ value, label }: { value?: Stage; label: string }) {
-  return <div className="status-identity"><strong>{label}</strong><span>{value ? `App generation ${value.generation || 'unknown'}` : 'Unobserved'}</span>{value?.apps_digest && <code title="Canonical app intent digest">{value.apps_digest}</code>}{value?.artifact_digest && <code title="Artifact digest">{value.artifact_digest}</code>}</div>
-}
-
 export function MachineStatus({ session, machine, authorityFailure, standalone = false }: { session: Session; machine: { node_id: string; hostname: string }; authorityFailure?: (error: APIError) => void; standalone?: boolean }) {
   const [view, setView] = useState<MachineObservation | null>(null)
   const [problem, setProblem] = useState('')
@@ -182,26 +177,23 @@ export function MachineStatus({ session, machine, authorityFailure, standalone =
     return m.state === 'absent' ? 'Absent from last successful inventory' : reason(m.state)
   }
   const Heading = standalone ? 'h1' : 'h3'
+  const onchainAddress = view?.onchain?.desired.recipient
   return <section className="machine-observation" aria-label={`Runtime status for ${machine.hostname}`}>
-    <div className="section-heading"><div><Heading>Runtime status on {machine.hostname}</Heading><code>{machine.node_id}</code></div></div>
+    <div className="section-heading"><div>
+      <Heading>Runtime status on {machine.hostname}</Heading>
+      <div className="machine-observation-identifiers">
+        <code>{machine.node_id}</code>
+        {onchainAddress && <span>Onchain address <code>{onchainAddress}</code></span>}
+      </div>
+    </div></div>
     {problem && <div className="notice error" role="alert">{problem}</div>}
     {!view && !problem && <p role="status">Loading observed state…</p>}
     {view && <>
       <WorkReadiness view={view} offlineSince={offlineSince} />
-      {view.onchain && <section aria-label="Onchain operation">
-        <h4>Onchain operation</h4>
-        <p>Desired: {view.onchain.desired.mode} · generation {view.onchain.desired.generation}. Delivered generation: {view.onchain.delivered_generation}.</p>
-        {view.onchain.desired.recipient && <p>Configured onchain orchestrator: <code>{view.onchain.desired.recipient}</code> · {view.onchain.desired.network}</p>}
-        <p>Configuration: {fresh(runtime) && runtime?.onchain?.applied ? `applied generation ${runtime.onchain.generation}` : 'pending or unobserved'}. Local onchain admission: {fresh(runtime) && runtime?.onchain?.mode === 'onchain' && runtime.onchain.ready ? 'ready' : 'not verified'}. Remote handoff: {fresh(runtime) ? runtime?.onchain?.handoff || 'unverified' : 'unverified'}.</p>
-        {fresh(runtime) && runtime?.onchain?.mode === 'offchain' && <p>Effective service is free; catalog registration quotes are retained.</p>}
-      </section>}
-
-      <p className="muted">{reason(view.lifecycle)} · rollout generation {view.rollout_generation}. External app reachability: unverified. Configured checks observe the private app endpoint.</p>
       {view.delivery_reason && <div className="notice error" role="alert">{reason(view.delivery_reason)}. Retained app input keeps its original identity.</div>}
+      {runtime?.delivery_reason && <p className="muted">{reason(runtime.delivery_reason)}.</p>}
       {runtime?.apps_error && <div className="notice error" role="alert">App input validation: {reason(runtime.apps_error)}. Management status is reported separately.</div>}
       {diagnosis && fresh(diagnosis) && !diagnosis.ready && <div className="notice error" role="alert">{reason(diagnosis.apps?.reason || diagnosis.reason)}</div>}
-      <div className="status-identities"><Identity label="Requested" value={view.requested} /><Identity label="Delivered bundle" value={view.delivered} /><Identity label="Downloaded and validated" value={runtime?.downloaded} /><Identity label="Staged app artifact" value={apps?.staged} /><Identity label="Published app artifact" value={apps?.published} /><Identity label="Applied app artifact" value={apps?.applied} /></div>
-      <p className="muted">Bundle published: {date(view.delivered_at)} · validated download: {date(runtime?.downloaded_at)}{runtime?.delivery_reason ? ` · ${reason(runtime.delivery_reason)}` : ''}</p>
       <div className="table-scroll"><table><thead><tr><th>COMPONENT</th><th>OBSERVED STATE</th><th>OBSERVED / RECEIVED</th></tr></thead><tbody>{view.components.map(c => <tr key={c.component}><td>{c.component === 'runtime' ? 'Management / Node deployment' : c.component === 'app-reconciler' ? 'App Reconciler diagnostics' : c.component === 'runner' ? 'App lifecycle / registration' : 'Tunnel connector'}</td><td>{status(c)}{c.apps?.reason && <p>{reason(c.apps.reason)}</p>}</td><td>{date(c.observed_at)}<br /><span className="muted">Received {date(c.received_at)}</span>{c.observer_id && <p className="muted">Reporter <code>{c.observer_id}</code><br />Started {date(c.observer_started_at)}</p>}</td></tr>)}</tbody></table></div>
       <div className="status-path"><p><strong>Tunnel provisioning:</strong> {!view.tunnel.enabled ? 'Disabled' : view.tunnel.ready && alive(view.tunnel.expires_at, clock) ? 'Verified' : reason(view.tunnel.reason) || 'Unverified'} · {date(view.tunnel.verified_at)}</p><p><strong>Discovery collection:</strong> {!view.discovery_enabled ? 'Disabled' : !view.discovery_initialized ? 'Uninitialized / cache lost' : view.discovery_selection_stale || !alive(view.discovery_selection_expires_at, clock) ? 'Source selection stale' : view.discovery_source ? `${view.discovery_source.state}${view.discovery_source.stale || !alive(view.discovery_source.expires_at, clock) ? ' · stale' : ''} · ${reason(view.discovery_source.transport_outcome)} · last success ${date(view.discovery_source.last_success)}` : 'Source excluded'}{view.discovery_source?.publication_blocked ? ' · Some records were blocked from publication' : ''}</p></div>
       <p><strong>Secret delivery:</strong> {!fresh(runner)?'Status unverified':apps?.secrets_protocol!==1?'Runtime capability unverified':!apps.managed_secrets?'Activation pending':`Managed · identity ${apps.secrets_identity_ready?'ready':'pending'} · cluster encryption ${apps.secrets_encryption_ready?'verified':'pending'}`}.</p>
