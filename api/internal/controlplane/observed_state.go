@@ -258,14 +258,11 @@ func (s *Server) observationTTL() time.Duration {
 
 func (s *Server) machineObservation(ctx context.Context, m Machine) (machineObservation, error) {
 	var facts machineObservationFacts
-	var bundle []byte
 	var ack *time.Time
-	err := s.db.QueryRowContext(ctx, `SELECT `+observationColumns+`,
- CASE WHEN i.terminal THEN e.retained_bundle ELSE c.bundle END,e.removal_ack_at
+	err := s.db.QueryRowContext(ctx, `SELECT `+observationColumns+`,e.removal_ack_at
  FROM (SELECT $1::text AS node_id,$2::boolean AS terminal,$3::bigint AS credential_version,true AS include_assignments,true AS detail,true AS discovery) i`+observationJoins+`
- LEFT JOIN lpcc.machine_configs c ON c.node_id=i.node_id AND NOT i.terminal
  WHERE NOT i.terminal OR e.node_id IS NOT NULL`, m.NodeID, m.Terminal, m.CredentialVersion).
-		Scan(append(facts.scanFields(), &bundle, &ack)...)
+		Scan(append(facts.scanFields(), &ack)...)
 	if err != nil {
 		return machineObservation{}, err
 	}
@@ -275,9 +272,6 @@ func (s *Server) machineObservation(ctx context.Context, m Machine) (machineObse
 	}
 	if m.Terminal && ack != nil {
 		v.Lifecycle = "removed"
-	}
-	if meta, _, err := machineconfig.ReadApplied(bundle); err == nil {
-		v.Onchain.DeliveredGeneration = meta.Onchain.Generation
 	}
 	if s.discovery != nil {
 		status := s.discovery.Status()
@@ -550,8 +544,7 @@ func (s *Server) observedMachineList(ctx context.Context, owner string, admin bo
 }
 
 type onchainView struct {
-	Desired             onchain.Config `json:"desired"`
-	DeliveredGeneration int64          `json:"delivered_generation"`
+	Desired onchain.Config `json:"desired"`
 }
 
 func newOnchainView(config []byte) (onchainView, error) {

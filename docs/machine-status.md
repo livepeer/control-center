@@ -4,7 +4,7 @@ The machine and app status view shows whether an enrolled machine and its assign
 
 Open **View status** on your machine or **Runtime status** in **Administration → Machine fleet**. Only the enrollment owner and administrators can read status. Catalog access and assignment changes require an administrator. Retired enrollments stay visible until cleanup acknowledgement. Replacement enrollments have separate diagnostics. The machine's metrics and logs follow its status; see [operator views](telemetry.md#operator-views).
 
-## Read work readiness and stages
+## Read work readiness
 
 Machine lists and **Work readiness** share identical criteria. Fleet polls make one HTTP request, and detailed status fetches for the selected machine only.
 
@@ -15,14 +15,8 @@ Machine lists and **Work readiness** share identical criteria. Fleet polls make 
 | **Amber** — Offline since … | The Runtime has sent no report within `TunnelStatusTTL` (default `2m`). The time is its last report. Readiness stays unverified until reports resume. |
 | **Red** — Not ready or not accepting work | Confirmed blocker, no active assignments, or enrollment draining or retired. |
 
-Compare stages and timestamps for the same enrollment and app.
-
-| Stage | Establishes |
+| Evidence | Establishes |
 | --- | --- |
-| Requested | Desired generation and pinned revisions |
-| Delivered | Control Center published apps in a bundle |
-| Downloaded | Runtime validated and cached bundle before apply |
-| Staged, published, applied | App artifact with original generation and digest reached stage |
 | Applied receipt | Resource reconciliation done (app health separate) |
 | Configured health | Local HTTP/TCP check result, threshold, and startup deadline |
 | Registered | Node confirmed runner and app within observation window |
@@ -38,7 +32,7 @@ Start at the first unresolved stage and compare generation, identity, and observ
 
 | Symptom | Check |
 | --- | --- |
-| Requested, delivered, or downloaded differ | Delivery errors and Runtime adapter logs (retained last-good input keeps original identity) |
+| App input fails to reach the machine | Delivery errors and Runtime adapter logs (retained last-good input keeps original identity) |
 | No instance exists | Resource refusal or cleanup prerequisites. Fresh reports for current input/generation/activation show startup blockers before retained diagnostics. Secret outages leave secret presence unconfirmed. Applied artifacts keep original identities and leave reconciliation failures intact. Other assignments can stay healthy. |
 | Image, startup, isolation, or probe failure | Failure reason, Pod UID, configured check, and startup deadline in instance details |
 | Node registration or protocol failure | Request error and Node/SDK revisions ([Runtime protocol](../runtime/README.md#system-workload-delivery)) |
