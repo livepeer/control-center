@@ -2,7 +2,7 @@ import { Fragment, useEffect, useRef, useState } from 'react'
 import type { Session } from '@supabase/supabase-js'
 import { api as requestAPI, APIError } from './api'
 import { b64, saveServicePin, sealUploadKey, servicePin, verifyServiceResponse } from './secret-crypto'
-import type { ServiceTrust } from './secret-crypto'
+import type { ServiceKeys, ServiceTrust } from './secret-crypto'
 
 type Secret = { orchestrator_address: string; secret_id: string; name: string; key: string; version_id: string; revision: number; deleted: boolean }
 type Reference = { name: string; secret: string; key: string }
@@ -165,9 +165,9 @@ export function OperatorSecrets({session, origin, address, authorityFailure}: {s
    const encrypted = await encryptSecret(binding, value)
    try {
     if (!current()) return
-    const serviceKey = await request<{public_key: string}>('/v1/encryption-key')
+    const serviceKeys = await request<ServiceKeys>('/v1/encryption-key')
     if (!current()) return
-    const sealedKey = await sealUploadKey(servicePin(origin)!.origin, binding, serviceKey.public_key, encrypted.dataKey)
+    const sealedKey = await sealUploadKey(servicePin(origin)!.origin, binding, serviceKeys, encrypted.dataKey)
     if (!current()) return
     const wrapped = await request<{wrapped_key: string}>(`/v1/secrets/${binding.secret_id}/wrap`, {method: 'POST', body: JSON.stringify({version_id: binding.version_id, sealed_key: sealedKey})})
     if (!current()) return

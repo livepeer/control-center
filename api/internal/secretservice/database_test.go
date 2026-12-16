@@ -606,8 +606,8 @@ func TestHeadlessEncryptedUploadResolveDelete(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	// The coming browser change seals to the hybrid key, which the service
-	// accepts only while it has one.
+	// Browsers seal to the hybrid key whenever the service offers it, and the
+	// service accepts such uploads only while it has one.
 	sealed, e = protocol.SealDataKey(s.Config.HybridEncryptionKey.PublicKey().Bytes(), protocol.KeyInfo("upload", s.Config.PublicURL, binding), dek)
 	if e != nil || protocol.KEMName(protocol.SealedKEM(sealed)) != "mlkem768-x25519" {
 		t.Fatal("hybrid upload seal", e)
