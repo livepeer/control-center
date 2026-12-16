@@ -39,6 +39,12 @@ type params struct {
 	ControlTokenFile           string  `secretfor:"ControlToken"`
 	VaultTokenFile             string  `secretfor:"VaultToken"`
 
+	// HybridEncryptionKey is the optional MLKEM768-X25519 upload key: the
+	// base64 of a 32-byte seed. Unset, the service offers browsers only its
+	// X25519 key. Runtime delivery does not need it.
+	HybridEncryptionKey     *string `secret:"true"`
+	HybridEncryptionKeyFile string  `secretfor:"HybridEncryptionKey"`
+
 	SupabaseURL            string `pattern:"^https://"`
 	ControlURL             string `pattern:"^https?://"`
 	VaultURL               string `pattern:"^https://"`
@@ -67,6 +73,11 @@ func run(ctx context.Context, p params) error {
 	c := secretservice.Config{SigningKey: p.SigningKey, SigningKeyID: p.SigningKeyID, SupabaseURL: p.SupabaseURL, SupabaseKey: p.SupabaseKey, ControlURL: p.ControlURL, ControlToken: p.ControlToken, VaultURL: p.VaultURL, VaultToken: p.VaultToken, AllowedOrigin: p.AllowedOrigin, PublicURL: strings.TrimSuffix(p.PublicURL, "/")}
 	c.IdentityKey = identityKey
 	c.EncryptionKey = encryptionKey
+	if p.HybridEncryptionKey != nil {
+		if c.HybridEncryptionKey, e = protocol.ParseHybridEncryptionPrivate([]byte(*p.HybridEncryptionKey)); e != nil {
+			return errors.New("invalid service MLKEM768-X25519 encryption key")
+		}
+	}
 	u, e := url.Parse(c.PublicURL)
 	if e != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
 		return errors.New("configure SECRETS_PUBLIC_URL as the public HTTPS origin")

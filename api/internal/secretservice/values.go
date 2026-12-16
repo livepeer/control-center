@@ -2,6 +2,7 @@ package secretservice
 
 import (
 	"context"
+	"crypto/hpke"
 	"database/sql"
 	"errors"
 	protocol "github.com/livepeer/control-center/secrets"
@@ -100,7 +101,12 @@ func (s *Service) wrap(w http.ResponseWriter, r *http.Request) {
 		Version   string             `json:"version_id"`
 		SealedKey protocol.Sensitive `json:"sealed_key"`
 	}
-	if decode(r, &in) != nil || len(in.SealedKey) != 80 {
+	if decode(r, &in) != nil {
+		fail(w, 400, "invalid_key")
+		return
+	}
+	private := s.uploadKey(in.SealedKey)
+	if private == nil {
 		fail(w, 400, "invalid_key")
 		return
 	}
@@ -110,7 +116,7 @@ func (s *Service) wrap(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, "secret_conflict")
 		return
 	}
-	key, e := protocol.OpenDataKey(s.Config.EncryptionKey, protocol.KeyInfo("upload", s.Config.PublicURL, binding), in.SealedKey)
+	key, e := protocol.OpenDataKey(private, protocol.KeyInfo("upload", s.Config.PublicURL, binding), in.SealedKey)
 	if e != nil {
 		fail(w, 400, "invalid_key")
 		return
@@ -131,7 +137,20 @@ func (s *Service) wrap(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, "secret_conflict")
 		return
 	}
+	s.metrics.dataKey("upload", private.KEM())
 	response(w, 200, map[string]string{"wrapped_key": wrapped})
+}
+
+// uploadKey returns the service key a sealed upload is addressed to, or nil
+// when the service has no key of that KEM.
+func (s *Service) uploadKey(sealed []byte) hpke.PrivateKey {
+	kem := protocol.SealedKEM(sealed)
+	for _, key := range []hpke.PrivateKey{s.Config.HybridEncryptionKey, s.Config.EncryptionKey} {
+		if kem != nil && key != nil && key.KEM().ID() == kem.ID() {
+			return key
+		}
+	}
+	return nil
 }
 func (s *Service) upload(w http.ResponseWriter, r *http.Request) {
 	owner := operatorActor(r).Address
@@ -222,8 +241,10 @@ func (s *Service) resolveValues(w http.ResponseWriter, r *http.Request, keys boo
 		return
 	}
 	in := request.ResolveRequest
+	// Services from before hybrid delivery refuse a hybrid key with this
+	// signed code, which runtimes take as the cue to retry with X25519.
 	if keys {
-		if _, e := protocol.EncryptionKEM().NewPublicKey(request.RecipientKey); e != nil {
+		if _, e := protocol.NewRecipientKey(request.RecipientKey); e != nil {
 			fail(w, 400, "invalid_recipient_key")
 			return
 		}
@@ -299,6 +320,12 @@ func (s *Service) resolveValues(w http.ResponseWriter, r *http.Request, keys boo
 	if tx.Commit() != nil {
 		fail(w, 503, "unavailable")
 		return
+	}
+	if keys {
+		kem := protocol.RecipientKEM(request.RecipientKey)
+		for range out.Values {
+			s.metrics.dataKey("delivery", kem)
+		}
 	}
 	response(w, 200, out)
 }

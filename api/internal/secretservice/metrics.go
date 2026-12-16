@@ -2,6 +2,7 @@ package secretservice
 
 import (
 	"context"
+	"crypto/hpke"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	protocol "github.com/livepeer/control-center/secrets"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -31,6 +33,7 @@ type metrics struct {
 	checkSuccess     *prometheus.GaugeVec
 	vaultSealed      prometheus.Gauge
 	vaultTokenTTL    prometheus.Gauge
+	dataKeys         *prometheus.CounterVec
 }
 
 const (
@@ -83,9 +86,13 @@ func newMetrics(s *Service) *metrics {
 			Name: "secrets_vault_token_ttl_seconds",
 			Help: "Remaining TTL of the service's Vault token at its last lookup; 0 for a token that does not expire.",
 		}),
+		dataKeys: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "secrets_data_keys_total",
+			Help: "Data keys accepted from browsers (upload) or sealed to runtimes (delivery), by HPKE KEM.",
+		}, []string{"direction", "kem"}),
 	}
 	m.registry.MustRegister(m.requests, m.requestDuration, m.upstream, m.upstreamDuration, m.collectRuns,
-		m.collectSuccess, m.checkUp, m.checkSuccess, m.vaultSealed, m.vaultTokenTTL,
+		m.collectSuccess, m.checkUp, m.checkSuccess, m.vaultSealed, m.vaultTokenTTL, m.dataKeys,
 		prometheus.NewCounterFunc(prometheus.CounterOpts{
 			Name: "secrets_setup_grants_issued_total", Help: "Enrollment grants issued.",
 		}, func() float64 { return float64(s.issued.Load()) }),
@@ -101,7 +108,18 @@ func newMetrics(s *Service) *metrics {
 	for _, check := range []string{checkDatabase, checkVault, checkVaultToken} {
 		m.checkUp.WithLabelValues(check)
 	}
+	for _, direction := range []string{"upload", "delivery"} {
+		for _, kem := range []hpke.KEM{protocol.HybridKEM(), protocol.ClassicalKEM()} {
+			m.dataKeys.WithLabelValues(direction, protocol.KEMName(kem))
+		}
+	}
 	return m
+}
+
+// dataKey counts one data key by direction and KEM, so X25519-only envelopes
+// can be retired once their count stops growing.
+func (m *metrics) dataKey(direction string, kem hpke.KEM) {
+	m.dataKeys.WithLabelValues(direction, protocol.KEMName(kem)).Inc()
 }
 
 // MetricsHandler serves GET /metrics and nothing else. Serve it on its own

@@ -46,12 +46,17 @@ func (s *Service) signedResponses(next http.Handler) http.Handler {
 	})
 }
 
-// The enrollment-pinned signing key authenticates this replaceable encryption
-// key. A fresh nonce in the request prevents replay of an old signed key.
+// The enrollment-pinned signing key authenticates these replaceable encryption
+// keys. A fresh nonce in the request prevents replay of an old signed key.
+// hybrid_public_key appears only when the service has an MLKEM768-X25519 key.
 func (s *Service) encryptionKey(w http.ResponseWriter, r *http.Request) {
 	if s.Config.EncryptionKey == nil || len(r.URL.Query().Get("nonce")) < 26 {
 		fail(w, 400, "invalid_key_request")
 		return
 	}
-	response(w, 200, map[string]string{"public_key": base64.StdEncoding.EncodeToString(s.Config.EncryptionKey.PublicKey().Bytes())})
+	keys := map[string]string{"public_key": base64.StdEncoding.EncodeToString(s.Config.EncryptionKey.PublicKey().Bytes())}
+	if s.Config.HybridEncryptionKey != nil {
+		keys["hybrid_public_key"] = base64.StdEncoding.EncodeToString(s.Config.HybridEncryptionKey.PublicKey().Bytes())
+	}
+	response(w, 200, keys)
 }

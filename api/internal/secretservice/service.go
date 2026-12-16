@@ -33,6 +33,9 @@ type Config struct {
 	PublicURL                                                                               string
 	IdentityKey                                                                             ed25519.PrivateKey
 	EncryptionKey                                                                           hpke.PrivateKey
+	// HybridEncryptionKey is the optional MLKEM768-X25519 upload key, offered
+	// to browsers next to EncryptionKey. Uploads may be sealed to either.
+	HybridEncryptionKey hpke.PrivateKey
 }
 type Metadata interface {
 	Machine(context.Context, string, *protocol.MachineBinding) (protocol.Machine, error)

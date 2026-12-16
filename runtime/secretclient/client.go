@@ -5,8 +5,10 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/hpke"
 	"encoding/json"
 	"errors"
+	"fmt"
 	protocol "github.com/livepeer/control-center/secrets"
 	"io"
 	"net/http"
@@ -85,6 +87,8 @@ func (c *Client) call(ctx context.Context, path string, in, out any) error {
 			return errors.New(v.Code)
 		case "version_changed", "authorization_changed":
 			return errors.New("secret_changed")
+		case "invalid_recipient_key":
+			return errRecipientRefused
 		}
 		return protocol.ErrUnavailable
 	}
@@ -117,9 +121,26 @@ func (c *Client) Versions(ctx context.Context, in protocol.ResolveRequest) (prot
 	e := c.call(ctx, "/v1/runtime/versions", in, &v)
 	return v, e
 }
+
+// errRecipientRefused is a verified service reply that refused the recipient
+// key. It stays an ErrUnavailable for callers.
+var errRecipientRefused = fmt.Errorf("%w: recipient key refused", protocol.ErrUnavailable)
+
+// Resolve asks for data keys sealed to a fresh MLKEM768-X25519 key. A service
+// from before hybrid delivery refuses that key in a signed reply, which a
+// network intermediary cannot forge; then Resolve retries once with X25519.
+// Remove the fallback when X25519-only envelopes are retired.
 func (c *Client) Resolve(ctx context.Context, in protocol.ResolveRequest) (protocol.VersionSet, error) {
+	v, e := c.resolve(ctx, in, protocol.HybridKEM())
+	if errors.Is(e, errRecipientRefused) {
+		v, e = c.resolve(ctx, in, protocol.ClassicalKEM())
+	}
+	return v, e
+}
+
+func (c *Client) resolve(ctx context.Context, in protocol.ResolveRequest, kem hpke.KEM) (protocol.VersionSet, error) {
 	var v protocol.VersionSet
-	recipient, e := protocol.EncryptionKEM().GenerateKey()
+	recipient, e := kem.GenerateKey()
 	if e != nil {
 		return v, protocol.ErrUnavailable
 	}

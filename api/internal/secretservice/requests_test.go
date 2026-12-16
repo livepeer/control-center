@@ -116,8 +116,20 @@ func TestRuntimeClientThroughTerminatingTLSProxy(t *testing.T) {
 	s, key, m, vault := dbService(t)
 	id := enrolled(t, s, key, m)
 	var wire = make(chan []byte, 4)
-	var recipients = make(chan []byte, 4)
+	var recipients = make(chan []byte, 16)
 	var tamperRecipient atomic.Bool
+	// legacy answers hybrid recipient keys as a service from before hybrid
+	// delivery did: a signed invalid_recipient_key refusal. refuseAll refuses
+	// X25519 keys the same way.
+	var legacy, refuseAll atomic.Bool
+	// forgeRefusal makes the edge itself refuse, without a service signature;
+	// replayRefusal makes it answer with the last signed refusal it saw.
+	var forgeRefusal, replayRefusal atomic.Bool
+	type reply struct {
+		signature string
+		body      []byte
+	}
+	var refusal atomic.Pointer[reply]
 	var offset atomic.Int64
 	var replay atomic.Bool
 	var forged atomic.Bool
@@ -133,6 +145,19 @@ func TestRuntimeClientThroughTerminatingTLSProxy(t *testing.T) {
 			s.Handler().ServeHTTP(httptest.NewRecorder(), first)
 			r.Body = io.NopCloser(bytes.NewReader(body))
 		}
+		if legacy.Load() && r.URL.Path == "/v1/runtime/resolve" {
+			body, _ := io.ReadAll(r.Body)
+			var request protocol.DeliveryRequest
+			_ = json.Unmarshal(body, &request)
+			if protocol.KEMName(protocol.RecipientKEM(request.RecipientKey)) == "mlkem768-x25519" || refuseAll.Load() {
+				refusal := []byte(`{"code":"invalid_recipient_key","error":"invalid_recipient_key"}` + "\n")
+				w.Header().Set(protocol.ServiceSignatureHeader, protocol.SignServiceResponse(s.Config.IdentityKey, s.Config.PublicURL, r, body, refusal, 400))
+				w.WriteHeader(400)
+				_, _ = w.Write(refusal)
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
+		}
 		s.Handler().ServeHTTP(w, r)
 	}))
 	defer origin.Close()
@@ -140,6 +165,15 @@ func TestRuntimeClientThroughTerminatingTLSProxy(t *testing.T) {
 	proxy := httputil.NewSingleHostReverseProxy(u)
 	proxy.Transport = http.DefaultTransport
 	proxy.ModifyResponse = func(response *http.Response) error {
+		if response.Request.URL.Path == "/v1/runtime/resolve" && response.StatusCode == 400 {
+			raw, e := io.ReadAll(response.Body)
+			if e != nil {
+				return e
+			}
+			response.Body.Close()
+			response.Body = io.NopCloser(bytes.NewReader(raw))
+			refusal.Store(&reply{response.Header.Get(protocol.ServiceSignatureHeader), raw})
+		}
 		if response.Request.URL.Path == "/v1/runtime/resolve" && response.StatusCode == 200 {
 			raw, e := io.ReadAll(response.Body)
 			if e != nil {
@@ -164,11 +198,26 @@ func TestRuntimeClientThroughTerminatingTLSProxy(t *testing.T) {
 			var request protocol.DeliveryRequest
 			_ = json.Unmarshal(raw, &request)
 			if tamperRecipient.Load() {
-				other, _ := protocol.EncryptionKEM().GenerateKey()
+				other, _ := protocol.HybridKEM().GenerateKey()
 				request.RecipientKey = other.PublicKey().Bytes()
 				raw, _ = json.Marshal(request)
 			} else {
-				recipients <- request.RecipientKey
+				select {
+				case recipients <- request.RecipientKey:
+				default:
+					t.Error("runtime kept retrying delivery")
+				}
+			}
+			if forgeRefusal.Load() {
+				w.WriteHeader(400)
+				_, _ = w.Write([]byte(`{"code":"invalid_recipient_key","error":"invalid_recipient_key"}`))
+				return
+			}
+			if saved := refusal.Load(); replayRefusal.Load() && saved != nil {
+				w.Header().Set(protocol.ServiceSignatureHeader, saved.signature)
+				w.WriteHeader(400)
+				_, _ = w.Write(saved.body)
+				return
 			}
 			r.Body = io.NopCloser(bytes.NewReader(raw))
 			r.ContentLength = int64(len(raw))
@@ -236,12 +285,52 @@ func TestRuntimeClientThroughTerminatingTLSProxy(t *testing.T) {
 			t.Fatal("edge observed usable key or value")
 		}
 		var sealed protocol.VersionSet
-		if json.Unmarshal(raw, &sealed) != nil || len(sealed.Values[0].SealedKey) != 80 {
-			t.Fatal("missing encrypted delivery")
+		if json.Unmarshal(raw, &sealed) != nil || protocol.KEMName(protocol.SealedKEM(sealed.Values[0].SealedKey)) != "mlkem768-x25519" {
+			t.Fatal("missing hybrid encrypted delivery")
 		}
 	}
-	if bytes.Equal(<-recipients, <-recipients) {
-		t.Fatal("temporary recipient key reused")
+	first, second := <-recipients, <-recipients
+	if bytes.Equal(first, second) || protocol.KEMName(protocol.RecipientKEM(first)) != "mlkem768-x25519" {
+		t.Fatal("temporary recipient key reused or not hybrid")
+	}
+	// A service from before hybrid delivery refuses the hybrid key in a signed
+	// reply, and the runtime retries once with X25519.
+	legacy.Store(true)
+	values, e := client.Resolve(t.Context(), in)
+	if e != nil || len(values.Values) != 1 {
+		t.Fatal("no X25519 fallback for a service without hybrid delivery", e)
+	}
+	if value, e := protocol.Decrypt(values.Values[0].Ciphertext, values.Values[0].DataKey); e != nil || string(value) != "proxy-confidential-value" {
+		t.Fatal("runtime decryption failed after fallback", e)
+	}
+	var classical protocol.VersionSet
+	if json.Unmarshal(<-wire, &classical) != nil || protocol.KEMName(protocol.SealedKEM(classical.Values[0].SealedKey)) != "x25519" {
+		t.Fatal("fallback delivery was not sealed to X25519")
+	}
+	if protocol.KEMName(protocol.RecipientKEM(<-recipients)) != "mlkem768-x25519" || protocol.KEMName(protocol.RecipientKEM(<-recipients)) != "x25519" {
+		t.Fatal("fallback did not try the hybrid key first")
+	}
+	// A service that also refuses the X25519 key ends the attempt: one retry.
+	refuseAll.Store(true)
+	if _, e = client.Resolve(t.Context(), in); !errors.Is(e, protocol.ErrUnavailable) {
+		t.Fatal("refused X25519 retry did not fail", e)
+	}
+	if protocol.KEMName(protocol.RecipientKEM(<-recipients)) != "mlkem768-x25519" || protocol.KEMName(protocol.RecipientKEM(<-recipients)) != "x25519" || len(recipients) != 0 {
+		t.Fatal("runtime did not stop after one X25519 retry")
+	}
+	refuseAll.Store(false)
+	legacy.Store(false)
+	// An intermediary can neither forge that refusal nor replay a signed one
+	// to force X25519.
+	for _, attack := range []*atomic.Bool{&forgeRefusal, &replayRefusal} {
+		attack.Store(true)
+		if _, e = client.Resolve(t.Context(), in); !errors.Is(e, protocol.ErrUnavailable) {
+			t.Fatal("unsigned or replayed refusal accepted", e)
+		}
+		attack.Store(false)
+		if protocol.KEMName(protocol.RecipientKEM(<-recipients)) != "mlkem768-x25519" || len(recipients) != 0 {
+			t.Fatal("unsigned or replayed refusal downgraded the runtime to X25519")
+		}
 	}
 	before := vault.calls.Load()
 	tamperRecipient.Store(true)

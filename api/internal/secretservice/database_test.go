@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/hpke"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
@@ -250,7 +251,8 @@ func dbService(t *testing.T) (*Service, ed25519.PrivateKey, *testMetadata, *test
 	db := testdb.Open(t)
 	s := New(db, Config{SigningKey: strings.Repeat("s", 32), SigningKeyID: "current", SupabaseURL: "https://auth.example", PublicURL: "https://secrets.example"})
 	_, s.Config.IdentityKey, _ = ed25519.GenerateKey(rand.Reader)
-	s.Config.EncryptionKey, _ = protocol.EncryptionKEM().GenerateKey()
+	s.Config.EncryptionKey, _ = protocol.ClassicalKEM().GenerateKey()
+	s.Config.HybridEncryptionKey, _ = protocol.HybridKEM().GenerateKey()
 	if e := s.Migrate(t.Context()); e != nil {
 		t.Fatal(e)
 	}
@@ -524,11 +526,22 @@ func TestHeadlessEncryptedUploadResolveDelete(t *testing.T) {
 	if w.Code != 200 {
 		t.Fatal(w.Code, w.Body.String())
 	}
-	recipient, e := protocol.EncryptionKEM().GenerateKey()
+	recipient, e := protocol.HybridKEM().GenerateKey()
 	if e != nil {
 		t.Fatal(e)
 	}
 	in := protocol.DeliveryRequest{ResolveRequest: request, RecipientKey: recipient.PublicKey().Bytes()}
+	beforeKeys := vault.calls.Load()
+	for _, invalid := range [][]byte{recipient.PublicKey().Bytes()[:1184], append(recipient.PublicKey().Bytes(), 0), make([]byte, 31), bytes.Repeat([]byte{0xff}, 1216)} {
+		bad := in
+		bad.RecipientKey = invalid
+		if w = call(t, s, "/v1/runtime/resolve", "POST", "", bad, identity); w.Code != 400 || !strings.Contains(w.Body.String(), "invalid_recipient_key") {
+			t.Fatal("malformed recipient key accepted", len(invalid), w.Code)
+		}
+	}
+	if vault.calls.Load() != beforeKeys {
+		t.Fatal("malformed recipient key reached Vault")
+	}
 	before := vault.calls.Load()
 	bad := in
 	bad.RevisionID = "33333333-3333-4333-8333-333333333333"
@@ -555,8 +568,30 @@ func TestHeadlessEncryptedUploadResolveDelete(t *testing.T) {
 		t.Fatal(e)
 	}
 	plain, e := protocol.Decrypt(set.Values[0].Ciphertext, delivered)
-	if e != nil || string(plain) != "value-sentinel" {
+	if e != nil || string(plain) != "value-sentinel" || protocol.KEMName(protocol.SealedKEM(set.Values[0].SealedKey)) != "mlkem768-x25519" {
+		t.Fatal("hybrid delivery", e)
+	}
+	// Runtimes from before hybrid delivery still send X25519 keys.
+	classical, e := protocol.ClassicalKEM().GenerateKey()
+	if e != nil {
 		t.Fatal(e)
+	}
+	old := in
+	old.RecipientKey = classical.PublicKey().Bytes()
+	if w = call(t, s, "/v1/runtime/resolve", "POST", "", old, identity); w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	var oldSet protocol.VersionSet
+	_ = json.Unmarshal(w.Body.Bytes(), &oldSet)
+	if delivered, e = protocol.OpenDataKey(classical, protocol.KeyInfo("delivery", s.Config.PublicURL, oldSet.Values[0].Binding), oldSet.Values[0].SealedKey); e != nil || !bytes.Equal(delivered, dek) {
+		t.Fatal("X25519 delivery", e)
+	}
+	metrics := scrape(t, s)
+	for _, want := range []string{`secrets_data_keys_total{direction="upload",kem="x25519"} 1`, `secrets_data_keys_total{direction="upload",kem="mlkem768-x25519"} 0`,
+		`secrets_data_keys_total{direction="delivery",kem="mlkem768-x25519"} 1`, `secrets_data_keys_total{direction="delivery",kem="x25519"} 1`} {
+		if !strings.Contains(metrics, "\n"+want+"\n") {
+			t.Fatal("data key metric", want)
+		}
 	}
 	if _, e = s.DB.Exec(`UPDATE lpsecrets.versions SET created_at=now()-interval '30 days' WHERE id=$1`, binding.Version); e != nil {
 		t.Fatal(e)
@@ -571,13 +606,25 @@ func TestHeadlessEncryptedUploadResolveDelete(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	sealed, e = protocol.SealDataKey(s.Config.EncryptionKey.PublicKey().Bytes(), protocol.KeyInfo("upload", s.Config.PublicURL, binding), dek)
-	if e != nil {
-		t.Fatal(e)
+	// The coming browser change seals to the hybrid key, which the service
+	// accepts only while it has one.
+	sealed, e = protocol.SealDataKey(s.Config.HybridEncryptionKey.PublicKey().Bytes(), protocol.KeyInfo("upload", s.Config.PublicURL, binding), dek)
+	if e != nil || protocol.KEMName(protocol.SealedKEM(sealed)) != "mlkem768-x25519" {
+		t.Fatal("hybrid upload seal", e)
 	}
+	hybrid := s.Config.HybridEncryptionKey
+	s.Config.HybridEncryptionKey = nil
+	beforeWrap = vault.calls.Load()
+	if w = call(t, s, "/v1/secrets/"+binding.ID+"/wrap", "POST", "operator", map[string]any{"version_id": binding.Version, "sealed_key": sealed}, nil); w.Code != 400 || vault.calls.Load() != beforeWrap {
+		t.Fatal("hybrid upload accepted without a hybrid service key", w.Code)
+	}
+	s.Config.HybridEncryptionKey = hybrid
 	w = call(t, s, "/v1/secrets/"+binding.ID+"/wrap", "POST", "operator", map[string]any{"version_id": binding.Version, "sealed_key": sealed}, nil)
 	if w.Code != 200 {
 		t.Fatal(w.Code, w.Body.String())
+	}
+	if !strings.Contains(scrape(t, s), "\n"+`secrets_data_keys_total{direction="upload",kem="mlkem768-x25519"} 1`+"\n") {
+		t.Fatal("hybrid upload not counted")
 	}
 	_ = json.Unmarshal(w.Body.Bytes(), &wrapped)
 	encrypted.WrappedKey = wrapped.Key
@@ -624,6 +671,47 @@ func TestHeadlessEncryptedUploadResolveDelete(t *testing.T) {
 	_ = s.DB.QueryRow(`SELECT count(*) FROM lpsecrets.versions`).Scan(&n)
 	if n != 0 {
 		t.Fatal("deleted encrypted payload retained")
+	}
+}
+
+func TestUploadKeyFollowsEnvelopeSize(t *testing.T) {
+	s := New(nil, Config{})
+	s.Config.EncryptionKey, _ = protocol.ClassicalKEM().GenerateKey()
+	s.Config.HybridEncryptionKey, _ = protocol.HybridKEM().GenerateKey()
+	for size, want := range map[int]hpke.PrivateKey{80: s.Config.EncryptionKey, 1168: s.Config.HybridEncryptionKey, 81: nil, 1167: nil, 0: nil} {
+		if got := s.uploadKey(make([]byte, size)); got != want {
+			t.Fatal("upload key for envelope size", size)
+		}
+	}
+	s.Config.HybridEncryptionKey = nil
+	if s.uploadKey(make([]byte, 1168)) != nil {
+		t.Fatal("hybrid envelope routed to the X25519 key")
+	}
+}
+
+// Browsers learn the upload keys from this signed reply; a hybrid key is
+// offered only when the service has one.
+func TestEncryptionKeyOffersHybridKeyWhenConfigured(t *testing.T) {
+	s, _, _, _ := dbService(t)
+	trust := s.trust()
+	for _, hybrid := range []hpke.PrivateKey{s.Config.HybridEncryptionKey, nil} {
+		s.Config.HybridEncryptionKey = hybrid
+		path := "/v1/encryption-key?nonce=" + strings.Repeat("n", 26) + "&orchestrator_address=" + testOwner
+		r := httptest.NewRequest("GET", s.Config.PublicURL+path, nil)
+		r.Header.Set("Authorization", "Bearer operator")
+		w := httptest.NewRecorder()
+		s.Handler().ServeHTTP(w, r)
+		if e := trust.VerifyResponse(r, nil, w.Body.Bytes(), w.Result()); e != nil || w.Code != 200 {
+			t.Fatal("unsigned or failed key reply", w.Code, e)
+		}
+		var keys map[string]string
+		if e := json.Unmarshal(w.Body.Bytes(), &keys); e != nil || keys["public_key"] != base64.StdEncoding.EncodeToString(s.Config.EncryptionKey.PublicKey().Bytes()) {
+			t.Fatal("X25519 key missing", w.Body.String())
+		}
+		offered, ok := keys["hybrid_public_key"]
+		if hybrid == nil && ok || hybrid != nil && offered != base64.StdEncoding.EncodeToString(hybrid.PublicKey().Bytes()) {
+			t.Fatal("hybrid key offer", hybrid != nil, w.Body.String())
+		}
 	}
 }
 func osReadFixture() ([]byte, error) {
