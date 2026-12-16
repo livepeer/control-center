@@ -102,6 +102,8 @@ Storage, retention, and Grafana access live in [telemetry storage](../deploy/REA
 
 Grafana provisions read-only dashboards from `deploy/grafana/dashboards` into **Telemetry**, filterable by `node_id` and `orchestrator`. People sign in with their console account. The dashboards and a person's own queries show an administrator every machine, and a member the machines of their orchestrators.
 
+Dashboards of Control Center's own components come from `deploy/grafana/admin-dashboards` and go into **Administrators**. Their series carry no orchestrator address, so only administrators see data in them. Provisioning leaves the folder open to everyone; [restrict it](../deploy/README.md#administrators-folder) to hide it from members.
+
 | Dashboard | Contents |
 | --- | --- |
 | **Fleet overview** | Reporting machines, silent `>= 5m` (seen in `7d`), restarts, OOM kills, per-machine CPU/memory/disk/network |
@@ -109,7 +111,8 @@ Grafana provisions read-only dashboards from `deploy/grafana/dashboards` into **
 | **Machine logs** | Logs filtered by machine, source, and regex |
 | **Apps and sessions** | Calls, failed calls and latency by orchestrator; Node app calls, failures, latency, load, sessions, runner requests, payments and runners by app and runner; the Node's runner and session events; a **Session ID** lookup |
 | **Telemetry pipeline** | Ingest rates/rejections, relay errors, token expiry, buffers, storage size |
-| **Secrets host** | The operator secrets service on its own host: health, requests, errors and latency by route, calls to the sign-in service, Control Center and Vault, dependency checks, Vault token TTL, enrollment grants, clean-up, tunnel connections, backups, host CPU/memory/disk; its logs: volume, errors and warnings, SSH logins, and a filterable log view ([below](#secrets-host-telemetry)) |
+| **Secrets host** (Administrators) | The operator secrets service on its own host: health, requests, errors and latency by route, calls to the sign-in service, Control Center and Vault, data keys by direction and KEM with the X25519 count over 13 days, dependency checks, Vault token TTL, enrollment grants, clean-up, tunnel connections, backups, host CPU/memory/disk; its logs: volume, errors and warnings, SSH logins, and a filterable log view ([below](#secrets-host-telemetry)) |
+| **Control plane** (Administrators) | The API's own `/metrics`: whether the scrape succeeds, the revision and the images it deploys, the database pool (connections in use, idle and open, waits for a connection, connections closed by pool limits), the configuration pass (duration and time since it ended), the tunnel reconcile (queue delay, oldest verification), MCP requests by result, and enrollment grants and telemetry credentials issued |
 
 **Apps and sessions** is filterable by app and runner too, and **Machine detail** links to it. Its **By orchestrator** row compares the selected orchestrators side by side; operators see the same measures for their own orchestrator in the console's [app performance](#app-performance). Its panels use the Node's own metrics and logs; Node metrics never carry session IDs, so a session is traced through logs:
 

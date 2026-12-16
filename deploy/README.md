@@ -187,14 +187,34 @@ Alerting, snapshots and public dashboards are off, because people who are not
 administrators can edit, and Grafana's own proxy goes only to vmauth.
 The dashboards in the Telemetry folder come from `deploy/grafana/dashboards`
 and cannot be changed in the UI; administrators and members can add their own
-beside them. Set `TelemetryEnabled = false` in `config.toml` to stop telemetry
-fleet-wide.
+beside them. The [Administrators folder](#administrators-folder) comes from
+`deploy/grafana/admin-dashboards` the same way. Set `TelemetryEnabled = false`
+in `config.toml` to stop telemetry fleet-wide.
 
 Grafana once signed administrators in through Cloudflare Access instead. That
 mode is gone, and `GRAFANA_SIGN_IN`, `CF_ACCESS_TEAM_DOMAIN` and
 `CF_ACCESS_AUD` are no longer read. An account that mode created cannot sign
 in with the console: start Grafana on an empty
 `/opt/controlcenter-telemetry/grafana` when moving over.
+
+### Administrators folder
+
+The Administrators folder holds the dashboards of Control Center's own
+components, **Control plane** and **Secrets host**. Their series carry no
+orchestrator address, so members see no data in them, but Grafana creates the
+folder open to everyone. To hide it, an administrator does this once for each
+Grafana database:
+
+1. In Grafana, open **Dashboards**, then the **Administrators** folder.
+2. Choose **Folder actions**, then **Manage permissions**.
+3. Remove the **Editor** and **Viewer** roles, and keep **Admin**.
+
+Members (Editor) and people with no orchestrator (Viewer) then can neither open
+nor find these dashboards; for someone already signed in this can take a
+minute. Restarts and dashboard changes keep the restriction; check it after a
+Grafana upgrade. Repeat the steps whenever Grafana creates the folder again,
+for example on an empty `/opt/controlcenter-telemetry/grafana` or after
+someone deletes the folder.
 
 <a name="assistant-access"></a>
 
