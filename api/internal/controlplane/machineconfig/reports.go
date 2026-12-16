@@ -21,9 +21,7 @@ var ErrReportBusy = errors.New("status report temporarily busy")
 // RecordContact counts accepted reports without making old observations fresh.
 // The caller holds an enrollment fence and commits only accepted reports.
 func RecordContact(ctx context.Context, tx *sql.Tx, node string) error {
-	_, err := tx.ExecContext(ctx, `UPDATE lpcc.machines m SET last_status_at=GREATEST(m.last_status_at,statement_timestamp())
- FROM (SELECT node_id FROM lpcc.machines WHERE node_id=$1 FOR NO KEY UPDATE NOWAIT) contact
- WHERE m.node_id=contact.node_id`, node)
+	_, err := tx.ExecContext(ctx, `SELECT lpcc.record_machine_contact($1)`, node)
 	return err
 }
 
@@ -41,8 +39,13 @@ func reportDBError(err error) error {
 		return ErrStaleStatus
 	}
 	var pg *pgconn.PgError
-	if errors.As(err, &pg) && pg.Code == "55P03" && pg.Hint != "reading previous machine report" {
-		return ErrReportBusy
+	if errors.As(err, &pg) && pg.Code == "55P03" {
+		switch pg.Hint {
+		case "reading previous machine report", "writing machine report":
+			return err
+		default:
+			return ErrReportBusy
+		}
 	}
 	return err
 }
@@ -50,23 +53,63 @@ func reportDBError(err error) error {
 // RecordReport binds observations to the current enrollment credential and
 // rejects observations ahead of the persisted machine rollout. It returns
 // whether the observation can advance an outstanding drain.
-func (s *Manager) RecordReport(ctx context.Context, m Machine, report Report) (bool, error) {
-	receivedAt := time.Now()
-	record, err := s.store.Load(ctx, m.NodeID)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return false, err
-	}
-	if report.Generation > max(record.Generation, 1) {
+func (s *Manager) RecordReport(ctx context.Context, m Machine, state State, previousJSON []byte, report Report, receivedAt time.Time) (bool, error) {
+	if report.Generation > max(state.Generation, 1) {
 		return false, ErrStatusAhead
 	}
 	if report.ReportVersion != 1 || report.Sequence == 0 || report.ObservedAt.IsZero() {
 		return false, ErrStaleStatus
 	}
-
 	if err := s.validateObservations(ctx, m, report); err != nil {
 		return false, err
 	}
 
+	if !m.Terminal && report.Onchain == nil && !report.Drained {
+		wake, err := s.recordActiveReport(ctx, m, state, report, previousJSON, receivedAt)
+		if !errors.Is(err, errReportChanged) {
+			return wake, err
+		}
+		// A concurrent report changed the snapshot. Repeat the checks using
+		// the previous report read under the transaction's fence.
+	}
+	return s.recordReportTransaction(ctx, m, state, report, receivedAt)
+}
+
+var errReportChanged = errors.New("previous report changed")
+
+func (s *Manager) recordActiveReport(ctx context.Context, m Machine, state State, report Report, previousJSON []byte, receivedAt time.Time) (bool, error) {
+	var previous Report
+	if err := json.Unmarshal(previousJSON, &previous); err != nil {
+		return false, err
+	}
+	normalizeReport(&report, previous, receivedAt)
+	payload, freshnessOnly, err := reportWritePayload(m, state, previous, report)
+	if err != nil {
+		return false, err
+	}
+	var result string
+	err = s.store.DB.QueryRowContext(ctx, `SELECT lpcc.record_active_machine_report($1,$2,$3,$4,$5,$6,$7)`,
+		m.NodeID, report.Component, report.Generation, m.CredentialVersion, string(previousJSON), payload, freshnessOnly).Scan(&result)
+	if err != nil {
+		return false, reportDBError(err)
+	}
+	switch result {
+	case "accepted":
+		return payload != nil && reportWakesReconcile(state, previous, report), nil
+	case "changed":
+		return false, errReportChanged
+	case "busy":
+		return false, ErrReportBusy
+	case "stale":
+		return false, ErrStaleStatus
+	case "rejected":
+		return false, reportWriteRejection(m, previous, report)
+	default:
+		return false, errors.New("unexpected machine report result")
+	}
+}
+
+func (s *Manager) recordReportTransaction(ctx context.Context, m Machine, state State, report Report, receivedAt time.Time) (bool, error) {
 	tx, err := s.store.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
@@ -109,52 +152,27 @@ func (s *Manager) RecordReport(ctx context.Context, m Machine, report Report) (b
 	if err := json.Unmarshal(previousJSON, &previous); err != nil {
 		return false, err
 	}
-	if report.Sequence == previous.Sequence {
-		report.ClockUncertain = report.ClockUncertain || previous.ClockUncertain
-	} else {
-		report.ClockUncertain = report.ClockUncertain || report.ObservedAt.After(receivedAt.Add(5*time.Second)) || (!previous.ClockUncertain && !previous.ObservedAt.IsZero() && report.ObservedAt.Before(previous.ObservedAt))
-	}
+	normalizeReport(&report, previous, receivedAt)
 	if m.Terminal {
-		if (report.Component != "runner" && report.Component != "app-reconciler") || report.Generation != record.Generation || report.Drained || report.Evidence != nil {
+		if (report.Component != "runner" && report.Component != "app-reconciler") || report.Generation != state.Generation || report.Drained || report.Evidence != nil {
 			return false, ErrStaleStatus
 		}
 	}
-	reasons := map[string]bool{"onchain_not_ready": true, "ready": true, "applying": true, "offline": true, "failed": true, "drain_pending": true, "removed": true, "tls_pending": true}
-	if !reasons[report.Reason] {
-		report.Reason = "failed"
-	}
-	if report.Sequence == previous.Sequence && reflect.DeepEqual(previous, report) {
-		return false, commitReport(ctx, tx, m)
-	}
-
-	if report.Component == "runner" {
-		if report.BundleFormat != contract.BundleFormat || report.Apps == nil {
-			return false, ErrStaleStatus
-		}
-		if report.Drained && (report.ClockUncertain || !validDrainEvidence(m, record.State, report, time.Now())) {
-			return false, ErrStaleStatus
-		}
-	}
-	raw, _ := json.Marshal(report)
-	result, err := tx.ExecContext(ctx, `INSERT INTO lpcc.machine_reports(node_id,component,generation,credential_version,report)
- SELECT $1,$2,$3,$4,$5 WHERE EXISTS(SELECT FROM lpcc.enrollments e WHERE e.node_id=$1 AND e.credential_version=$4
- AND ((NOT $6 AND e.retired_at IS NULL) OR ($6 AND e.retired_at IS NOT NULL AND e.terminal_sha256 IS NOT NULL)))
- ON CONFLICT(node_id,component) DO UPDATE SET generation=EXCLUDED.generation,credential_version=EXCLUDED.credential_version,report=EXCLUDED.report,received_at=now()
- WHERE lpcc.machine_reports.generation<=EXCLUDED.generation AND lpcc.machine_reports.credential_version<=EXCLUDED.credential_version
- AND ($2<>'runner' OR
- (COALESCE((lpcc.machine_reports.report#>>'{apps,desired_generation}')::bigint,0)<=COALESCE((EXCLUDED.report#>>'{apps,desired_generation}')::bigint,0)
- AND (COALESCE((lpcc.machine_reports.report#>>'{apps,desired_generation}')::bigint,0)<>COALESCE((EXCLUDED.report#>>'{apps,desired_generation}')::bigint,0)
- OR COALESCE(lpcc.machine_reports.report#>>'{apps,desired_digest}','')=COALESCE(EXCLUDED.report#>>'{apps,desired_digest}',''))))
- AND (lpcc.machine_reports.credential_version<EXCLUDED.credential_version OR COALESCE((lpcc.machine_reports.report->>'sequence')::numeric,0)<COALESCE((EXCLUDED.report->>'sequence')::numeric,0))`, m.NodeID, report.Component, report.Generation, m.CredentialVersion, string(raw), m.Terminal)
+	payload, freshnessOnly, err := reportWritePayload(m, state, previous, report)
 	if err != nil {
 		return false, err
 	}
-	n, _ := result.RowsAffected()
-	if n == 0 {
-		if report.Component != "runner" && previous.CredentialVersion == report.CredentialVersion && previous.Sequence >= report.Sequence {
-			return false, ErrReportOrder
-		}
-		return false, ErrStaleStatus
+	if payload == nil {
+		return false, commitReport(ctx, tx, m)
+	}
+	var written bool
+	err = tx.QueryRowContext(ctx, `SELECT lpcc.write_machine_report($1,$2,$3,$4,$5,$6,$7)`,
+		m.NodeID, report.Component, report.Generation, m.CredentialVersion, m.Terminal, payload, freshnessOnly).Scan(&written)
+	if err != nil {
+		return false, err
+	}
+	if !written {
+		return false, reportWriteRejection(m, previous, report)
 	}
 	if onchainErr != nil {
 		return false, onchainErr
@@ -168,12 +186,64 @@ func (s *Manager) RecordReport(ctx context.Context, m Machine, report Report) (b
 	if m.Terminal {
 		return false, nil
 	}
-	drainWake := report.Component == "runner" && report.Drained && record.DrainRequested && report.Generation == record.Generation
+	return reportWakesReconcile(state, previous, report), nil
+}
+
+func normalizeReport(report *Report, previous Report, receivedAt time.Time) {
+	if report.Sequence == previous.Sequence {
+		report.ClockUncertain = report.ClockUncertain || previous.ClockUncertain
+	} else {
+		report.ClockUncertain = report.ClockUncertain || report.ObservedAt.After(receivedAt.Add(5*time.Second)) || (!previous.ClockUncertain && !previous.ObservedAt.IsZero() && report.ObservedAt.Before(previous.ObservedAt))
+	}
+	switch report.Reason {
+	case "onchain_not_ready", "ready", "applying", "offline", "failed", "drain_pending", "removed", "tls_pending":
+	default:
+		report.Reason = "failed"
+	}
+}
+
+// A nil payload marks an exact retry, which only records contact.
+func reportWritePayload(m Machine, state State, previous, report Report) (any, bool, error) {
+	if report.Sequence == previous.Sequence && reflect.DeepEqual(previous, report) {
+		return nil, false, nil
+	}
+	if report.Component == "runner" {
+		if report.BundleFormat != contract.BundleFormat || report.Apps == nil {
+			return nil, false, ErrStaleStatus
+		}
+		if report.Drained && (report.ClockUncertain || !validDrainEvidence(m, state, report, time.Now())) {
+			return nil, false, ErrStaleStatus
+		}
+	}
+	if previous.Sequence != 0 && previous.Sequence < report.Sequence {
+		probe := previous
+		probe.Sequence, probe.ObservedAt = report.Sequence, report.ObservedAt
+		if reflect.DeepEqual(probe, report) {
+			raw, err := json.Marshal(struct {
+				Sequence   uint64    `json:"sequence"`
+				ObservedAt time.Time `json:"observed_at"`
+			}{report.Sequence, report.ObservedAt})
+			return string(raw), true, err
+		}
+	}
+	raw, err := json.Marshal(report)
+	return string(raw), false, err
+}
+
+func reportWriteRejection(m Machine, previous, report Report) error {
+	if report.Component != "runner" && previous.CredentialVersion == m.CredentialVersion && previous.Sequence >= report.Sequence {
+		return ErrReportOrder
+	}
+	return ErrStaleStatus
+}
+
+func reportWakesReconcile(state State, previous, report Report) bool {
+	drainWake := report.Component == "runner" && report.Drained && state.DrainRequested && report.Generation == state.Generation
 	if previous.Drained && previous.Generation == report.Generation && previous.Evidence != nil && report.Evidence != nil && previous.Evidence.Target == report.Evidence.Target && time.Now().Before(previous.Evidence.ExpiresAt) {
 		drainWake = false
 	}
-	onchainWake := report.Component == "runtime" && report.Onchain != nil && (report.Onchain.Mode == "onchain" && record.ApprovedConfigDigest != report.ConfigDigest)
-	return onchainWake || drainWake || (report.Component == "runtime" && (report.Ready && record.ApplyingConfigDigest != "" && report.ConfigDigest == record.ApplyingConfigDigest && report.Generation == record.Generation)), nil
+	onchainWake := report.Component == "runtime" && report.Onchain != nil && report.Onchain.Mode == "onchain" && state.ApprovedConfigDigest != report.ConfigDigest
+	return onchainWake || drainWake || (report.Component == "runtime" && report.Ready && state.ApplyingConfigDigest != "" && report.ConfigDigest == state.ApplyingConfigDigest && report.Generation == state.Generation)
 }
 
 func validDrainEvidence(m Machine, state State, report Report, now time.Time) bool {

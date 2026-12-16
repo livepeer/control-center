@@ -126,7 +126,7 @@ func (s Store) Report(ctx context.Context, m Machine, component string) (Report,
 	var r Report
 	var raw []byte
 	var at time.Time
-	err := s.DB.QueryRowContext(ctx, `SELECT report,received_at FROM lpcc.machine_reports WHERE node_id=$1 AND component=$2 AND credential_version=$3`, m.NodeID, component, m.CredentialVersion).Scan(&raw, &at)
+	err := s.DB.QueryRowContext(ctx, `SELECT report || COALESCE(observation,'{}'::jsonb),received_at FROM lpcc.machine_reports WHERE node_id=$1 AND component=$2 AND credential_version=$3`, m.NodeID, component, m.CredentialVersion).Scan(&raw, &at)
 	if err == nil {
 		err = json.Unmarshal(raw, &r)
 		at = ObservationTime(r, at)

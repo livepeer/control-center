@@ -6,12 +6,14 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"io"
 	"net/http"
 	"strconv"
+	"time"
 	"uuid"
 
 	"github.com/livepeer/control-center/api/internal/controlplane/machineapps"
@@ -24,10 +26,14 @@ func (s *Server) enrollmentToken(m Machine) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 func (s *Server) authenticateMachine(ctx context.Context, node, token string, retired bool) (Machine, error) {
+	return s.authenticateEnrollment(ctx, node, token, retired, s.machineEnrollment)
+}
+
+func (s *Server) authenticateEnrollment(ctx context.Context, node, token string, retired bool, load func(context.Context, string) (Machine, error)) (Machine, error) {
 	if !fingerprintPattern.MatchString(token) {
 		return Machine{}, problem(401, "invalid_machine_credential", "Invalid machine credential.")
 	}
-	m, e := s.machineEnrollment(ctx, node)
+	m, e := load(ctx, node)
 	if e != nil {
 		return m, e
 	}
@@ -37,19 +43,26 @@ func (s *Server) authenticateMachine(ctx context.Context, node, token string, re
 	}
 	return m, nil
 }
+
+const machineEnrollmentColumns = `e.node_id,e.orchestrator_address::text,e.fingerprint,e.hostname,e.install_dir,e.k3s_version,e.credential_version,
+ e.retired_at IS NOT NULL,COALESCE(m.tunnel_eligible,false)`
+
 func (s *Server) machineEnrollment(ctx context.Context, node string) (Machine, error) {
+	return scanMachineEnrollment(s.db.QueryRowContext(ctx, `SELECT `+machineEnrollmentColumns+`
+ FROM lpcc.enrollments e LEFT JOIN lpcc.machines m USING(node_id) WHERE e.node_id=$1`, node))
+}
+
+func scanMachineEnrollment(row *sql.Row, extra ...any) (Machine, error) {
 	var m Machine
-	e := s.db.QueryRowContext(ctx, `SELECT e.node_id,e.orchestrator_address::text,e.fingerprint,e.hostname,e.install_dir,e.k3s_version,e.credential_version,
- e.retired_at IS NOT NULL,COALESCE(m.tunnel_eligible,false)
- FROM lpcc.enrollments e LEFT JOIN lpcc.machines m USING(node_id) WHERE e.node_id=$1`, node).Scan(&m.NodeID, &m.OrchestratorAddress, &m.Fingerprint, &m.Hostname, &m.InstallDir, &m.K3sVersion, &m.CredentialVersion, &m.Terminal, &m.tunnelEligible)
+	fields := []any{&m.NodeID, &m.OrchestratorAddress, &m.Fingerprint, &m.Hostname, &m.InstallDir, &m.K3sVersion,
+		&m.CredentialVersion, &m.Terminal, &m.tunnelEligible}
+	e := row.Scan(append(fields, extra...)...)
 	if errors.Is(e, sql.ErrNoRows) {
 		return m, problem(404, "machine_not_found", "Machine not found.")
 	}
-	if e != nil {
-		return m, e
-	}
-	return m, nil
+	return m, e
 }
+
 func boundedInput(r *http.Request, out any, limit int64) error {
 	raw, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
 	if err != nil || int64(len(raw)) > limit || jsonv2.Unmarshal(raw, out, jsonv2.RejectUnknownMembers(true), jsontext.AllowDuplicateNames(false)) != nil {
@@ -204,17 +217,46 @@ func (s *Server) connectorToken(w http.ResponseWriter, r *http.Request) {
 	respond(w, 200, map[string]any{"token": token, "node_id": m.NodeID, "tunnel_id": state.TunnelID, "generation": state.Generation, "credential_generation": state.CredentialGeneration, "provider_version": state.ProviderVersion})
 }
 func (s *Server) machineStatus(w http.ResponseWriter, r *http.Request) {
-	m, e := s.authenticateMachine(r.Context(), r.PathValue("node_id"), bearer(r), true)
-	if e != nil {
-		s.respondError(w, e)
-		return
-	}
+	token := bearer(r)
 	var report machineconfig.Report
-	if e = boundedInput(r, &report, 128<<10); e != nil {
-		s.respondError(w, e)
+	var inputErr error
+	if fingerprintPattern.MatchString(token) {
+		inputErr = boundedInput(r, &report, 128<<10)
+	}
+	receivedAt := time.Now()
+	validComponent := false
+	switch report.Component {
+	case "runtime", "connector", "runner", "app-reconciler":
+		validComponent = true
+	}
+	component := ""
+	if inputErr == nil && validComponent && report.Onchain == nil && !report.Drained {
+		component = report.Component
+	}
+
+	var rollout, previous []byte
+	m, e := s.authenticateEnrollment(r.Context(), r.PathValue("node_id"), token, true, func(ctx context.Context, node string) (Machine, error) {
+		return scanMachineEnrollment(s.db.QueryRowContext(ctx, `SELECT `+machineEnrollmentColumns+`,
+ COALESCE(s.rollout,'{}'::jsonb),COALESCE(p.report || COALESCE(p.observation,'{}'::jsonb),'{}'::jsonb)
+ FROM lpcc.enrollments e LEFT JOIN lpcc.machines m USING(node_id)
+ LEFT JOIN lpcc.machine_states s USING(node_id)
+ LEFT JOIN lpcc.machine_reports p ON p.node_id=e.node_id AND p.credential_version=e.credential_version
+  AND p.component=$2 AND e.retired_at IS NULL
+ WHERE e.node_id=$1`, node, component), &rollout, &previous)
+	})
+	if e != nil {
+		if diagnosticReason(e) == lockTimeoutReason {
+			s.databaseError(w, e)
+		} else {
+			s.respondError(w, e)
+		}
 		return
 	}
-	if report.NodeID != m.NodeID || report.CredentialVersion != m.CredentialVersion || report.Generation < 1 || (report.Component != "runtime" && report.Component != "connector" && report.Component != "runner" && report.Component != "app-reconciler") {
+	if inputErr != nil {
+		s.respondError(w, inputErr)
+		return
+	}
+	if report.NodeID != m.NodeID || report.CredentialVersion != m.CredentialVersion || report.Generation < 1 || !validComponent {
 		fail(w, 409, "status does not match enrollment")
 		return
 	}
@@ -222,7 +264,12 @@ func (s *Server) machineStatus(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "invalid status digest")
 		return
 	}
-	wake, err := s.configs.RecordReport(r.Context(), configurationMachine(m), report)
+	var state machineconfig.State
+	if e = json.Unmarshal(rollout, &state); e != nil {
+		s.databaseError(w, e)
+		return
+	}
+	wake, err := s.configs.RecordReport(r.Context(), configurationMachine(m), state, previous, report, receivedAt)
 	if err != nil {
 		if errors.Is(err, machineconfig.ErrReportOrder) {
 			fail(w, http.StatusPreconditionFailed, err.Error())

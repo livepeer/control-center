@@ -32,7 +32,7 @@ func prepareOnchainReport(ctx context.Context, tx *sql.Tx, m Machine, r Report) 
 	// An already recorded sequence can only succeed as an exact retry.
 	var recorded bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM lpcc.machine_reports WHERE node_id=$1 AND component=$2
- AND credential_version=$3 AND (report->>'sequence')::numeric >= $4::numeric)`,
+ AND credential_version=$3 AND COALESCE((observation->>'sequence')::numeric,(report->>'sequence')::numeric) >= $4::numeric)`,
 		m.NodeID, r.Component, m.CredentialVersion, strconv.FormatUint(r.Sequence, 10)).Scan(&recorded)
 	if err != nil {
 		return prepared, err

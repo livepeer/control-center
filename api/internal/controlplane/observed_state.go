@@ -214,9 +214,9 @@ const observationJoins = `
  ) assignments ON true
  LEFT JOIN LATERAL (
   SELECT jsonb_agg(to_jsonb(r)) AS data FROM (
-   SELECT component,received_at,CASE WHEN i.detail THEN report ELSE jsonb_build_object(
+   SELECT component,received_at,CASE WHEN i.detail THEN report || COALESCE(observation,'{}'::jsonb) ELSE jsonb_build_object(
     'generation',report->'generation','ready',report->'ready','reason',report->'reason',
-    'observed_at',report->'observed_at','clock_uncertain',report->'clock_uncertain',
+    'observed_at',COALESCE(observation->'observed_at',report->'observed_at'),'clock_uncertain',report->'clock_uncertain',
     'onchain',report->'onchain','ingress_ready',report->'ingress_ready','ingress_config_digest',report->'ingress_config_digest',
     'connector_observed_at',report->'connector_observed_at','connector_expires_at',report->'connector_expires_at',
     'apps_error',report->'apps_error','apps_error_bundle_digest',report->'apps_error_bundle_digest',
