@@ -1,4 +1,5 @@
-# Dashboards are versioned in deploy/grafana/dashboards; UI edits are not kept.
+# Dashboards are versioned in deploy/grafana/dashboards and
+# deploy/grafana/admin-dashboards; UI edits are not kept.
 apiVersion: 1
 providers:
   - name: telemetry
@@ -8,3 +9,14 @@ providers:
     allowUiUpdates: false
     options:
       path: /etc/grafana/dashboards
+  # Dashboards drawn only from Control Center's own components, which carry no
+  # orchestrator address, so members would see no data. Provisioning sets no
+  # folder permissions: an administrator restricts this folder in the UI.
+  - name: administrators
+    folder: Administrators
+    folderUid: lp-administrators
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    options:
+      path: /etc/grafana/admin-dashboards

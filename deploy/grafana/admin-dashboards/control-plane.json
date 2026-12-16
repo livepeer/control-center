@@ -1,0 +1,839 @@
+{
+  "uid": "lp-control-plane",
+  "title": "Control plane",
+  "description": "The Control Center API's own state, scraped by VictoriaMetrics every 30 seconds (job=\"controlcenter-api\"): its database connection pool, configuration and tunnel passes, MCP requests, credentials it issues and the release it runs. These series carry no orchestrator label, so only administrators see data.",
+  "tags": [
+    "control-plane",
+    "telemetry"
+  ],
+  "editable": false,
+  "schemaVersion": 39,
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "refresh": "1m",
+  "panels": [
+    {
+      "type": "stat",
+      "title": "API",
+      "description": "Up when VictoriaMetrics' last scrape of the API's /metrics succeeded. Every other panel here comes from that scrape, every 30 seconds. /metrics also queries the database for the tunnel panels, so while every pool connection stays in use for longer than the 10-second scrape timeout, the scrape fails and the panels show gaps.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "Down",
+                  "color": "red"
+                },
+                "1": {
+                  "text": "Up",
+                  "color": "green"
+                }
+              }
+            }
+          ],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "max(up{job=\"controlcenter-api\"})",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "id": 1,
+      "options": {
+        "colorMode": "background",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Revision",
+      "description": "The control-center commit the API runs. The panel at the bottom lists the Runtime, connector and Node images it deploys to machines.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "label_replace(control_deployment_info{job=\"controlcenter-api\"}, \"revision\", \"$1\", \"revision\", \"(.{7}).*\")",
+          "legendFormat": "{{revision}}",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "gridPos": {
+        "x": 4,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "id": 2,
+      "options": {
+        "colorMode": "background",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "textMode": "name"
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Database pool in use",
+      "description": "Connections running a query, as a share of the pool's maximum. At 100% every query waits for a connection first, and that wait counts against its deadline.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 0.8
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "max(control_db_in_use_connections{job=\"controlcenter-api\"}) / max(control_db_max_open_connections{job=\"controlcenter-api\"})",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "gridPos": {
+        "x": 8,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "id": 3,
+      "options": {
+        "colorMode": "background",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Connection waits per second",
+      "description": "Queries per second that found every pool connection in use, over 5 minutes.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 1
+              },
+              {
+                "color": "red",
+                "value": 10
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "sum(rate(control_db_wait_count_total{job=\"controlcenter-api\"}[5m]))",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "id": 4,
+      "options": {
+        "colorMode": "background",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Since configuration pass",
+      "description": "Seconds since the last per-machine configuration pass ended. Passes start every CONFIG_RECONCILE_INTERVAL (1 minute by default), and sooner when something changes. A pass ends even when some machines fail; the API logs those. No pass starts while the policy step before it fails, so this grows, and after the API starts it shows no data until a pass ends.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 180
+              },
+              {
+                "color": "red",
+                "value": 600
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "time() - max(control_config_reconcile_last_pass_end_timestamp_seconds{job=\"controlcenter-api\"})",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "gridPos": {
+        "x": 16,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "id": 5,
+      "options": {
+        "colorMode": "background",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Tunnel queue delay",
+      "description": "How long the machine that has waited longest for its tunnel reconcile has been due. It grows when tunnel provisioning or clean-up backs up.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 120
+              },
+              {
+                "color": "red",
+                "value": 600
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "max(control_tunnel_reconcile_queue_max_delay_seconds{job=\"controlcenter-api\"})",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "gridPos": {
+        "x": 20,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "id": 6,
+      "options": {
+        "colorMode": "background",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Database pool",
+      "description": "The API's connection pool: connections open, running a query (in use) and idle, against the pool's maximum.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "stacking": {
+              "mode": "none"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "max(control_db_open_connections{job=\"controlcenter-api\"})",
+          "legendFormat": "open"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "B",
+          "expr": "max(control_db_in_use_connections{job=\"controlcenter-api\"})",
+          "legendFormat": "in use"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "C",
+          "expr": "max(control_db_idle_connections{job=\"controlcenter-api\"})",
+          "legendFormat": "idle"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "D",
+          "expr": "max(control_db_max_open_connections{job=\"controlcenter-api\"})",
+          "legendFormat": "maximum"
+        }
+      ],
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 12,
+        "h": 8
+      },
+      "id": 7
+    },
+    {
+      "type": "timeseries",
+      "title": "Waiting for a connection",
+      "description": "Queries per second that waited for a pool connection, and seconds spent waiting per second, which is the average number of queries waiting at any moment.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "stacking": {
+              "mode": "none"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "sum(rate(control_db_wait_count_total{job=\"controlcenter-api\"}[5m]))",
+          "legendFormat": "waits per second"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "B",
+          "expr": "sum(rate(control_db_wait_duration_seconds_total{job=\"controlcenter-api\"}[5m]))",
+          "legendFormat": "queries waiting (average)"
+        }
+      ],
+      "gridPos": {
+        "x": 12,
+        "y": 4,
+        "w": 12,
+        "h": 8
+      },
+      "id": 8
+    },
+    {
+      "type": "timeseries",
+      "title": "Configuration pass",
+      "description": "Duration of the latest per-machine configuration pass, and seconds since it ended. A rising gap means passes are slow, stalled, or not starting because the policy step before them fails, so machines keep their previous configuration. A pass ends even when some machines fail; the API logs those.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "stacking": {
+              "mode": "none"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "max(control_config_reconcile_last_pass_seconds{job=\"controlcenter-api\"})",
+          "legendFormat": "last pass duration"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "B",
+          "expr": "time() - max(control_config_reconcile_last_pass_end_timestamp_seconds{job=\"controlcenter-api\"})",
+          "legendFormat": "since last pass ended"
+        }
+      ],
+      "gridPos": {
+        "x": 0,
+        "y": 12,
+        "w": 12,
+        "h": 8
+      },
+      "id": 9
+    },
+    {
+      "type": "timeseries",
+      "title": "Connections closed by the pool per hour",
+      "description": "Connections the pool closed because too many were idle, one stayed idle too long, or one reached its maximum lifetime. Each is reopened when needed, and a new connection to the database costs several round trips.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "stacking": {
+              "mode": "none"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "sum(increase(control_db_max_idle_closed_total{job=\"controlcenter-api\"}[1h]))",
+          "legendFormat": "too many idle"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "B",
+          "expr": "sum(increase(control_db_max_idle_time_closed_total{job=\"controlcenter-api\"}[1h]))",
+          "legendFormat": "idle too long"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "C",
+          "expr": "sum(increase(control_db_max_lifetime_closed_total{job=\"controlcenter-api\"}[1h]))",
+          "legendFormat": "maximum lifetime"
+        }
+      ],
+      "gridPos": {
+        "x": 12,
+        "y": 12,
+        "w": 12,
+        "h": 8
+      },
+      "id": 10
+    },
+    {
+      "type": "timeseries",
+      "title": "Tunnel reconcile",
+      "description": "Queue delay: how long the longest-waiting machine has been due for its tunnel reconcile. Oldest verification: the age of the oldest check among ready tunnels. A ready tunnel is due for its next check a fifth of TunnelStatusTTL after the last (at most 2 minutes) plus up to half that again, and discovery stops listing it as ready once its check is older than TunnelStatusTTL (10 minutes in the shipped configuration).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "stacking": {
+              "mode": "none"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "max(control_tunnel_reconcile_queue_max_delay_seconds{job=\"controlcenter-api\"})",
+          "legendFormat": "queue delay"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "B",
+          "expr": "max(control_tunnel_verification_max_age_seconds{job=\"controlcenter-api\"})",
+          "legendFormat": "oldest verification"
+        }
+      ],
+      "gridPos": {
+        "x": 0,
+        "y": 20,
+        "w": 12,
+        "h": 8
+      },
+      "id": 11
+    },
+    {
+      "type": "timeseries",
+      "title": "MCP requests per hour",
+      "description": "Requests to Control Center MCP by result. Forwarded requests passed the gateway's checks and reached Control Center's MCP server: tool listings and operator tools as well as metrics and logs queries, and a forwarded call can still fail inside its tool. The gateway refused the rest: unauthorized (no valid sign-in), forbidden (host or origin not allowed), rate_limited, invalid (a batch, or an unreadable or too-large body, from a client on an MCP version before 2025-06-18; on later versions the MCP server rejects these and they count as forwarded), and unavailable (the sign-in keys or the session check could not be reached). No data while MCP is off.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "stacking": {
+              "mode": "none"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "sum by (result) (increase(control_mcp_requests_total{job=\"controlcenter-api\"}[1h]))",
+          "legendFormat": "{{result}}"
+        }
+      ],
+      "gridPos": {
+        "x": 12,
+        "y": 20,
+        "w": 12,
+        "h": 8
+      },
+      "id": 12
+    },
+    {
+      "type": "timeseries",
+      "title": "Enrollment and telemetry credentials per hour",
+      "description": "Enrollment grants the API issued, grant requests it refused because the sign-in token was invalid or could not be checked, and telemetry credentials it issued to machines. Requests refused after sign-in, for example for an orchestrator that is not active on chain, are not counted.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "stacking": {
+              "mode": "none"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "sum(increase(control_enrollment_grants_issued_total{job=\"controlcenter-api\"}[1h]))",
+          "legendFormat": "grants issued"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "B",
+          "expr": "sum(increase(control_enrollment_grants_rejected_total{job=\"controlcenter-api\"}[1h]))",
+          "legendFormat": "refused at sign-in"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "C",
+          "expr": "sum(increase(control_telemetry_tokens_issued_total{job=\"controlcenter-api\"}[1h]))",
+          "legendFormat": "telemetry credentials issued"
+        }
+      ],
+      "gridPos": {
+        "x": 0,
+        "y": 28,
+        "w": 12,
+        "h": 8
+      },
+      "id": 13
+    },
+    {
+      "type": "state-timeline",
+      "title": "Revisions running",
+      "description": "Which control-center commit the API ran over the selected time range. A new band starts with each release.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "1": {
+                  "text": "running"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "label_replace(max by (revision) (control_deployment_info{job=\"controlcenter-api\"}), \"revision\", \"$1\", \"revision\", \"(.{7}).*\")",
+          "legendFormat": "{{revision}}"
+        }
+      ],
+      "gridPos": {
+        "x": 12,
+        "y": 28,
+        "w": 12,
+        "h": 8
+      },
+      "id": 14,
+      "options": {
+        "showValue": "never",
+        "legend": {
+          "showLegend": false
+        }
+      }
+    },
+    {
+      "type": "table",
+      "title": "Deployed release",
+      "description": "What the API runs and deploys to machines: its commit and the Runtime, connector and Node images. A release that changes the Runtime image upgrades every enrolled host.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "control_deployment_info{job=\"controlcenter-api\"}",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "Value": true,
+              "__name__": true,
+              "instance": true,
+              "job": true
+            },
+            "indexByName": {
+              "revision": 0,
+              "runtime_image": 1,
+              "runtime_connector_image": 2,
+              "runtime_node_image": 3
+            },
+            "renameByName": {
+              "revision": "Revision",
+              "runtime_image": "Runtime image",
+              "runtime_connector_image": "Connector image",
+              "runtime_node_image": "Node image"
+            }
+          }
+        }
+      ],
+      "gridPos": {
+        "x": 0,
+        "y": 36,
+        "w": 24,
+        "h": 5
+      },
+      "id": 15
+    }
+  ]
+}

@@ -16,6 +16,7 @@ RUN set -eu; \
     chmod -R a+rX,go-w /opt/grafana-plugins
 COPY deploy/grafana/provisioning /etc/grafana/provisioning
 COPY deploy/grafana/dashboards /etc/grafana/dashboards
+COPY deploy/grafana/admin-dashboards /etc/grafana/admin-dashboards
 COPY --chmod=0755 deploy/grafana/entrypoint.sh /usr/local/bin/grafana-entrypoint
 # The entrypoint switches on the one login, the console's own sign-in, and
 # refuses to start without its settings. Every other login stays off.
