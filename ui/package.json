@@ -13,6 +13,7 @@
   "dependencies": {
     "@hpke/core": "1.10.1",
     "@hpke/dhkem-x25519": "1.8.1",
+    "@hpke/hybridkem-x-wing": "0.7.1",
     "@supabase/supabase-js": "^2.120.0",
     "lucide-react": "^1.88.0",
     "react": "^19.2.0",

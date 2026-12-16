@@ -40,7 +40,7 @@ Signed receipts bind identities and nonce against replay, and retries keep the r
 
 Initial enrollment trusts Cloudflare and HTTPS to introduce signing keys, and Cloudflare can see enrollment and reset bearer tokens. Once pinned, altered replies or changed keys fail verification.
 
-On upload, the browser verifies a signed service encryption key against its pin and seals the data key via HPKE (security relies on unmodified browser JS). The service offers its X25519 key and, once configured, a hybrid key. It accepts uploads sealed to either; browsers seal to X25519 for now.
+On upload, the browser verifies a signed service encryption key against its pin and seals the data key via HPKE (security relies on unmodified browser JS). The service offers its X25519 key and, once configured, a hybrid key. It accepts uploads sealed to either, and browsers seal to the hybrid key whenever the service offers it.
 
 On delivery, the runtime generates a per-request ephemeral hybrid key pair in memory, signs the request carrying its public key, and receives the unwrapped data key encrypted to that key. A service from before hybrid delivery refuses that key in a signed reply, and the runtime then retries once with X25519. With trusted client code, Cloudflare sees metadata and bearer tokens only.
 
@@ -130,7 +130,7 @@ The metrics listener serves Prometheus text on `GET /metrics`. Label values are 
 | `secrets_vault_sealed`, `secrets_vault_token_ttl_seconds` | Vault's seal state and the service token's remaining TTL from the last successful checks. The service does not renew its token; Vault maintenance does. |
 | `secrets_collect_runs_total{result}`, `secrets_collect_last_success_timestamp_seconds` | The once-a-minute clean-up of expired revocations, nonces and superseded versions. |
 | `secrets_setup_grants_issued_total`, `secrets_setup_grants_rejected_total` | Enrollment grants issued and refused. |
-| `secrets_data_keys_total{direction,kem}` | Data keys accepted from browsers (`upload`) or sealed to runtimes (`delivery`), by KEM: `mlkem768-x25519` or `x25519`. Counters restart with the service, so judge X25519 retirement by `increase(secrets_data_keys_total{kem="x25519"}[30d])`. Uploads stay `x25519` until browsers seal to the hybrid key. |
+| `secrets_data_keys_total{direction,kem}` | Data keys accepted from browsers (`upload`) or sealed to runtimes (`delivery`), by KEM: `mlkem768-x25519` or `x25519`. Counters restart with the service, so judge X25519 retirement by `increase(secrets_data_keys_total{kem="x25519"}[30d])`. Uploads stay `x25519` while the service has no hybrid key, and from pages loaded before the UI sealed to it. |
 | `go_*`, `process_*`, `go_sql_*{db_name="lpsecrets"}` | Go runtime, process and database pool statistics. |
 
 ## Back up and recover

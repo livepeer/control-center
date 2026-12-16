@@ -4,10 +4,19 @@ import {createHash,generateKeyPairSync,sign,webcrypto} from 'node:crypto'
 import {readFileSync} from 'node:fs'
 import {Aes256Gcm,CipherSuite,HkdfSha256} from '@hpke/core'
 import {DhkemX25519HkdfSha256} from '@hpke/dhkem-x25519'
+import {XWing} from '@hpke/hybridkem-x-wing'
 import { uiOrigin } from './ui-origin'
 
 const vector=JSON.parse(readFileSync(new URL('../../secrets/testdata/hpke.json',import.meta.url),'utf8'))
 const suite=()=>new CipherSuite({kem:new DhkemX25519HkdfSha256(),kdf:new HkdfSha256(),aead:new Aes256Gcm()})
+// Same binding and origin as the X25519 vector, so info() serves both.
+const hybridVector=JSON.parse(readFileSync(new URL('../../secrets/testdata/hpke-hybrid.json',import.meta.url),'utf8'))
+const hybridSuite=()=>new CipherSuite({kem:new XWing(),kdf:new HkdfSha256(),aead:new Aes256Gcm()})
+// What the service offers, and how it opens the browser's sealed key.
+const offers=[
+ {name:'X25519',keys:{public_key:vector.public_key},suite,privateKey:vector.private_key,enc:32,sealed:80},
+ {name:'MLKEM768-X25519',keys:{public_key:vector.public_key,hybrid_public_key:hybridVector.public_key},suite:hybridSuite,privateKey:hybridVector.private_key,enc:1120,sealed:1168},
+]
 const info=(direction:string,origin=vector.origin)=>Buffer.from(JSON.stringify(['lpcc-data-key-v1',direction,origin,vector.binding.orchestrator_address,vector.binding.secret_id,vector.binding.name,vector.binding.key,vector.binding.version_id]))
 const canonical=(v:unknown)=>JSON.stringify(v).replace(/[<>&\u2028\u2029]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'))
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex')
@@ -18,7 +27,15 @@ test('hpke-js opens Go standard-library delivery ciphertext',async()=>{
  expect(Buffer.from(key).toString('base64')).toBe(vector.data_key)
 })
 
-test('uploads hide data keys from the HTTPS edge and refuse service-key substitution',async({page})=>{
+test('hpke-js opens Go standard-library hybrid delivery ciphertext',async()=>{
+ expect(hybridVector.binding).toEqual(vector.binding);expect(hybridVector.origin).toBe(vector.origin)
+ const hpke=hybridSuite(),sealed=Buffer.from(hybridVector.go_delivery,'base64')
+ expect(sealed.length).toBe(1168)
+ const key=await hpke.open({recipientKey:await hpke.kem.deserializePrivateKey(Buffer.from(hybridVector.private_key,'base64')),enc:sealed.subarray(0,1120),info:info('delivery')},sealed.subarray(1120))
+ expect(Buffer.from(key).toString('base64')).toBe(hybridVector.data_key)
+})
+
+for(const offer of offers)test(`uploads hide data keys from the HTTPS edge and refuse service-key substitution (${offer.name})`,async({page})=>{
  const origin='https://SECRETS.test:443'
  const owner=vector.binding.orchestrator_address,expiry=Math.floor(Date.now()/1000)+3600
  const session={access_token:`e30.${Buffer.from(JSON.stringify({exp:expiry})).toString('base64url')}.fixture`,refresh_token:'fixture',token_type:'bearer',expires_at:expiry,expires_in:3600,user:{id:'11111111-1111-4111-8111-111111111111',email:'owner@example.invalid',aud:'authenticated',role:'authenticated',app_metadata:{},user_metadata:{},created_at:'2026-11-06T00:00:00Z'}}
@@ -57,15 +74,15 @@ test('uploads hide data keys from the HTTPS edge and refuse service-key substitu
    return route.fulfill({status,body:raw,contentType:'application/json',headers:{...headers,'X-Livepeer-Service-Signature':sign(null,Buffer.from(proof),key).toString('base64')}})
   }
   if(path==='/v1/enrollment-grants')return reply({token:'setup.grant.signature',expires_at:new Date(expiry*1000).toISOString(),service:replacePin?{...trust,public_key:substitute.publicKey.export({format:'der',type:'spki'}).subarray(-32).toString('base64')}:trust},200,replacePin?substitute.privateKey:identity.privateKey)
-  if(path==='/v1/encryption-key')return reply({public_key:vector.public_key},200,tamperKey?substitute.privateKey:identity.privateKey)
+  if(path==='/v1/encryption-key')return reply(offer.keys,200,tamperKey?substitute.privateKey:identity.privateKey)
   if(path==='/v1/secrets')return reply({secrets:reserved?[secret]:[]})
   if(path==='/v1/secrets/reserve'){if(limitReached){expect(req.postDataJSON()).toMatchObject({key:'another-key',expected_revision:0});return reply({code:'secret_limit_reached'},409)};expect(req.postDataJSON().expected_revision).toBe(reserved?1:0);reserved=true;return reply(secret)}
   if(path.endsWith('/wrap')){
    wrapCalls++
    expect(req.postDataJSON()).not.toHaveProperty('data_key')
-   const hpke=suite(),sealed=Buffer.from(req.postDataJSON().sealed_key,'base64')
-   expect(sealed.length).toBe(80)
-   dek=Buffer.from(await hpke.open({recipientKey:await hpke.kem.deserializePrivateKey(Buffer.from(vector.private_key,'base64')),enc:sealed.subarray(0,32),info:info('upload',origin)},sealed.subarray(32)))
+   const hpke=offer.suite(),sealed=Buffer.from(req.postDataJSON().sealed_key,'base64')
+   expect(sealed.length).toBe(offer.sealed)
+   dek=Buffer.from(await hpke.open({recipientKey:await hpke.kem.deserializePrivateKey(Buffer.from(offer.privateKey,'base64')),enc:sealed.subarray(0,offer.enc),info:info('upload',origin)},sealed.subarray(offer.enc)))
    if(failWrap){failWrap=false;return reply({code:'key_unavailable'},503)}
    return reply({wrapped_key:'vault:v1:fixture'})
   }
@@ -142,6 +159,7 @@ async function operatorFixture(page: Page, trusted = true) {
   ],
   mutations: [] as {path: string; method: string; body: Record<string, unknown>}[],
   failApps:false, failSecrets:false, failEnrollment:!trusted,
+ serviceKeys:{public_key:vector.public_key} as Record<string, string>,
   secretReadGate:undefined as Promise<void> | undefined,
   reserveGate:undefined as Promise<void> | undefined,
  }
@@ -177,7 +195,7 @@ async function operatorFixture(page: Page, trusted = true) {
    return route.fulfill({status,body:raw,contentType:'application/json',headers:{...headers,'X-Livepeer-Service-Signature':sign(null,Buffer.from(proof),identity.privateKey).toString('base64')}})
   }
   if (path === '/v1/enrollment-grants') return state.failEnrollment ? reply({code:'unavailable'},503) : reply({token:'setup.grant.signature',expires_at:new Date(expiry*1000).toISOString(),service:trust})
-  if (path === '/v1/encryption-key') return reply({public_key:vector.public_key})
+  if (path === '/v1/encryption-key') return reply(state.serviceKeys)
   if (path === '/v1/secrets') {
    const snapshot = JSON.parse(JSON.stringify(state.secrets))
    const gate = state.secretReadGate; state.secretReadGate = undefined
@@ -297,6 +315,18 @@ test('create, replace, delete and re-create individual values without changing d
  await section.getByRole('button',{name:'Confirm delete',exact:true}).click()
  await expect(section.getByRole('status')).toContainText('Deletion accepted.')
  expect(state.secrets.find(s => s.secret_id === 'orphan-key')?.deleted).toBe(true)
+})
+
+test('a malformed hybrid service key stops the upload instead of falling back to X25519',async ({page}) => {
+ const {state,section} = await operatorFixture(page)
+ state.serviceKeys = {public_key:vector.public_key, hybrid_public_key:vector.public_key}
+ await section.getByLabel('App name',{exact:true}).selectOption('provider')
+ await section.getByLabel('Secret name',{exact:true}).selectOption('lp-app-new')
+ await section.getByRole('button',{name:'Add value',exact:true}).click()
+ await section.getByLabel('Value',{exact:true}).fill('new-region')
+ await section.getByRole('button',{name:'Save value',exact:true}).click()
+ await expect(section.getByRole('alert')).toContainText('The secrets service offered an invalid encryption key.')
+ expect(state.mutations.map(m => m.path)).toEqual(['/v1/secrets/reserve'])
 })
 
 test('editing clears values on cancellation and selection changes and preserves valid selections on refresh',async ({page}) => {
