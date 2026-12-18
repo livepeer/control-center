@@ -33,12 +33,14 @@ type Controller struct {
 	Store        artifact.Store
 	ArtifactURL  string
 	Probes       *Probes
+	Wake         chan<- struct{} // Optional buffered notification for the scheduling loop.
 	Reporter     Reporter
 	Now          func() time.Time
 	mu           sync.Mutex
 	proofs       map[string]proof
 	fault        string
 	recoverOwner bool
+	settled      bool // Owned by the reconciliation loop.
 }
 
 func (c *Controller) now() time.Time {
@@ -54,6 +56,13 @@ func (c *Controller) hooks() OwnerHooks {
 			return member, ready && c.Probes != nil && c.Probes.Ready(r.InstanceID, r.PodUID)
 		}}
 }
+func (c *Controller) wake() {
+	select {
+	case c.Wake <- struct{}{}:
+	default:
+	}
+}
+
 func (c *Controller) failed(f OwnerFailure) {
 	if c.Journal.View().Identity.RunnerID != f.RunnerID {
 		return
@@ -67,9 +76,11 @@ func (c *Controller) failed(f OwnerFailure) {
 		c.recoverOwner = true
 	}
 	c.mu.Unlock()
+	c.wake()
 }
 func (c *Controller) observe(o Observation) error {
 	var proofs map[string]proof
+	var recreated bool
 	err := c.Journal.Update(func(s *State) error {
 		if o.Credential == "" {
 			return errors.New("owner_credential")
@@ -88,6 +99,7 @@ func (c *Controller) observe(o Observation) error {
 			s.Identity.Confirmed = false
 		}
 		if changed && previous != "" && o.Bootstrap {
+			recreated = true
 			s.OwnerRecreatedAt = o.At
 			for _, i := range s.Instances {
 				if i.Phase != "removed" && i.WithdrawalID == "" {
@@ -193,12 +205,16 @@ func (c *Controller) observe(o Observation) error {
 		c.fault = ""
 		c.recoverOwner = false
 	}
+	if recreated {
+		c.wake()
+	}
 	return nil
 }
 
 // Tick never interprets an unavailable input, failed observation or missing object as an empty desired set.
 // Only this loop makes lifecycle decisions; SDK callbacks commit identity and fresh observations.
 func (c *Controller) Tick(ctx context.Context) error {
+	c.settled = false
 	probeCtx := ctx
 	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
@@ -603,7 +619,71 @@ func (c *Controller) Tick(ctx context.Context) error {
 			}
 		}
 	}
+	if result == nil && input.Payload.Index.Available && c.Reporter != nil {
+		c.settled = c.isSettled(view)
+	}
 	return result
+}
+
+const settledInterval = 10 * time.Second
+
+// ReconcileInterval returns the delay selected by the last Tick. The
+// reconciliation loop calls it before scheduling the next tick.
+func (c *Controller) ReconcileInterval() time.Duration {
+	if c.settled {
+		return settledInterval
+	}
+	return time.Second
+}
+
+func (c *Controller) isSettled(view View) bool {
+	c.mu.Lock()
+	ownerPending := c.recoverOwner || c.fault != ""
+	c.mu.Unlock()
+	if ownerPending {
+		return false
+	}
+	now := c.now()
+	c.Journal.mu.Lock()
+	defer c.Journal.mu.Unlock()
+	s := &c.Journal.state
+	if s.Metadata.DrainRequested || s.Metadata.Terminal || s.Identity.Retiring || len(s.AssignmentReasons) != 0 ||
+		s.Report == nil || !s.Report.Ready || s.ReportDeliveredSequence != s.Report.Sequence ||
+		view.Applied == "" || view.Applied != view.Artifact ||
+		s.Staged != view.Applied || s.Published != view.Applied || s.Applied != view.Applied ||
+		len(s.SecretSuccessors) != 0 {
+		return false
+	}
+	// Collection has pruned completed removals. Any remaining instance must
+	// belong to a desired group and be running as its current head.
+	groups := s.Payload.Index.Groups
+	live := len(groups)
+	if len(s.Instances) != live || (live == 0 && s.Identity.RunnerID != "") || (live > 0 && !s.Identity.Confirmed) {
+		return false
+	}
+	for _, group := range groups {
+		i := s.Instances[s.Heads[group.Key]]
+		if i == nil || i.Group.Key != group.Key || i.Phase != "running" ||
+			i.WithdrawalID != "" || i.RegistrationPending || i.PodUID == "" ||
+			view.Pods[i.Name].UID != i.PodUID || !view.Services[i.Name] {
+			return false
+		}
+		if c.Secrets != nil && len(i.Definition.Container.Secrets) != 0 {
+			target, ok := c.Secrets.Targets[i.Group.RevisionID]
+			if !ok || i.SecretVersion != target.Digest || c.Secrets.Faults[i.Group.RevisionID] != "" {
+				return false
+			}
+		}
+	}
+	// Allow one heartbeat interval for reads and report delivery at the next tick.
+	nextReport := now.Add(settledInterval + 5*time.Second)
+	admitted := 0
+	for _, assignment := range s.Report.Apps.Assignments {
+		if proof := assignment.Admission; proof != nil && nextReport.Before(proof.ExpiresAt) {
+			admitted += proof.Ready
+		}
+	}
+	return admitted == live
 }
 
 // Optional secret work reserves most of the caller's remaining lifecycle budget.

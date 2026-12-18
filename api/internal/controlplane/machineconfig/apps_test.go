@@ -36,6 +36,10 @@ func TestIndependentManagementAndFullWorkloadDigest(t *testing.T) {
 	if strings.Contains(string(files["kustomization.yaml"]), "app-desired") || !strings.Contains(string(files["management/kustomization.yaml"]), "app-reconciler.yaml") {
 		t.Fatal("two app apply paths")
 	}
+	apps := string(files["management/app-reconciler.yaml"])
+	if !strings.Contains(apps, "kind: Kustomization\nmetadata: {name: livepeer-apps, namespace: flux-system}\nspec:\n  interval: 15s\n  retryInterval: 5s\n") {
+		t.Fatal("unexpected app reconciliation intervals")
+	}
 	var metadata contract.Metadata
 	if json.Unmarshal(files["runtime.json"], &metadata) != nil {
 		t.Fatal("invalid metadata")

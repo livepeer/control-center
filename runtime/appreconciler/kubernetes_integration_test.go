@@ -67,7 +67,7 @@ func TestLinuxFluxGvisorCleanup(t *testing.T) {
 	if err := create("/apis/source.toolkit.fluxcd.io/v1/namespaces/flux-system/externalartifacts", map[string]any{"apiVersion": "source.toolkit.fluxcd.io/v1", "kind": "ExternalArtifact", "metadata": map[string]string{"name": "livepeer-apps"}, "spec": map[string]any{}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := create("/apis/kustomize.toolkit.fluxcd.io/v1/namespaces/flux-system/kustomizations", map[string]any{"apiVersion": "kustomize.toolkit.fluxcd.io/v1", "kind": "Kustomization", "metadata": map[string]string{"name": "livepeer-apps"}, "spec": map[string]any{"interval": "1s", "retryInterval": "1s", "timeout": "20s", "path": "./", "prune": true, "wait": false, "deletionPolicy": "Orphan", "sourceRef": map[string]string{"kind": "ExternalArtifact", "name": "livepeer-apps"}}}); err != nil {
+	if err := kube.PatchType(ctx, http.MethodPost, "/apis/kustomize.toolkit.fluxcd.io/v1/namespaces/flux-system/kustomizations", map[string]any{"apiVersion": "kustomize.toolkit.fluxcd.io/v1", "kind": "Kustomization", "metadata": map[string]string{"name": "livepeer-apps"}, "spec": map[string]any{"interval": "15s", "retryInterval": "5s", "timeout": "20s", "path": "./", "prune": true, "wait": false, "deletionPolicy": "Orphan", "sourceRef": map[string]string{"kind": "ExternalArtifact", "name": "livepeer-apps"}}}, nil, "application/json"); err != nil {
 		t.Fatal(err)
 	}
 	runtimeKube, client := *kube, *kube.Client
@@ -98,23 +98,43 @@ func TestLinuxFluxGvisorCleanup(t *testing.T) {
 		return "http://" + net.JoinHostPort(service.Spec.ClusterIP, fmt.Sprint(i.Definition.HTTP.Port))
 	}
 	set := *input.value.Payload.Intent
-	set.Entries[0].Replicas = 1
-	input.set(t, set)
-	wait := func(label string, predicate func() bool) {
+	empty := set
+	empty.Entries = set.Entries[:0]
+	input.set(t, empty)
+	wait := func(waitCtx context.Context, label string, predicate func() bool) {
 		t.Helper()
 		for {
 			if predicate() {
 				return
 			}
 			select {
-			case <-ctx.Done():
-				t.Fatal(label, ctx.Err())
+			case <-waitCtx.Done():
+				t.Fatal(label, waitCtx.Err())
 			case <-time.After(100 * time.Millisecond):
 			}
 		}
 	}
+	publishAndWait := func(waitCtx context.Context, label string) {
+		t.Helper()
+		if err := c.Tick(waitCtx); err != nil {
+			t.Fatal(err)
+		}
+		digest := c.Journal.View().Published
+		wait(waitCtx, label, func() bool {
+			view, err := c.Cluster.Read(waitCtx)
+			return err == nil && digest != "" && view.Applied == digest
+		})
+	}
+	publishAndWait(ctx, "Flux applied empty snapshot")
+	set.Generation++
+	set.Entries[0].Replicas = 1
+	input.set(t, set)
+	appliedCtx, cancelApplied := context.WithTimeout(ctx, 12*time.Second)
+	defer cancelApplied()
+	publishAndWait(appliedCtx, "new app revision did not apply before the drift interval")
+	cancelApplied()
 	var last error
-	wait("ready gVisor instance", func() bool {
+	wait(ctx, "ready gVisor instance", func() bool {
 		last = c.Tick(ctx)
 		s := c.Journal.View()
 		if last != nil {
@@ -148,16 +168,28 @@ func TestLinuxFluxGvisorCleanup(t *testing.T) {
 	if err := kube.Request(ctx, "DELETE", resource, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	// Pause the actual controller: Flux cannot replace the held incarnation.
-	time.Sleep(1500 * time.Millisecond)
-	if err := kube.Request(ctx, "GET", resource, nil, &pod); err != nil || pod.Metadata.UID != uid {
-		t.Fatal("successor appeared behind the Service while controller paused", err)
+	// Force Flux to check drift while app reconciliation stays paused.
+	requested := fmt.Sprint(time.Now().UnixNano())
+	annotations := map[string]string{"reconcile.fluxcd.io/requestedAt": requested}
+	if err := kube.Request(ctx, "PATCH", appsKustomization, map[string]any{"metadata": map[string]any{"annotations": annotations}}, nil); err != nil {
+		t.Fatal(err)
 	}
+	wait(ctx, "Flux handled drift request", func() bool {
+		var k struct {
+			Status struct {
+				LastHandledReconcileAt string `json:"lastHandledReconcileAt"`
+			} `json:"status"`
+		}
+		return kube.Request(ctx, "GET", appsKustomization, nil, &k) == nil && k.Status.LastHandledReconcileAt == requested
+	})
 	view, err := c.Cluster.Read(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	held := view.Pods[instance.Name]
+	if held.UID != uid || !held.Deleting {
+		t.Fatal("Flux did not retain the terminating incarnation while app reconciliation was paused")
+	}
 	wrong := held
 	wrong.UID = "wrong-incarnation"
 	if err := c.Cluster.Release(ctx, instance.Name, wrong); err == nil {
@@ -168,7 +200,7 @@ func TestLinuxFluxGvisorCleanup(t *testing.T) {
 	set.Entries[0].Generation++
 	input.set(t, set)
 	owner.sessions = map[string][]string{}
-	wait("exact exclusion, finalizer release and actual absence", func() bool {
+	wait(ctx, "exact exclusion, finalizer release and actual absence", func() bool {
 		last = c.Tick(ctx)
 		if last != nil {
 			return false

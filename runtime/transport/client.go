@@ -138,7 +138,7 @@ func ReadIdentity(name string) (Identity, error) {
 
 func ReadMetadata(b []byte) (contract.Metadata, error) {
 	var m contract.Metadata
-	if len(b) > 16384 || Decode(b, &m) != nil || !regexp.MustCompile(`^[a-z2-7]{26}$`).MatchString(m.NodeID) || m.Generation < 1 || m.CredentialVersion < 1 || m.BundleFormat != contract.BundleFormat {
+	if len(b) > 16384 || Decode(b, &m) != nil || !nodePattern.MatchString(m.NodeID) || m.Generation < 1 || m.CredentialVersion < 1 || m.BundleFormat != contract.BundleFormat {
 		return m, errors.New("metadata_invalid")
 	}
 	if m.ManagedSecrets && m.SecretsProtocol != 1 {

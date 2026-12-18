@@ -20,6 +20,9 @@ var namePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 var envPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
 var digestPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 var dotSegment = regexp.MustCompile(`(^|/)\.{1,2}(/|$)`)
+var appNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$`)
+var secretNamePattern = regexp.MustCompile(`^lp-app-[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
+var secretKeyPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,253}$`)
 
 func cleanText(s string, max int) bool {
 	return utf8.ValidString(s) && len(s) <= max && !strings.ContainsFunc(s, unicode.IsControl)
@@ -94,8 +97,8 @@ func validateSemantics(d DefinitionV1) error {
 		p := fmt.Sprintf("container.secrets[%d]", n)
 		check(envPattern.MatchString(secret.Name) && !reservedEnv(secret.Name) && !names[secret.Name], p+".name", "Use a unique, nonreserved environment name.")
 		names[secret.Name] = true
-		check(regexp.MustCompile(`^lp-app-[a-z0-9]([-a-z0-9]*[a-z0-9])?$`).MatchString(secret.Secret) && len(secret.Secret) <= 63, p+".secret", "Use an operator-provisioned lp-app-* Secret in livepeer-apps.")
-		check(regexp.MustCompile(`^[A-Za-z0-9._-]{1,253}$`).MatchString(secret.Key), p+".key", "Invalid Secret key.")
+		check(secretNamePattern.MatchString(secret.Secret) && len(secret.Secret) <= 63, p+".secret", "Use an operator-provisioned lp-app-* Secret in livepeer-apps.")
+		check(secretKeyPattern.MatchString(secret.Key), p+".key", "Invalid Secret key.")
 	}
 	envBytes := 0
 	for k, v := range d.Container.Environment {
@@ -153,7 +156,7 @@ func validateSemantics(d DefinitionV1) error {
 	paths := map[string]bool{}
 	for n, app := range d.Apps {
 		p := fmt.Sprintf("apps[%d]", n)
-		validName := regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$`).MatchString(app.Name) && !dotSegment.MatchString(app.Name) && !strings.Contains(app.Name, "//") && !strings.HasSuffix(app.Name, "/")
+		validName := appNamePattern.MatchString(app.Name) && !dotSegment.MatchString(app.Name) && !strings.Contains(app.Name, "//") && !strings.HasSuffix(app.Name, "/")
 		check(validName && !names[app.Name], p+".name", "Use a unique public app name without traversal or controls.")
 		check(absolute(app.Path) && app.Path != "/" && !strings.ContainsAny(app.Path, "%?#\\") && !paths[app.Path], p+".path", "Use a unique canonical backend prefix.")
 		for previous := range paths {
