@@ -38,7 +38,7 @@ func (i *testInputs) Read(context.Context) (Input, error) {
 	}
 	return i.value, nil
 }
-func (i *testInputs) set(t *testing.T, set schema.AppAssignmentSetV1) {
+func (i *testInputs) set(t testing.TB, set schema.AppAssignmentSetV1) {
 	t.Helper()
 	p, err := appbundle.Render(set, appbundle.Options{})
 	if err != nil {
@@ -231,7 +231,7 @@ func (r *testReporter) Receipt(_ context.Context, _ contract.Metadata, value Rec
 	r.receipts = append(r.receipts, value)
 	return nil
 }
-func fixtureController(t *testing.T) (*Controller, *testInputs, *testCluster, *testOwner, *testReporter, *time.Time) {
+func fixtureController(t testing.TB) (*Controller, *testInputs, *testCluster, *testOwner, *testReporter, *time.Time) {
 	t.Helper()
 	now := time.Date(2026, 11, 8, 12, 0, 0, 0, time.UTC)
 	j, err := OpenJournal(t.TempDir())
