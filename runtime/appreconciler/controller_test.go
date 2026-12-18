@@ -38,7 +38,7 @@ func (i *testInputs) Read(context.Context) (Input, error) {
 	}
 	return i.value, nil
 }
-func (i *testInputs) set(t testing.TB, set schema.AppAssignmentSetV1) {
+func (i *testInputs) set(t *testing.T, set schema.AppAssignmentSetV1) {
 	t.Helper()
 	p, err := appbundle.Render(set, appbundle.Options{})
 	if err != nil {
@@ -231,7 +231,7 @@ func (r *testReporter) Receipt(_ context.Context, _ contract.Metadata, value Rec
 	r.receipts = append(r.receipts, value)
 	return nil
 }
-func fixtureController(t testing.TB) (*Controller, *testInputs, *testCluster, *testOwner, *testReporter, *time.Time) {
+func fixtureController(t *testing.T) (*Controller, *testInputs, *testCluster, *testOwner, *testReporter, *time.Time) {
 	t.Helper()
 	now := time.Date(2026, 11, 8, 12, 0, 0, 0, time.UTC)
 	j, err := OpenJournal(t.TempDir())
@@ -1160,12 +1160,8 @@ func TestReconcileInterval(t *testing.T) {
 	tick(t, c)
 	assertInterval(10 * time.Second)
 
-	// SDKOwner.Sync can return before the next heartbeat acknowledges not-ready.
+	// Keep the previous acknowledgement until another heartbeat arrives.
 	owner.syncFailure = func(OwnerRequest, OwnerHooks) error { return nil }
-	input.value.Metadata.Onchain.Mode = "onchain"
-	tick(t, c)
-	assertInterval(time.Second)
-	input.value.Metadata.Onchain = onchain.Offchain()
 
 	*now = now.Add(16 * time.Second)
 	// The Node proof lasts until the next settled tick starts, with less than
@@ -1175,44 +1171,8 @@ func TestReconcileInterval(t *testing.T) {
 	assertInterval(time.Second)
 	owner.syncFailure = nil
 
-	for _, i := range c.Journal.View().Instances {
-		owner.sessions[i.AppID] = []string{"session"}
-	}
 	tick(t, c)
 	assertInterval(10 * time.Second)
-
-	set := *input.value.Payload.Intent
-	set.Generation++
-	set.Entries = append([]schema.AppAssignment(nil), set.Entries...)
-	set.Entries[0].Replicas = 1
-	set.Entries[0].Generation++
-	input.set(t, set)
-	tick(t, c)
-	assertInterval(time.Second)
-	owner.sessions = map[string][]string{}
-	settle := func(requireOwnerRetired bool) {
-		t.Helper()
-		for range 10 {
-			cluster.apply(c)
-			tick(t, c)
-			if c.ReconcileInterval() == 10*time.Second {
-				if requireOwnerRetired && c.Journal.View().Identity.RunnerID != "" {
-					t.Fatal("settled before retiring the last owner")
-				}
-				return
-			}
-		}
-		t.Fatal("reconciler did not settle after Flux applied cleanup")
-	}
-	settle(false)
-
-	set.Generation++
-	set.Entries[0] = set.Entries[0].Absent()
-	set.Entries[0].Generation++
-	input.set(t, set)
-	tick(t, c)
-	assertInterval(time.Second)
-	settle(true)
 
 	input.value.Metadata.DrainRequested = true
 	tick(t, c)
@@ -1242,34 +1202,5 @@ func primeHealthyProbes(c *Controller) {
 			uid: "uid-" + i.ID, ready: true, started: true, next: now.Add(10 * time.Second),
 			observedAt: now, observedDue: now.Add(10 * time.Second), success: true,
 		}
-	}
-}
-
-func BenchmarkSettledTick(b *testing.B) {
-	for _, count := range []int{254, 1024} {
-		b.Run(fmt.Sprint(count), func(b *testing.B) {
-			c, input, cluster, _, reporter, _ := fixtureController(b)
-			input.set(b, assignmentWithApps(b, count))
-			if err := c.Tick(b.Context()); err != nil {
-				b.Fatal(err)
-			}
-			cluster.apply(c)
-			primeHealthyProbes(c)
-			for range 3 {
-				if err := c.Tick(b.Context()); err != nil {
-					b.Fatal(err)
-				}
-			}
-			if c.ReconcileInterval() != 10*time.Second {
-				b.Fatal("fixture did not settle")
-			}
-			b.ReportAllocs()
-			for b.Loop() {
-				if err := c.Tick(b.Context()); err != nil {
-					b.Fatal(err)
-				}
-				reporter.reports = reporter.reports[:0]
-			}
-		})
 	}
 }

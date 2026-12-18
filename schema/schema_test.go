@@ -14,7 +14,7 @@ import (
 	liverunner "github.com/livepeer/golang-runner"
 )
 
-func fixture(t testing.TB) string {
+func fixture(t *testing.T) string {
 	t.Helper()
 	b, err := os.ReadFile("../runtime/tests/fixtures/whoami.toml")
 	if err != nil {
@@ -22,7 +22,7 @@ func fixture(t testing.TB) string {
 	}
 	return string(b)
 }
-func parse(t testing.TB, s string) schema.DefinitionV1 {
+func parse(t *testing.T, s string) schema.DefinitionV1 {
 	t.Helper()
 	d, err := schema.ParseTOML([]byte(s))
 	if err != nil {
@@ -369,25 +369,6 @@ func TestPooledAppBoundaries(t *testing.T) {
 			c.change(&v)
 			if schema.Validate(v) == nil {
 				t.Fatal("unsafe definition accepted")
-			}
-		})
-	}
-}
-
-func BenchmarkValidateApps(b *testing.B) {
-	for _, count := range []int{254, 1024} {
-		b.Run(fmt.Sprint(count), func(b *testing.B) {
-			d := parse(b, fixture(b))
-			d.Apps = make([]schema.App, count)
-			for n := range d.Apps {
-				name := fmt.Sprintf("app-%04d", n)
-				d.Apps[n] = schema.App{Name: name, Path: "/" + name, Capacity: 1, Price: d.Price}
-			}
-			b.ReportAllocs()
-			for b.Loop() {
-				if err := schema.Validate(d); err != nil {
-					b.Fatal(err)
-				}
 			}
 		})
 	}
