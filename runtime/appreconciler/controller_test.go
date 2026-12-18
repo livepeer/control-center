@@ -264,6 +264,8 @@ func registerApps(t *testing.T, c *Controller, k *testCluster) {
 func TestRecreatedOwnerDoesNotConfirmOldWork(t *testing.T) {
 	c, _, cluster, _, _, _ := fixtureController(t)
 	registerApps(t, c, cluster)
+	wake := make(chan struct{}, 1)
+	c.Wake = wake
 	owner := &testOwner{credential: "recreated-secret", sessions: map[string][]string{}}
 	c.Owner, c.proofs, c.recoverOwner = owner, nil, true
 	ready := map[string]bool{}
@@ -272,6 +274,11 @@ func TestRecreatedOwnerDoesNotConfirmOldWork(t *testing.T) {
 	}
 	if err := c.syncOwner(t.Context(), c.Journal.View(), ready, cluster.view); err != nil {
 		t.Fatal(err)
+	}
+	select {
+	case <-wake:
+	default:
+		t.Fatal("owner recreation did not wake reconciliation")
 	}
 	s := c.Journal.View()
 	if s.Identity.Credential != owner.credential || s.Identity.Confirmed || s.Identity.Sequence != nil || len(c.proofs) != 0 {
@@ -1123,4 +1130,77 @@ func TestTickDoesNotCancelInFlightReadinessProbe(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestReconcileInterval(t *testing.T) {
+	c, input, cluster, owner, _, now := fixtureController(t)
+	assertInterval := func(want time.Duration) {
+		t.Helper()
+		if got := c.ReconcileInterval(); got != want {
+			t.Fatalf("next interval = %s, want %s", got, want)
+		}
+	}
+	assertInterval(time.Second)
+	tick(t, c)
+	assertInterval(time.Second)
+	cluster.apply(c)
+	primeHealthyProbes(c)
+	tick(t, c)
+	assertInterval(time.Second) // The initial heartbeat has not confirmed the owner.
+	tick(t, c)
+	tick(t, c)
+	assertInterval(10 * time.Second)
+
+	input.fail = true
+	if err := c.Tick(t.Context()); err == nil {
+		t.Fatal("expected source failure")
+	}
+	assertInterval(time.Second)
+	input.fail = false
+	tick(t, c)
+	assertInterval(10 * time.Second)
+
+	// Keep the previous acknowledgement until another heartbeat arrives.
+	owner.syncFailure = func(OwnerRequest, OwnerHooks) error { return nil }
+
+	*now = now.Add(16 * time.Second)
+	// The Node proof lasts until the next settled tick starts, with less than
+	// five seconds for the new report to reach Control Center.
+	primeHealthyProbes(c)
+	tick(t, c)
+	assertInterval(time.Second)
+	owner.syncFailure = nil
+
+	tick(t, c)
+	assertInterval(10 * time.Second)
+
+	input.value.Metadata.DrainRequested = true
+	tick(t, c)
+	assertInterval(time.Second)
+}
+
+func TestEmptyAssignmentSetSettlesAfterApply(t *testing.T) {
+	c, input, cluster, _, _, _ := fixtureController(t)
+	set := *input.value.Payload.Intent
+	set.Entries = []schema.AppAssignment{}
+	input.set(t, set)
+	tick(t, c)
+	if c.ReconcileInterval() != time.Second {
+		t.Fatal("entered settled cadence before Flux applied the empty snapshot")
+	}
+	cluster.apply(c)
+	tick(t, c)
+	if c.ReconcileInterval() != 10*time.Second {
+		t.Fatal("applied empty snapshot failed to settle")
+	}
+}
+
+func primeHealthyProbes(c *Controller) {
+	now := c.now()
+	for id, i := range c.Journal.View().Instances {
+		c.Probes.values[id] = &health{
+			uid: "uid-" + i.ID, ready: true, started: true, next: now.Add(10 * time.Second),
+			observedAt: now, observedDue: now.Add(10 * time.Second), success: true,
+		}
+	}
 }

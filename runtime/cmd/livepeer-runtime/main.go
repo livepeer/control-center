@@ -146,12 +146,12 @@ func appReconciler(ctx context.Context, args []string) error {
 		}
 		store.ServeHTTP(w, r)
 	})
+	input := &appreconciler.Source{Kube: kube, Client: transport.HTTPClient(), ArtifactURL: *sourceURL, IdentityFile: *identity, NodeID: control.NodeID}
 	journal, err := appreconciler.OpenJournal(filepath.Join(*directory, "state"))
 	if err != nil {
 		// Keep the artifact/probe endpoint alive for diagnostics and independent management repair.
 		slog.Error("App Reconciler state recovery failed")
 		stateLost.Store(true)
-		input := appreconciler.Source{Kube: kube, Client: transport.HTTPClient(), ArtifactURL: *sourceURL, IdentityFile: *identity, NodeID: control.NodeID}
 		return serve(ctx, *listen, handler, func(ctx context.Context) {
 			ticker := time.NewTicker(time.Minute)
 			defer ticker.Stop()
@@ -174,15 +174,14 @@ func appReconciler(ctx context.Context, args []string) error {
 	}()
 	probes := appreconciler.NewProbes()
 	probes.OnChange = owner.Refresh
-	controller := appreconciler.Controller{Journal: journal, Input: appreconciler.Source{Kube: kube, Client: transport.HTTPClient(), ArtifactURL: *sourceURL, IdentityFile: *identity, NodeID: control.NodeID}, Cluster: appreconciler.Kubernetes{Client: kube, NodeID: control.NodeID}, Owner: owner, Store: store, ArtifactURL: *artifactURL, Reporter: appreconciler.ControlReporter{Client: reports}, Probes: probes}
+	wake := make(chan struct{}, 1)
+	controller := appreconciler.Controller{Journal: journal, Input: input, Cluster: appreconciler.Kubernetes{Client: kube, NodeID: control.NodeID}, Owner: owner, Store: store, ArtifactURL: *artifactURL, Reporter: appreconciler.ControlReporter{Client: reports}, Probes: probes, Wake: wake}
 	controller.Secrets = &appreconciler.SecretDelivery{Client: &secretclient.Client{Directory: filepath.Join(*directory, "secrets")}, Kube: kube}
 	return serve(ctx, *listen, handler, func(ctx context.Context) {
 		go probes.Run(ctx)
-		ticker := time.NewTicker(time.Second)
-		defer ticker.Stop()
 		lastDiagnosis := "starting"
 		var nextDiagnosis time.Time
-		for {
+		runAppReconciliation(ctx, wake, func(ctx context.Context) time.Duration {
 			if err := controller.Tick(ctx); err != nil && ctx.Err() == nil {
 				stateLost.Store(errors.Is(err, appreconciler.ErrStateLost))
 				slog.Error("App reconciliation pending")
@@ -209,14 +208,33 @@ func appReconciler(ctx context.Context, args []string) error {
 					lastDiagnosis, nextDiagnosis = "", time.Now().Add(30*time.Second)
 				}
 			}
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-			}
-		}
+			return controller.ReconcileInterval()
+		})
 	})
 }
+
+func runAppReconciliation(ctx context.Context, wake <-chan struct{}, tick func(context.Context) time.Duration) {
+	timer := time.NewTimer(0)
+	defer timer.Stop()
+	var started time.Time
+	var interval time.Duration
+	for ctx.Err() == nil {
+		select {
+		case <-ctx.Done():
+			return
+		case <-wake:
+			if interval > time.Second {
+				interval = time.Second
+				timer.Reset(interval - time.Since(started))
+			}
+		case <-timer.C:
+			started = time.Now()
+			interval = tick(ctx)
+			timer.Reset(interval - time.Since(started))
+		}
+	}
+}
+
 func httpSource(ctx context.Context, args []string) error {
 	flags := flag.NewFlagSet("http-source", flag.ContinueOnError)
 	signingKey := flags.String("signing-key-file", "/credentials/runtime-key.pem", "Enrolled runtime private key")
