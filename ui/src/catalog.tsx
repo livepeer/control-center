@@ -98,7 +98,7 @@ export function Catalog({ session, authorityFailure }: { session: Session; autho
     const body = { source_toml: source, ...(creating ? {} : { expected_head_revision_id: expectedHead }) }
     void run('mutation', signal => api<{ revision: Revision; changed: boolean }>(session, path, { method: 'POST', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }), data => {
       setSelected(data.revision); setSelectedApp(null); setHistory([]); setNextRevision(null); setEditing(false); setSource(''); setPreview(null)
-      setMessage(data.changed ? 'Revision published.' : data.revision.lifecycle.retired_at ? 'Identical content already exists as a retired revision.' : 'Identical content already exists. No new revision was created.')
+      setMessage(data.changed ? 'Revision published.' : 'Identical content already exists. No new revision was created.')
       loadApps(); loadHistory(data.revision.name)
     })
   }

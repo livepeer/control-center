@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"uuid"
 
 	"github.com/livepeer/control-center/schema"
@@ -39,6 +40,7 @@ func (s *Server) validateApp(w http.ResponseWriter, r *http.Request, _ UserIdent
 		s.respondError(w, err)
 		return
 	}
+	d.Name = strings.ToLower(d.Name)
 	b, err := schema.CanonicalBytes(d)
 	if err != nil {
 		s.respondError(w, definitionProblem(err))
@@ -64,21 +66,21 @@ func (s *Server) preparePublication(r *http.Request, create bool) (AdminApply, e
 	if err != nil {
 		return nil, definitionProblem(err)
 	}
+	d.Name = strings.ToLower(d.Name)
 	if !create {
-		if parsed, err := uuid.Parse(input.Expected); err != nil || parsed == (uuid.UUID{}) {
+		parsed, err := uuid.Parse(input.Expected)
+		if err != nil || parsed == (uuid.UUID{}) {
 			return nil, problem(400, "invalid_precondition", "Provide expected_head_revision_id as a UUID.")
 		}
-		if d.Name != r.PathValue("name") {
+		input.Expected = parsed.String()
+		name := r.PathValue("name")
+		if !schema.ValidName(name) || d.Name != strings.ToLower(name) {
 			return nil, problem(400, "app_name_mismatch", "Definition name must match the app path.")
 		}
 	}
 	b, err := schema.CanonicalBytes(d)
 	if err != nil {
 		return nil, definitionProblem(err)
-	}
-	if !create {
-		parsed, _ := uuid.Parse(input.Expected)
-		input.Expected = parsed.String()
 	}
 	return func(ctx context.Context, tx *sql.Tx, u UserIdentity) (AdminChange, error) {
 		return s.publishRevision(ctx, tx, u, d, input.Source, input.Expected, create, b)
@@ -136,7 +138,7 @@ func readAppSummary(row scanner) (AppSummary, error) {
 }
 
 func (s *Server) appSummary(ctx context.Context, name string) (AppSummary, error) {
-	a, err := readAppSummary(s.db.QueryRowContext(ctx, `SELECT `+appSummaryColumns+appSummaryFrom+`WHERE a.name=$1`, name))
+	a, err := readAppSummary(s.db.QueryRowContext(ctx, `SELECT `+appSummaryColumns+appSummaryFrom+`WHERE a.name=lower($1 COLLATE "C")`, name))
 	if errors.Is(err, sql.ErrNoRows) {
 		return a, problem(404, "app_not_found", "App not found.")
 	}
@@ -164,7 +166,7 @@ func (s *Server) listApps(w http.ResponseWriter, r *http.Request, _ UserIdentity
 		s.respondError(w, problem(400, "invalid_page", "Invalid app cursor."))
 		return
 	}
-	rows, err := s.db.QueryContext(r.Context(), `SELECT `+appSummaryColumns+appSummaryFrom+`WHERE a.name>$1 COLLATE "C" ORDER BY a.name LIMIT $2`, after, limit+1)
+	rows, err := s.db.QueryContext(r.Context(), `SELECT `+appSummaryColumns+appSummaryFrom+`WHERE a.name>lower($1 COLLATE "C") ORDER BY a.name LIMIT $2`, after, limit+1)
 	if err != nil {
 		s.respondError(w, err)
 		return
@@ -212,7 +214,7 @@ func (s *Server) inspectApp(w http.ResponseWriter, r *http.Request, _ UserIdenti
 		s.respondError(w, err)
 		return
 	}
-	rows, err := s.db.QueryContext(r.Context(), `SELECT `+revisionSummaryColumns+revisionFrom+`WHERE r.app_name=$1 AND r.revision<$2 ORDER BY r.revision DESC LIMIT $3`, name, before, limit+1)
+	rows, err := s.db.QueryContext(r.Context(), `SELECT `+revisionSummaryColumns+revisionFrom+`WHERE r.app_name=$1 AND r.revision<$2 ORDER BY r.revision DESC LIMIT $3`, a.Name, before, limit+1)
 	if err != nil {
 		s.respondError(w, err)
 		return
