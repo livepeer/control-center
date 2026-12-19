@@ -17,8 +17,7 @@ CREATE FUNCTION lpcc.app_definition_names(definition jsonb)
  FROM jsonb_array_elements(definition->'apps') WITH ORDINALITY AS entry(app,n)
 $$;
 
--- App names are always reserved. Keep the nested name eligibility check in sync
--- with tools/app-name-preflight.sql.
+-- Keep this backfill in sync with tools/app-name-preflight.sql.
 CREATE TEMP TABLE app_name_backfill ON COMMIT DROP AS
 SELECT name AS app_name, NULL::uuid AS revision_id, lower(name) AS normalized_name
 FROM lpcc.apps
@@ -123,6 +122,7 @@ BEGIN
 END $$;
 
 -- DOWN
+LOCK TABLE lpcc.apps, lpcc.app_revisions IN SHARE ROW EXCLUSIVE MODE;
 DO $$ BEGIN
  IF EXISTS(SELECT FROM lpcc.app_names) THEN
   RAISE EXCEPTION 'retain app name ownership while claims exist';

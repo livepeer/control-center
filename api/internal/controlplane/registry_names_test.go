@@ -5,14 +5,12 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"io/fs"
 	"os"
 	"strings"
 	"testing"
 	"uuid"
 
 	"github.com/livepeer/control-center/api/internal/controlplane/machineapps"
-	"github.com/livepeer/control-center/api/internal/migrations"
 	"github.com/livepeer/control-center/schema"
 )
 
@@ -239,9 +237,7 @@ func TestAppNameMigrationConflicts(t *testing.T) {
 	} {
 		t.Run(tc.label, func(t *testing.T) {
 			s := newTestServer(t)
-			files, err := fs.Sub(MigrationFiles, "migrations")
-			requireNoError(t, err)
-			requireNoError(t, migrations.Down(t.Context(), s.db, files))
+			requireNoError(t, rollbackMigrationsThrough(t.Context(), s.db, 21))
 			first, err := insertCatalogTestRevision(t, s.db, namedCatalogSource(t, tc.owner, tc.claimed...))
 			requireNoError(t, err)
 			if tc.other != "" {
@@ -270,9 +266,7 @@ func TestAppNameMigrationConflicts(t *testing.T) {
 func TestAppNameMigrationRetiredRevisionScope(t *testing.T) {
 	s := newTestServer(t)
 	adminA(t, s)
-	files, err := fs.Sub(MigrationFiles, "migrations")
-	requireNoError(t, err)
-	requireNoError(t, migrations.Down(t.Context(), s.db, files))
+	requireNoError(t, rollbackMigrationsThrough(t.Context(), s.db, 21))
 	old, err := insertCatalogTestRevision(t, s.db, namedCatalogSource(t, "Old", "clip"))
 	requireNoError(t, err)
 	current, err := insertCatalogTestRevision(t, s.db, namedCatalogSource(t, "Current", "CLIP"))
@@ -306,6 +300,11 @@ func TestAppNameMigrationRetiredRevisionScope(t *testing.T) {
 	if head.Desired != "absent" || head.Requested == nil || head.Requested.Desired != "present" {
 		t.Fatal(head)
 	}
+	// Pending cleanup alone keeps the retired revision's names reserved.
+	execSQL(t, s.db, `UPDATE lpcc.machine_app_requests SET intent=intent || '{"desired":"absent"}' WHERE node_id=$1 AND revision_id=$2`, node["node_id"], old.RevisionID)
+	checkCollision(t.Context())
+	// A saved request also holds the names after cleanup completes.
+	execSQL(t, s.db, `UPDATE lpcc.machine_app_requests SET intent=intent || '{"desired":"present"}' WHERE node_id=$1 AND revision_id=$2`, node["node_id"], old.RevisionID)
 	execSQL(t, s.db, `INSERT INTO lpcc.machine_app_completions(node_id,revision_id,generation,activation_generation,phase,apps_digest) VALUES($1,$2,$3,$4,'removed',$5)`, node["node_id"], old.RevisionID, head.Generation, head.ActivationGeneration, old.Digest)
 	checkCollision(t.Context())
 	execSQL(t, s.db, `DELETE FROM lpcc.machine_app_requests WHERE node_id=$1 AND revision_id=$2`, node["node_id"], old.RevisionID)
