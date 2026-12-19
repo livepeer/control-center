@@ -182,13 +182,24 @@ func TestRegistryPolicyAndBindingSeam(t *testing.T) {
 	}
 	requireStatus(t, request(t, s, "POST", "/api/admin/apps/whoami/revisions/"+first.RevisionID+"/retire", "session-a", map[string]int{"expected_state_version": 1}), 200)
 	requireStatus(t, request(t, s, "POST", "/api/admin/apps/validate", "session-a", map[string]string{"source_toml": source}), 200)
-	same, status := revisionResponse(t, s, source, uuid.New().String(), false)
-	if status != 200 || same.RevisionID != first.RevisionID || same.Lifecycle.RetiredAt == nil {
-		t.Fatal("retired retry lost to policy/precondition")
+	active, status := revisionResponse(t, s, strings.Replace(source, "replicas = 2", "replicas = 3", 1), first.RevisionID, false)
+	if status != 201 || active.Revision != 2 {
+		t.Fatal("changed definition did not publish as revision 2", status, active.Revision)
 	}
-	_, status = revisionResponse(t, s, strings.Replace(source, "replicas = 2", "replicas = 3", 1), first.RevisionID, false)
-	if status != 201 {
-		t.Fatal("generic catalog rejected free price", status)
+	for _, path := range []string{"/api/admin/apps", "/api/admin/apps/WHOAMI/revisions"} {
+		w := request(t, s, "POST", path, "session-a", map[string]string{
+			"source_toml":               strings.Replace(source, `name = "whoami"`, `name = "WHOAMI"`, 1),
+			"expected_head_revision_id": first.RevisionID,
+		})
+		requireStatus(t, w, 409)
+		if !strings.Contains(w.Body.String(), `"code":"revision_retired"`) {
+			t.Fatal(w.Body.String())
+		}
+	}
+	summary, err := s.appSummary(t.Context(), "whoami")
+	requireNoError(t, err)
+	if summary.Head.RevisionID != active.RevisionID || summary.RevisionCount != 2 {
+		t.Fatal("retired match changed catalog history", summary)
 	}
 	testBinding := func(current *schema.RevisionRef, ref schema.RevisionRef, want int) {
 		t.Helper()
@@ -207,10 +218,6 @@ func TestRegistryPolicyAndBindingSeam(t *testing.T) {
 	}
 	testBinding(&first.RevisionRef, first.RevisionRef, 200)
 	testBinding(nil, first.RevisionRef, 409)
-	active, status := revisionResponse(t, s, strings.Replace(source, "replicas = 2", "replicas = 3", 1), first.RevisionID, false)
-	if status != 200 {
-		t.Fatal(status)
-	}
 	testBinding(nil, active.RevisionRef, 200)
 	testBinding(&active.RevisionRef, active.RevisionRef, 200)
 	testBinding(&active.RevisionRef, first.RevisionRef, 409)
@@ -250,6 +257,9 @@ func TestConcurrentRegistryPublications(t *testing.T) {
 					replicas = 3
 				}
 				updated := strings.Replace(source, "replicas = 2", fmt.Sprintf("replicas = %d", replicas), 1)
+				if i == 1 {
+					updated = strings.Replace(updated, `name = "whoami"`, `name = "WHOAMI"`, 1)
+				}
 				go func() {
 					<-start
 					r, status := revisionResponse(t, s, updated, first.RevisionID, false)

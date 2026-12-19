@@ -40,8 +40,7 @@ func (s *Server) validateApp(w http.ResponseWriter, r *http.Request, _ UserIdent
 		s.respondError(w, err)
 		return
 	}
-	ctx := r.Context()
-	stored, err := storedAppName(ctx, s.db, d.Name)
+	stored, err := storedAppName(r.Context(), s.db, d.Name)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		s.respondError(w, err)
 		return
@@ -54,20 +53,7 @@ func (s *Server) validateApp(w http.ResponseWriter, r *http.Request, _ UserIdent
 		s.respondError(w, definitionProblem(err))
 		return
 	}
-	digest := schema.Digest(b)
-	var published bool
-	if stored != "" {
-		err = s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM lpcc.app_revisions WHERE app_name=$1 AND digest=$2)`, stored, digest).Scan(&published)
-	}
-	// An exact retry may point to inactive history that never claimed its names.
-	if err == nil && !published {
-		err = validateAppNames(ctx, s.db, d.Name, b)
-	}
-	if err != nil {
-		s.respondError(w, err)
-		return
-	}
-	respond(w, 200, map[string]any{"definition": d, "canonical_format": schema.CanonicalFormat, "digest": digest})
+	respond(w, 200, map[string]any{"definition": d, "canonical_format": schema.CanonicalFormat, "digest": schema.Digest(b)})
 }
 func (s *Server) prepareCreateApp(r *http.Request, u UserIdentity) (AdminApply, error) {
 	return s.preparePublication(r, true)
@@ -88,9 +74,11 @@ func (s *Server) preparePublication(r *http.Request, create bool) (AdminApply, e
 		return nil, definitionProblem(err)
 	}
 	if !create {
-		if parsed, err := uuid.Parse(input.Expected); err != nil || parsed == (uuid.UUID{}) {
+		parsed, err := uuid.Parse(input.Expected)
+		if err != nil || parsed == (uuid.UUID{}) {
 			return nil, problem(400, "invalid_precondition", "Provide expected_head_revision_id as a UUID.")
 		}
+		input.Expected = parsed.String()
 		name := r.PathValue("name")
 		if !schema.ValidName(name) || !strings.EqualFold(d.Name, name) {
 			return nil, problem(400, "app_name_mismatch", "Definition name must match the app path.")
@@ -99,10 +87,6 @@ func (s *Server) preparePublication(r *http.Request, create bool) (AdminApply, e
 	b, err := schema.CanonicalBytes(d)
 	if err != nil {
 		return nil, definitionProblem(err)
-	}
-	if !create {
-		parsed, _ := uuid.Parse(input.Expected)
-		input.Expected = parsed.String()
 	}
 	return func(ctx context.Context, tx *sql.Tx, u UserIdentity) (AdminChange, error) {
 		return s.publishRevision(ctx, tx, u, d, input.Source, input.Expected, create, b)
