@@ -41,12 +41,6 @@ const revisionColumns = `r.revision_id::text,r.app_name,r.revision,r.app_version
 const revisionSummaryColumns = `r.revision_id::text,r.digest,r.revision,r.app_version,r.schema_version,r.published_at,s.version,s.retired_at,s.retired_by::text`
 const revisionFrom = ` FROM lpcc.app_revisions r JOIN lpcc.app_revision_state s USING(revision_id) `
 
-func storedAppName(ctx context.Context, q rowQuerier, name string) (string, error) {
-	var stored string
-	err := q.QueryRowContext(ctx, `SELECT name FROM lpcc.apps WHERE lower(name)=lower($1 COLLATE "C")`, name).Scan(&stored)
-	return stored, err
-}
-
 func readRevision(row scanner) (CatalogRevision, error) {
 	var r CatalogRevision
 	var b []byte
@@ -68,7 +62,7 @@ func readRevision(row scanner) (CatalogRevision, error) {
 	return r, nil
 }
 func loadRevision(ctx context.Context, q rowQuerier, name, id string) (CatalogRevision, error) {
-	r, err := readRevision(q.QueryRowContext(ctx, `SELECT `+revisionColumns+revisionFrom+`WHERE lower(r.app_name)=lower($1 COLLATE "C") AND r.revision_id=$2`, name, id))
+	r, err := readRevision(q.QueryRowContext(ctx, `SELECT `+revisionColumns+revisionFrom+`WHERE r.app_name=lower($1 COLLATE "C") AND r.revision_id=$2`, name, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		err = problem(404, "revision_not_found", "App revision not found.")
 	}
@@ -116,49 +110,34 @@ func revisionForBinding(ctx context.Context, tx *sql.Tx, current *schema.Revisio
 	return r, nil
 }
 func (s *Server) publishRevision(ctx context.Context, tx *sql.Tx, user UserIdentity, d schema.DefinitionV1, source, expected string, create bool, b []byte) (AdminChange, error) {
-	var stored string
-	var head *string
-	var next int64
-	err := tx.QueryRowContext(ctx, `SELECT name,head_revision_id::text,next_revision FROM lpcc.apps WHERE lower(name)=lower($1 COLLATE "C") FOR UPDATE`, d.Name).Scan(&stored, &head, &next)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	digest := schema.Digest(b)
+	old, err := readRevision(tx.QueryRowContext(ctx, `SELECT `+revisionColumns+revisionFrom+`WHERE r.app_name=$1 AND r.digest=$2`, d.Name, digest))
+	if err == nil {
+		if old.Lifecycle.RetiredAt != nil {
+			return AdminChange{}, problem(409, "revision_retired", "This definition matches a retired revision. Change the definition to publish a new revision.")
+		}
+		return AdminChange{old.target(), false, 200, map[string]any{"revision": old, "changed": false}}, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
 		return AdminChange{}, err
 	}
-	if stored != "" && d.Name != stored {
-		d.Name = stored
-		b, err = schema.CanonicalBytes(d)
-		if err != nil {
-			return AdminChange{}, definitionProblem(err)
-		}
-	}
-	digest := schema.Digest(b)
-	if stored != "" {
-		old, err := readRevision(tx.QueryRowContext(ctx, `SELECT `+revisionColumns+revisionFrom+`WHERE r.app_name=$1 AND r.digest=$2`, stored, digest))
-		if err == nil {
-			if old.Lifecycle.RetiredAt != nil {
-				return AdminChange{}, problem(409, "revision_retired", "This definition matches a retired revision. Change the definition to publish a new revision.")
-			}
-			return AdminChange{old.target(), false, 200, map[string]any{"revision": old, "changed": false}}, nil
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return AdminChange{}, err
-		}
-		if create {
-			return AdminChange{}, problem(409, "app_exists", "App already exists; publish a new revision.")
-		}
-		if head == nil || *head != expected {
-			return AdminChange{}, problem(409, "stale_head", "Another revision has been published. Refresh before publishing.")
-		}
-	} else {
+	var head *string
+	var next int64
+	err = tx.QueryRowContext(ctx, `SELECT head_revision_id::text,next_revision FROM lpcc.apps WHERE name=$1 FOR UPDATE`, d.Name).Scan(&head, &next)
+	if errors.Is(err, sql.ErrNoRows) {
 		if !create {
 			return AdminChange{}, problem(404, "app_not_found", "App not found.")
 		}
-		err = tx.QueryRowContext(ctx, `INSERT INTO lpcc.apps(name) VALUES($1) ON CONFLICT DO NOTHING RETURNING next_revision`, d.Name).Scan(&next)
-		if errors.Is(err, sql.ErrNoRows) {
-			return AdminChange{}, problem(409, "app_exists", "App already exists; publish a new revision.")
-		}
-		if err != nil {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO lpcc.apps(name) VALUES($1)`, d.Name); err != nil {
 			return AdminChange{}, err
 		}
+		next = 1
+	} else if err != nil {
+		return AdminChange{}, err
+	} else if create {
+		return AdminChange{}, problem(409, "app_exists", "App already exists; publish a new revision.")
+	} else if head == nil || *head != expected {
+		return AdminChange{}, problem(409, "stale_head", "Another revision has been published. Refresh before publishing.")
 	}
 
 	id := uuid.New().String()

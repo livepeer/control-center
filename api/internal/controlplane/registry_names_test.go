@@ -19,7 +19,7 @@ func TestCatalogNamesIgnoreCase(t *testing.T) {
 
 	variant := strings.Replace(source, `name = "Caption"`, `name = "CAPTION"`, 1)
 	retry, status := revisionResponse(t, s, variant, "", true)
-	if status != 200 || retry.RevisionRef != first.RevisionRef || retry.Name != "Caption" {
+	if status != 200 || retry.RevisionRef != first.RevisionRef || retry.Name != "caption" {
 		t.Fatal(status, retry)
 	}
 	newSource := strings.Replace(variant, "replicas = 2", "replicas = 3", 1)
@@ -31,7 +31,7 @@ func TestCatalogNamesIgnoreCase(t *testing.T) {
 		Digest     string              `json:"digest"`
 	}
 	requireNoError(t, json.Unmarshal(preview.Body.Bytes(), &draft))
-	if draft.Definition.Name != "Caption" {
+	if draft.Definition.Name != "caption" {
 		t.Fatal(preview.Body.String())
 	}
 	path := "/api/admin/apps/cApTiOn"
@@ -41,14 +41,14 @@ func TestCatalogNamesIgnoreCase(t *testing.T) {
 	requireStatus(t, publication, 201)
 	var result struct{ Revision CatalogRevision }
 	requireNoError(t, json.Unmarshal(publication.Body.Bytes(), &result))
-	if result.Revision.Digest != draft.Digest || result.Revision.Name != "Caption" || result.Revision.SourceTOML != newSource {
+	if result.Revision.Digest != draft.Digest || result.Revision.Name != "caption" || result.Revision.SourceTOML != newSource {
 		t.Fatal(publication.Body.String())
 	}
 	if count(t, s, `SELECT count(*) FROM lpcc.apps`) != 1 {
 		t.Fatal("case variant created another entry")
 	}
-	if _, err := s.db.Exec(`INSERT INTO lpcc.apps(name) VALUES('caption')`); err == nil {
-		t.Fatal("database accepted a case-only duplicate", err)
+	if _, err := s.db.Exec(`INSERT INTO lpcc.apps(name) VALUES('Uppercase')`); err == nil {
+		t.Fatal("database accepted an uppercase catalog name")
 	}
 	for _, suffix := range []string{"", "/revisions/" + first.RevisionID} {
 		response := request(t, s, "GET", path+suffix, "session-a", nil)
@@ -59,7 +59,7 @@ func TestCatalogNamesIgnoreCase(t *testing.T) {
 	}
 	requireStatus(t, request(t, s, "POST", path+"/revisions/"+first.RevisionID+"/retire", "session-a", map[string]int{"expected_state_version": 1}), 200)
 	requireStatus(t, request(t, s, "PUT", "/api/operator/apps/CAPTION/policy?orchestrator_address="+orchA, "session-a", map[string]any{"denied": true, "expected_generation": 0}), 200)
-	if count(t, s, `SELECT count(*) FROM lpcc.operator_app_policy WHERE app_name='Caption' AND denied`) != 1 {
+	if count(t, s, `SELECT count(*) FROM lpcc.operator_app_policy WHERE app_name='caption' AND denied`) != 1 {
 		t.Fatal("policy did not use the canonical catalog name")
 	}
 	head, err := machineapps.Head(t.Context(), s.db, machine["node_id"], first.RevisionID)
@@ -75,17 +75,9 @@ func TestCatalogEntriesCanSharePublicAppNames(t *testing.T) {
 	source := registryFixture(t) + "\n[[apps]]\nname = \"Caption\"\npath = \"/caption\"\ncapacity = 1\n"
 	for _, name := range []string{"caption", "another-provider"} {
 		definition := strings.Replace(source, `name = "whoami"`, `name = "`+name+`"`, 1)
-		requireStatus(t, request(t, s, "POST", "/api/admin/apps", "session-a", map[string]string{"source_toml": definition}), 201)
+		revision := publishAssignmentRevision(t, s, definition, "")
+		if apps := revision.Definition.Apps; len(apps) != 1 || apps[0].Name != "Caption" {
+			t.Fatal("public app name changed", apps)
+		}
 	}
-}
-
-func TestCatalogNameMigrationRejectsCaseDuplicates(t *testing.T) {
-	s := newTestServer(t)
-	requireNoError(t, rollbackMigrationsThrough(t.Context(), s.db, 21))
-	execSQL(t, s.db, `INSERT INTO lpcc.apps(name) VALUES ('Caption'), ('caption')`)
-	if err := Migrate(t.Context(), s.db); err == nil || !strings.Contains(err.Error(), "apps_folded_name_key") {
-		t.Fatalf("migration should reject case-only duplicate catalog names: %v", err)
-	}
-	execSQL(t, s.db, `DELETE FROM lpcc.apps WHERE name='caption'`)
-	requireNoError(t, Migrate(t.Context(), s.db))
 }

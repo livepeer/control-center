@@ -40,14 +40,7 @@ func (s *Server) validateApp(w http.ResponseWriter, r *http.Request, _ UserIdent
 		s.respondError(w, err)
 		return
 	}
-	stored, err := storedAppName(r.Context(), s.db, d.Name)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		s.respondError(w, err)
-		return
-	}
-	if stored != "" {
-		d.Name = stored
-	}
+	d.Name = strings.ToLower(d.Name)
 	b, err := schema.CanonicalBytes(d)
 	if err != nil {
 		s.respondError(w, definitionProblem(err))
@@ -73,6 +66,7 @@ func (s *Server) preparePublication(r *http.Request, create bool) (AdminApply, e
 	if err != nil {
 		return nil, definitionProblem(err)
 	}
+	d.Name = strings.ToLower(d.Name)
 	if !create {
 		parsed, err := uuid.Parse(input.Expected)
 		if err != nil || parsed == (uuid.UUID{}) {
@@ -80,7 +74,7 @@ func (s *Server) preparePublication(r *http.Request, create bool) (AdminApply, e
 		}
 		input.Expected = parsed.String()
 		name := r.PathValue("name")
-		if !schema.ValidName(name) || !strings.EqualFold(d.Name, name) {
+		if !schema.ValidName(name) || d.Name != strings.ToLower(name) {
 			return nil, problem(400, "app_name_mismatch", "Definition name must match the app path.")
 		}
 	}
@@ -144,7 +138,7 @@ func readAppSummary(row scanner) (AppSummary, error) {
 }
 
 func (s *Server) appSummary(ctx context.Context, name string) (AppSummary, error) {
-	a, err := readAppSummary(s.db.QueryRowContext(ctx, `SELECT `+appSummaryColumns+appSummaryFrom+`WHERE lower(a.name)=lower($1 COLLATE "C")`, name))
+	a, err := readAppSummary(s.db.QueryRowContext(ctx, `SELECT `+appSummaryColumns+appSummaryFrom+`WHERE a.name=lower($1 COLLATE "C")`, name))
 	if errors.Is(err, sql.ErrNoRows) {
 		return a, problem(404, "app_not_found", "App not found.")
 	}
@@ -172,7 +166,7 @@ func (s *Server) listApps(w http.ResponseWriter, r *http.Request, _ UserIdentity
 		s.respondError(w, problem(400, "invalid_page", "Invalid app cursor."))
 		return
 	}
-	rows, err := s.db.QueryContext(r.Context(), `SELECT `+appSummaryColumns+appSummaryFrom+`WHERE lower(a.name)>lower($1 COLLATE "C") ORDER BY lower(a.name) LIMIT $2`, after, limit+1)
+	rows, err := s.db.QueryContext(r.Context(), `SELECT `+appSummaryColumns+appSummaryFrom+`WHERE a.name>lower($1 COLLATE "C") ORDER BY a.name LIMIT $2`, after, limit+1)
 	if err != nil {
 		s.respondError(w, err)
 		return

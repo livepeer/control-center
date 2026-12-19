@@ -1,5 +1,5 @@
 -- UP
-CREATE UNIQUE INDEX apps_folded_name_key ON lpcc.apps (lower(name));
+ALTER TABLE lpcc.apps ADD CONSTRAINT apps_name_lowercase CHECK (name = lower(name));
 
 -- DOWN
-DROP INDEX lpcc.apps_folded_name_key;
+ALTER TABLE lpcc.apps DROP CONSTRAINT apps_name_lowercase;

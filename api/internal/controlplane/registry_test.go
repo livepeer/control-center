@@ -154,7 +154,7 @@ func TestRegistryLifecycleAndRoundTrip(t *testing.T) {
 		Apps []AppSummary `json:"apps"`
 		Next *string      `json:"next_after_name"`
 	}
-	for i, path := range []string{"/api/admin/apps?limit=2", "/api/admin/apps?limit=2&after_name=beta"} {
+	for i, path := range []string{"/api/admin/apps?limit=2", "/api/admin/apps?limit=2&after_name=BETA"} {
 		response := request(t, s, "GET", path, "session-a", nil)
 		requireStatus(t, response, 200)
 		if err := json.Unmarshal(response.Body.Bytes(), &apps); err != nil {
@@ -164,7 +164,7 @@ func TestRegistryLifecycleAndRoundTrip(t *testing.T) {
 			t.Fatal(response.Body.String())
 		}
 		if i == 0 {
-			if apps.Apps[0].Name != "alpha" || apps.Apps[1].Name != "BETA" || apps.Next == nil || *apps.Next != "BETA" {
+			if apps.Apps[0].Name != "alpha" || apps.Apps[1].Name != "beta" || apps.Next == nil || *apps.Next != "beta" {
 				t.Fatal(response.Body.String())
 			}
 		} else if apps.Next != nil || apps.Apps[0].Name != "whoami" || apps.Apps[1].Name != "zeta" || apps.Apps[0].Head.RevisionID != second.RevisionID || apps.Apps[0].Head.Digest != second.Digest || apps.Apps[0].ActiveRevisionCount != 1 {
