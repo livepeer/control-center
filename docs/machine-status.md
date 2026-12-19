@@ -57,6 +57,10 @@ If the status API returns HTTP `503` with `Retry-After: 1`, retry the same repor
 
 HTTP `412` signals lost or regressed report ordering state (process restarts preserve ordering). Restore trustworthy state and never delete counters or bump them repeatedly to force acceptance.
 
+HTTP `409` refuses a report that does not match what Control Center delivered to the enrollment. The body's `code` names the check that failed, such as `sequence_not_newer`, `generation_behind` or `assignment_not_delivered`. Control Center logs it as `machine report rejected`, and the app reconciler logs it with `App reconciliation pending`.
+
+A runner's drained claim that does not prove the current drain is recorded as not drained, and the rest of the report is kept. The response names the failed check in `drain_ignored`, such as `drain_target_mismatch` while the node still runs an older bundle. Control Center logs it as `machine drain claim ignored`. The drain stays open until valid evidence arrives or the drain deadline passes. While the stored report still proves the drain, Control Center refuses the newer claim with HTTP `409` and the same code, until that proof expires.
+
 Active enrollments recover scope via authorized credential recovery. Retired enrollments have no recovery protocol and remain unconfirmed if ordering state is lost.
 
 For test suites, see [checks](development.md#run-checks-and-ci) and [end-to-end tests](development.md#end-to-end-tests).

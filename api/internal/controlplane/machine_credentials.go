@@ -256,8 +256,12 @@ func (s *Server) machineStatus(w http.ResponseWriter, r *http.Request) {
 		s.respondError(w, inputErr)
 		return
 	}
-	if report.NodeID != m.NodeID || report.CredentialVersion != m.CredentialVersion || report.Generation < 1 || !validComponent {
-		fail(w, 409, "status does not match enrollment")
+	if mismatch := enrollmentMismatch(report, m, validComponent); mismatch != "" {
+		if !validComponent {
+			report.Component = "invalid"
+		}
+		s.reportWarn("machine report rejected", m.NodeID, report, machineconfig.State{}, mismatch)
+		respond(w, 409, map[string]string{"error": "status does not match enrollment", "code": mismatch})
 		return
 	}
 	if (report.BundleSHA256 != "" && !fingerprintPattern.MatchString(report.BundleSHA256)) || (report.ConfigDigest != "" && !fingerprintPattern.MatchString(report.ConfigDigest)) || (report.IngressConfigDigest != "" && !fingerprintPattern.MatchString(report.IngressConfigDigest)) {
@@ -269,25 +273,99 @@ func (s *Server) machineStatus(w http.ResponseWriter, r *http.Request) {
 		s.databaseError(w, e)
 		return
 	}
-	wake, err := s.configs.RecordReport(r.Context(), configurationMachine(m), state, previous, report, receivedAt)
+	result, err := s.configs.RecordReport(r.Context(), configurationMachine(m), state, previous, report, receivedAt)
 	if err != nil {
 		if errors.Is(err, machineconfig.ErrReportOrder) {
 			fail(w, http.StatusPreconditionFailed, err.Error())
 		} else if errors.Is(err, machineconfig.ErrReportBusy) {
 			w.Header().Set("Retry-After", "1")
 			fail(w, http.StatusServiceUnavailable, err.Error())
-		} else if errors.Is(err, machineconfig.ErrStatusAhead) || errors.Is(err, machineconfig.ErrStaleStatus) {
-			fail(w, 409, err.Error())
+		} else if reason := machineconfig.RejectionReason(err); reason != "" {
+			s.reportWarn("machine report rejected", m.NodeID, report, state, reason)
+			message := machineconfig.ErrStaleStatus.Error()
+			if errors.Is(err, machineconfig.ErrStatusAhead) {
+				message = machineconfig.ErrStatusAhead.Error()
+			}
+			respond(w, 409, map[string]string{"error": message, "code": reason})
 		} else {
 			s.databaseError(w, err)
 		}
 		return
 	}
-	if wake {
+	if result.Wake {
 		s.requestReconcile()
 	}
-	respond(w, 200, map[string]string{"status": "accepted"})
+	body := map[string]string{"status": "accepted"}
+	if result.DrainIgnored != "" {
+		s.reportWarn("machine drain claim ignored", m.NodeID, report, state, result.DrainIgnored)
+		body["drain_ignored"] = result.DrainIgnored
+	}
+	respond(w, 200, body)
 }
+
+func enrollmentMismatch(report machineconfig.Report, m Machine, validComponent bool) string {
+	switch {
+	case report.NodeID != m.NodeID:
+		return "node_mismatch"
+	case report.CredentialVersion != m.CredentialVersion:
+		return "credential_mismatch"
+	case report.Generation < 1:
+		return "generation_missing"
+	case !validComponent:
+		return "component_invalid"
+	}
+	return ""
+}
+
+// reportWarn logs a refused machine report at most once per minute for each
+// message, node, component and reason, counting the suppressed repeats.
+func (s *Server) reportWarn(message, node string, report machineconfig.Report, state machineconfig.State, reason string) {
+	key := reportLogKey{message: message, node: node, component: report.Component, reason: reason}
+	now := time.Now()
+	s.reportLogMu.Lock()
+	if s.reportLogs == nil {
+		s.reportLogs = make(map[reportLogKey]denialWindow)
+	}
+	shared := false
+	if _, tracked := s.reportLogs[key]; !tracked && len(s.reportLogs) >= reportLogKeys {
+		if now.Sub(s.reportLogsSwept) >= 10*time.Second {
+			for k, w := range s.reportLogs {
+				if now.Sub(w.start) >= time.Minute {
+					delete(s.reportLogs, k)
+				}
+			}
+			s.reportLogsSwept = now
+		}
+		if len(s.reportLogs) >= reportLogKeys {
+			// Too many machines are failing at once to limit each one. Limit
+			// the rest per message and reason, and keep every active window.
+			key, shared = reportLogKey{message: message, reason: reason}, true
+		}
+	}
+	window := s.reportLogs[key]
+	if now.Sub(window.start) < time.Minute {
+		window.suppressed++
+		s.reportLogs[key] = window
+		s.reportLogMu.Unlock()
+		return
+	}
+	s.reportLogs[key] = denialWindow{start: now}
+	s.reportLogMu.Unlock()
+	attrs := []any{"node_id", node, "component", report.Component, "reason", reason, "suppressed", window.suppressed,
+		"sequence", report.Sequence, "generation", report.Generation, "rollout_generation", state.Generation, "drain_requested", state.DrainRequested}
+	if shared {
+		// The suppressed count covers every machine past the limit.
+		attrs = append(attrs, "window", "all_machines")
+	}
+	s.logger.Warn(message, attrs...)
+}
+
+// reportLogKeys bounds the per-machine windows. Keys past it share a window
+// per message and reason, which fixed codes keep few.
+const reportLogKeys = 4096
+
+type reportLogKey struct{ message, node, component, reason string }
+
 func (s *Server) removalAck(w http.ResponseWriter, r *http.Request) {
 	m, e := s.authenticateMachine(r.Context(), r.PathValue("node_id"), bearer(r), true)
 	if e != nil {

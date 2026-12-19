@@ -3,6 +3,8 @@ package transport
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -114,5 +116,46 @@ func TestDecodeAndIdentityValidation(t *testing.T) {
 	os.WriteFile(file, []byte(`{"node_id":"aaaaaaaaaaaaaaaaaaaaaaaaaa","credential_version":2}`), 0600)
 	if i, err := ReadIdentity(file); err != nil || i.CredentialVersion != 2 {
 		t.Fatal(i, err)
+	}
+}
+
+func TestControlKeepsTheServerRejectionCode(t *testing.T) {
+	node := strings.Repeat("a", 26)
+	file := filepath.Join(t.TempDir(), "token")
+	os.WriteFile(file, []byte(strings.Repeat("b", 64)), 0600)
+	body := ""
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusConflict)
+		w.Write([]byte(body))
+	}))
+	defer server.Close()
+	c, err := NewControl(server.URL+"/v1/nodes/"+node+"/config", file, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for raw, want := range map[string]string{
+		`{"error":"stale status","code":"drain_target_mismatch"}`: "drain_target_mismatch",
+		`{"error":"stale status"}`:                                "",
+		`{"code":"Not a code"}`:                                   "",
+		`{"code":"` + strings.Repeat("a", 65) + `"}`:              "",
+		`stale status`:                                            "",
+	} {
+		body = raw
+		_, _, err = c.Request(context.Background(), "status", map[string]string{}, 1024)
+		if !IsStatus(err, http.StatusConflict) || ErrorCode(err) != want || err.Error() != "http_status_409" {
+			t.Fatalf("%s: got %v code %q, want %q", raw, err, ErrorCode(err), want)
+		}
+	}
+}
+
+func TestErrorCodeSkipsRefusalsWithoutReason(t *testing.T) {
+	kube := &HTTPError{Status: 500}
+	report := &HTTPError{Status: 409, Code: "drain_target_mismatch"}
+	if got := ErrorCode(errors.Join(kube, fmt.Errorf("report: %w", report))); got != "drain_target_mismatch" {
+		t.Fatalf("got %q", got)
+	}
+	if got := ErrorCode(errors.Join(kube, errors.New("input_regression"))); got != "" {
+		t.Fatalf("invented a reason: %q", got)
 	}
 }

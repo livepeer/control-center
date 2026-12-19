@@ -3,6 +3,7 @@ package machineconfig
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strconv"
 	"time"
 	"uuid"
@@ -23,7 +24,7 @@ func prepareOnchainReport(ctx context.Context, tx *sql.Tx, m Machine, r Report) 
 		return prepared, nil
 	}
 	if m.Terminal || r.Component != "runtime" || (p.Mode != "onchain" && p.Mode != "offchain") || p.Generation < 0 || len(p.PodUID) > 128 || (p.Handoff != "healthy" && p.Handoff != "degraded" && p.Handoff != "unverified") {
-		return prepared, ErrStaleStatus
+		return prepared, rejected("onchain_observation")
 	}
 	if !p.Applied {
 		return prepared, nil
@@ -38,26 +39,32 @@ func prepareOnchainReport(ctx context.Context, tx *sql.Tx, m Machine, r Report) 
 		return prepared, err
 	}
 	if recorded {
-		return prepared, ErrStaleStatus
+		return prepared, rejected("onchain_sequence_recorded")
 	}
 
 	var bundle []byte
 	if err = tx.QueryRowContext(ctx, `SELECT bundle,sha256 FROM lpcc.machine_configs WHERE node_id=$1`, m.NodeID).Scan(&bundle, &prepared.bundleSHA); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			err = rejected("bundle_missing")
+		}
 		return prepared, err
 	}
 	meta, _, err := ReadApplied(bundle)
 	if err != nil || meta.NodeID != m.NodeID || meta.CredentialVersion != m.CredentialVersion || meta.ConfigDigest != r.ConfigDigest || meta.Onchain.Generation != p.Generation || meta.Onchain.Mode != p.Mode || p.PodUID == "" {
-		return prepared, ErrStaleStatus
+		return prepared, rejected("onchain_bundle_mismatch")
 	}
 	if p.Mode == "onchain" {
 		id, err := uuid.Parse(p.GrantID)
 		if err != nil || id.String() != p.GrantID {
-			return prepared, ErrStaleStatus
+			return prepared, rejected("onchain_grant_id")
 		}
 		prepared.attemptedGrantLock = true
 		err = tx.QueryRowContext(ctx, `SELECT issued_sequence,ready_at IS NULL FROM lpcc.onchain_grants
  WHERE grant_id=$1::uuid AND node_id=$2 AND onchain_generation=$3 AND config_digest=$4 AND pod_uid=$5 AND revoked_at IS NULL
  FOR NO KEY UPDATE`, p.GrantID, m.NodeID, p.Generation, r.ConfigDigest, p.PodUID).Scan(&prepared.issuedSequence, &prepared.needsReady)
+		if errors.Is(err, sql.ErrNoRows) {
+			err = rejected("onchain_grant_unknown")
+		}
 		return prepared, err
 	}
 	return prepared, nil
@@ -70,6 +77,9 @@ func (s *Manager) acceptOnchainReport(ctx context.Context, tx *sql.Tx, m Machine
 	}
 	var present int
 	if err := tx.QueryRowContext(ctx, `SELECT 1 FROM lpcc.machine_configs WHERE node_id=$1 AND sha256=$2 FOR SHARE NOWAIT`, m.NodeID, prepared.bundleSHA).Scan(&present); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			err = rejected("bundle_changed")
+		}
 		return err
 	}
 	if r.ClockUncertain || time.Since(r.ObservedAt) > s.config.StatusTTL {
