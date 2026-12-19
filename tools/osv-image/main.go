@@ -150,6 +150,7 @@ func reportPackage(output *strings.Builder, pkg packageFindings) (int, int, erro
 			return 0, 0, fmt.Errorf("empty advisory group for %q", pkg.Package.Name)
 		}
 		var fixes []string
+		advisories := make([]vulnerability, 0, len(group.IDs))
 		score := -1.0
 		for _, id := range group.IDs {
 			vuln, ok := byID[id]
@@ -157,7 +158,8 @@ func reportPackage(output *strings.Builder, pkg packageFindings) (int, int, erro
 				return 0, 0, fmt.Errorf("advisory %q missing or duplicated for %q", id, pkg.Package.Name)
 			}
 			delete(byID, id)
-			matchedFixes, matchedScore := evaluate(pkg.Package, vuln)
+			advisories = append(advisories, vuln)
+			matchedFixes, matchedScore, _ := evaluate(pkg.Package, vuln)
 			fixes = append(fixes, matchedFixes...)
 			score = max(score, matchedScore)
 		}
@@ -167,6 +169,7 @@ func reportPackage(output *strings.Builder, pkg packageFindings) (int, int, erro
 			severity = fmt.Sprintf("CVSS %.1f", score)
 		}
 		fix := "no applicable fix reported"
+		fixes = availableFixes(pkg.Package, advisories, fixes)
 		if len(fixes) > 0 {
 			slices.Sort(fixes)
 			fix = "fixed in " + code(strings.Join(slices.Compact(fixes), ", "))
@@ -195,8 +198,33 @@ func code(value string) string {
 	return "<code>" + html.EscapeString(controlCharacters.ReplaceAllString(value, " ")) + "</code>"
 }
 
-func evaluate(pkg packageVersion, vuln vulnerability) ([]string, float64) {
+// Follow fixed endpoints until none of the matching advisories still affects
+// the candidate, including reintroductions in a different range.
+func availableFixes(pkg packageVersion, advisories []vulnerability, candidates []string) []string {
 	var fixes []string
+	checked := make(map[string]bool)
+	for i := 0; i < len(candidates); i++ {
+		pkg.Version = candidates[i]
+		if checked[pkg.Version] {
+			continue
+		}
+		checked[pkg.Version] = true
+		vulnerable := false
+		for _, advisory := range advisories {
+			laterFixes, _, affected := evaluate(pkg, advisory)
+			vulnerable = vulnerable || affected
+			candidates = append(candidates, laterFixes...)
+		}
+		if !vulnerable {
+			fixes = append(fixes, pkg.Version)
+		}
+	}
+	return fixes
+}
+
+func evaluate(pkg packageVersion, vuln vulnerability) ([]string, float64, bool) {
+	var fixes []string
+	vulnerable := false
 	baseScore, score := maxScore(vuln.Severity), -1.0
 	for _, affected := range vuln.Affected {
 		// For APKs OSV reports the source package in Name and the installed
@@ -205,6 +233,11 @@ func evaluate(pkg packageVersion, vuln vulnerability) ([]string, float64) {
 			continue
 		}
 		applies := slices.Contains(affected.Versions, pkg.Version)
+		if pkg.Ecosystem == "Go" && !applies {
+			applies = slices.ContainsFunc(affected.Versions, func(version string) bool {
+				return strings.TrimPrefix(version, "v") == strings.TrimPrefix(pkg.Version, "v")
+			})
+		}
 		for _, affectedRange := range affected.Ranges {
 			if affectedRange.Type != "ECOSYSTEM" && affectedRange.Type != "SEMVER" {
 				continue
@@ -216,6 +249,7 @@ func evaluate(pkg packageVersion, vuln vulnerability) ([]string, float64) {
 			}
 		}
 		if applies {
+			vulnerable = true
 			packageScore := maxScore(affected.Severity)
 			if packageScore < 0 {
 				packageScore = baseScore
@@ -226,7 +260,7 @@ func evaluate(pkg packageVersion, vuln vulnerability) ([]string, float64) {
 	if score < 0 {
 		score = baseScore
 	}
-	return fixes, score
+	return fixes, score, vulnerable
 }
 
 func maxScore(severities []severity) float64 {
