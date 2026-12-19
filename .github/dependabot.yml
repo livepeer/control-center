@@ -3,7 +3,9 @@ version: 2
 # Version updates use GitHub's default three-day cooldown; security fixes do not.
 updates:
   - package-ecosystem: gomod
-    directory: /
+    directories:
+      - /
+      - /tools/osv-image
     schedule:
       interval: weekly
     groups:
@@ -40,7 +42,9 @@ updates:
       interval: weekly
 
   - package-ecosystem: github-actions
-    directory: /
+    directories:
+      - /
+      - /.github/actions/*
     schedule:
       interval: weekly
     groups:

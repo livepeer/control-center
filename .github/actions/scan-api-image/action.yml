@@ -1,0 +1,23 @@
+name: Scan API image
+description: Scan the local API image and report vulnerabilities
+inputs:
+  image:
+    description: Reference to the API image already on this runner
+    required: true
+  enforce:
+    description: Fail on high or critical findings with an applicable fix
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version-file: go.mod
+        cache-dependency-path: tools/osv-image/go.sum
+    - name: Scan built API image
+      shell: bash
+      env:
+        GOTOOLCHAIN: local
+        IMAGE: ${{ inputs.image }}
+        ENFORCE: ${{ inputs.enforce }}
+      run: .github/scripts/scan-api-image.sh "$IMAGE" "$ENFORCE"
