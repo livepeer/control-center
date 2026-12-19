@@ -75,7 +75,9 @@ Catalog prices stay generic and immutable. Assignment and registration check com
 
 Open an app to inspect history, original TOML, normalized settings, and publication details. **Retire revision** permanently retires a revision while keeping history.
 
-App `name` is case-sensitive and immutable, and new publications increment the revision number. Publishing a definition matching an existing revision (including formatting-only edits) returns that revision, even if retired, leaving revision numbers and latest unchanged. The latest revision can be retired.
+App `name` is case-insensitive and keeps the spelling from its first publication. Each catalog entry reserves its own name and its public `[[apps]]` names, including after revision retirement. A public name can occur once per revision. Before upgrading an existing catalog, use `tools/app-name-preflight.sql` to check for collisions.
+
+Publishing a definition matching an existing revision (including formatting-only edits) returns that revision, even if retired. Publishing a new definition increments the revision number. The latest revision can be retired.
 
 ### Catalog API
 

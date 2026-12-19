@@ -62,7 +62,7 @@ func readRevision(row scanner) (CatalogRevision, error) {
 	return r, nil
 }
 func loadRevision(ctx context.Context, q rowQuerier, name, id string) (CatalogRevision, error) {
-	r, err := readRevision(q.QueryRowContext(ctx, `SELECT `+revisionColumns+revisionFrom+`WHERE r.app_name=$1 AND r.revision_id=$2`, name, id))
+	r, err := readRevision(q.QueryRowContext(ctx, `SELECT `+revisionColumns+revisionFrom+`WHERE lower(r.app_name)=lower($1 COLLATE "C") AND r.revision_id=$2`, name, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		err = problem(404, "revision_not_found", "App revision not found.")
 	}
@@ -110,38 +110,51 @@ func revisionForBinding(ctx context.Context, tx *sql.Tx, current *schema.Revisio
 	return r, nil
 }
 func (s *Server) publishRevision(ctx context.Context, tx *sql.Tx, user UserIdentity, d schema.DefinitionV1, source, expected string, create bool, b []byte) (AdminChange, error) {
-	digest := schema.Digest(b)
-	old, err := readRevision(tx.QueryRowContext(ctx, `SELECT `+revisionColumns+revisionFrom+`WHERE r.app_name=$1 AND r.digest=$2`, d.Name, digest))
-	if err == nil {
-		return AdminChange{old.target(), false, 200, map[string]any{"revision": old, "changed": false}}, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return AdminChange{}, err
-	}
+	var stored string
 	var head *string
 	var next int64
-	err = tx.QueryRowContext(ctx, `SELECT head_revision_id::text,next_revision FROM lpcc.apps WHERE name=$1 FOR UPDATE`, d.Name).Scan(&head, &next)
-	if errors.Is(err, sql.ErrNoRows) {
+	err := tx.QueryRowContext(ctx, `SELECT name,head_revision_id::text,next_revision FROM lpcc.apps WHERE lower(name)=lower($1 COLLATE "C") FOR UPDATE`, d.Name).Scan(&stored, &head, &next)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return AdminChange{}, err
+	}
+	if stored != "" && d.Name != stored {
+		d.Name = stored
+		b, err = schema.CanonicalBytes(d)
+		if err != nil {
+			return AdminChange{}, definitionProblem(err)
+		}
+	}
+	digest := schema.Digest(b)
+	if stored != "" {
+		old, err := readRevision(tx.QueryRowContext(ctx, `SELECT `+revisionColumns+revisionFrom+`WHERE r.app_name=$1 AND r.digest=$2`, stored, digest))
+		if err == nil {
+			return AdminChange{old.target(), false, 200, map[string]any{"revision": old, "changed": false}}, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return AdminChange{}, err
+		}
+		if create {
+			return AdminChange{}, problem(409, "app_exists", "App already exists; publish a new revision.")
+		}
+		if head == nil || *head != expected {
+			return AdminChange{}, problem(409, "stale_head", "Another revision has been published. Refresh before publishing.")
+		}
+	} else {
 		if !create {
 			return AdminChange{}, problem(404, "app_not_found", "App not found.")
 		}
 		if _, err = tx.ExecContext(ctx, `INSERT INTO lpcc.apps(name) VALUES($1)`, d.Name); err != nil {
-			return AdminChange{}, err
+			return AdminChange{}, publicationNameProblem(err)
 		}
 		next = 1
-	} else if err != nil {
-		return AdminChange{}, err
-	} else if create {
-		return AdminChange{}, problem(409, "app_exists", "App already exists; publish a new revision.")
-	} else if head == nil || *head != expected {
-		return AdminChange{}, problem(409, "stale_head", "Another revision has been published. Refresh before publishing.")
 	}
 
 	id := uuid.New().String()
 	_, err = tx.ExecContext(ctx, `INSERT INTO lpcc.app_revisions(revision_id,app_name,revision,app_version,schema_version,canonical_format,canonical,digest,source_toml,published_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, id, d.Name, next, d.AppVersion, d.SchemaVersion, schema.CanonicalFormat, b, digest, source, user.ID)
-	if err == nil {
-		_, err = tx.ExecContext(ctx, `INSERT INTO lpcc.app_revision_state(revision_id) VALUES($1)`, id)
+	if err != nil {
+		return AdminChange{}, publicationNameProblem(err)
 	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO lpcc.app_revision_state(revision_id) VALUES($1)`, id)
 	if err == nil {
 		_, err = tx.ExecContext(ctx, `UPDATE lpcc.apps SET head_revision_id=$2,next_revision=next_revision+1 WHERE name=$1`, d.Name, id)
 	}

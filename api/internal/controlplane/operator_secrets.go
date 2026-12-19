@@ -366,6 +366,13 @@ func (s *Server) setOperatorAppPolicy(ctx context.Context, user, address, name s
 	if e = lockMembership(ctx, tx, user, address); e != nil {
 		return operatorPolicyResult{}, operatorPolicyLockError{e}
 	}
+	name, e = storedAppName(ctx, tx, name)
+	if errors.Is(e, sql.ErrNoRows) {
+		return operatorPolicyResult{}, problem(404, "app_not_found", "app not found")
+	}
+	if e != nil {
+		return operatorPolicyResult{}, e
+	}
 	var gen int64
 	var denied bool
 	e = tx.QueryRowContext(ctx, `SELECT generation,denied FROM lpcc.operator_app_policy WHERE orchestrator_address=$1 AND app_name=$2 FOR UPDATE`, address, name).Scan(&gen, &denied)
@@ -374,10 +381,6 @@ func (s *Server) setOperatorAppPolicy(ctx context.Context, user, address, name s
 	}
 	if gen != in.Expected {
 		return operatorPolicyResult{}, problem(409, "policy_conflict", "policy conflict")
-	}
-	var exists bool
-	if tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM lpcc.apps WHERE name=$1)`, name).Scan(&exists) != nil || !exists {
-		return operatorPolicyResult{}, problem(404, "app_not_found", "app not found")
 	}
 	if gen > 0 && denied == in.Denied {
 		return operatorPolicyResult{Generation: gen}, nil
