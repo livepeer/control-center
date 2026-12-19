@@ -147,7 +147,7 @@ func (s *Manager) recordActiveReport(ctx context.Context, m Machine, state State
 	case "stale":
 		return ReportResult{}, rejected("enrollment_changed")
 	case "rejected":
-		return ReportResult{}, reportWriteRejection(m, previous, report)
+		return ReportResult{}, writeRejection(ctx, s.store.DB, m, previous, report)
 	default:
 		return ReportResult{}, errors.New("unexpected machine report result")
 	}
@@ -203,12 +203,20 @@ func (s *Manager) recordReportTransaction(ctx context.Context, m Machine, state 
 		}
 	}
 	var result ReportResult
-	if !exactRetry(previous, report) {
+	now := time.Now()
+	switch {
+	case exactRetry(previous, report):
 		// An exact retry of a recorded report stays accepted after its
 		// evidence expires.
-		now := time.Now()
+	case report.Component == "runner" && report.Drained && exactRetry(previous, withoutDrainClaim(report)):
+		// This report was recorded with its drained claim dropped. Its retry
+		// stays accepted, and the claim stays dropped, even if it passes now.
+		if result.DrainIgnored = dropInvalidDrainClaim(m, state, &report, now); result.DrainIgnored == "" {
+			report, result.DrainIgnored = withoutDrainClaim(report), "drain_claim_recorded_dropped"
+		}
+	default:
 		result.DrainIgnored = dropInvalidDrainClaim(m, state, &report, now)
-		if result.DrainIgnored != "" && previous.Drained && !previous.ClockUncertain && validDrainEvidence(m, state, previous, now) {
+		if result.DrainIgnored != "" && report.Sequence > previous.Sequence && previous.Drained && !previous.ClockUncertain && validDrainEvidence(m, state, previous, now) {
 			// Don't replace a stored proof of the current drain with an
 			// unproven claim. It is recorded once that proof expires.
 			return ReportResult{}, rejected(result.DrainIgnored)
@@ -228,7 +236,7 @@ func (s *Manager) recordReportTransaction(ctx context.Context, m Machine, state 
 		return ReportResult{}, err
 	}
 	if !written {
-		return ReportResult{}, reportWriteRejection(m, previous, report)
+		return ReportResult{}, writeRejection(ctx, tx, m, previous, report)
 	}
 	if onchainErr != nil {
 		return ReportResult{}, onchainErr
@@ -256,9 +264,14 @@ func dropInvalidDrainClaim(m Machine, state State, report *Report, now time.Time
 		reason = drainEvidenceProblem(m, state, *report, now)
 	}
 	if reason != "" {
-		report.Drained, report.Evidence = false, nil
+		*report = withoutDrainClaim(*report)
 	}
 	return reason
+}
+
+func withoutDrainClaim(r Report) Report {
+	r.Drained, r.Evidence = false, nil
+	return r
 }
 
 func normalizeReport(report *Report, previous Report, receivedAt time.Time) {
@@ -306,9 +319,36 @@ func reportWritePayload(previous, report Report) (any, bool, error) {
 	return string(raw), false, err
 }
 
+type rowQuerier interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+// writeRejection classifies a refused write against the stored row that
+// write_machine_report compared it with. After a credential refresh, that row
+// belongs to the earlier credential, and the fenced previous report is empty.
+func writeRejection(ctx context.Context, q rowQuerier, m Machine, previous, report Report) error {
+	if previous.Sequence != 0 {
+		// The fence already matched this report to the stored row.
+		return reportWriteRejection(m, previous, report)
+	}
+	var raw []byte
+	var stored Report
+	err := q.QueryRowContext(ctx, `SELECT report || COALESCE(observation,'{}'::jsonb) FROM lpcc.machine_reports WHERE node_id=$1 AND component=$2`, m.NodeID, report.Component).Scan(&raw)
+	if err != nil || json.Unmarshal(raw, &stored) != nil {
+		return reportWriteRejection(m, previous, report)
+	}
+	err = reportWriteRejection(m, stored, report)
+	if errors.Is(err, ErrReportOrder) {
+		// This read follows the write outside its fence, so a concurrent
+		// report cannot prove that ordering state was lost.
+		return rejected("sequence_not_newer")
+	}
+	return err
+}
+
 // reportWriteRejection names the write_machine_report condition that refused
-// the report, from the previous report read under the same fence. The fence
-// holds the enrollment, so a changed enrollment is the remaining cause.
+// the report, from the stored report it conflicted with. The fence holds the
+// enrollment, so a changed enrollment is the remaining cause.
 func reportWriteRejection(m Machine, previous, report Report) error {
 	ordering := previous.CredentialVersion == m.CredentialVersion && previous.Sequence >= report.Sequence
 	if report.Component != "runner" && ordering {

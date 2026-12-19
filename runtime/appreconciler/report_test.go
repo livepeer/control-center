@@ -319,6 +319,15 @@ func TestControlReporterLogsIgnoredDrainEvidence(t *testing.T) {
 		t.Fatal("new reason suppressed", err, logs.String())
 	}
 	logs.Reset()
+	// Alternating reasons stay limited per reason.
+	reporter.Client = replyRequester{`{"status":"accepted","drain_ignored":"drain_target_mismatch"}`}
+	if err := reporter.Status(t.Context(), Report{Drained: true}); err != nil || logs.Len() != 0 {
+		t.Fatal("alternating reason logged within a minute", err, logs.String())
+	}
+	reporter.Client = replyRequester{`{"status":"accepted","drain_ignored":"Free text\nfrom a server"}`}
+	if err := reporter.Status(t.Context(), Report{Drained: true}); err != nil || logs.Len() != 0 {
+		t.Fatal("unvalidated reason logged", err, logs.String())
+	}
 	reporter.Client = replyRequester{`{"status":"accepted"}`}
 	if err := reporter.Status(t.Context(), Report{Drained: true}); err != nil || logs.Len() != 0 {
 		t.Fatal("accepted drain evidence logged", err, logs.String())

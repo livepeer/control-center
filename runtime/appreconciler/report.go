@@ -65,7 +65,7 @@ func (r ControlReporter) Status(ctx context.Context, value Report) error {
 	var result struct {
 		DrainIgnored string `json:"drain_ignored"`
 	}
-	if value.Drained && json.Unmarshal(body, &result) == nil && result.DrainIgnored != "" && drainIgnoredLog.due(result.DrainIgnored, time.Now()) {
+	if value.Drained && json.Unmarshal(body, &result) == nil && transport.ValidCode(result.DrainIgnored) && drainIgnoredLog.due(result.DrainIgnored, time.Now()) {
 		slog.Warn("Control Center did not accept the drain evidence", "reason", result.DrainIgnored, "generation", value.Generation, "sequence", value.Sequence)
 	}
 	return nil
@@ -76,18 +76,21 @@ func (r ControlReporter) Status(ctx context.Context, value Report) error {
 var drainIgnoredLog logLimit
 
 type logLimit struct {
-	mu     sync.Mutex
-	reason string
-	at     time.Time
+	mu sync.Mutex
+	at map[string]time.Time
 }
 
 func (l *logLimit) due(reason string, now time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if reason == l.reason && now.Sub(l.at) < time.Minute {
+	if now.Sub(l.at[reason]) < time.Minute {
 		return false
 	}
-	l.reason, l.at = reason, now
+	if l.at == nil || len(l.at) >= 64 {
+		// Reasons are fixed codes, so this only bounds a misbehaving server.
+		l.at = map[string]time.Time{}
+	}
+	l.at[reason] = now
 	return true
 }
 func (r ControlReporter) Receipt(ctx context.Context, m contract.Metadata, value Receipt) error {

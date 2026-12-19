@@ -42,17 +42,29 @@ func IsStatus(err error, status int) bool {
 	return errors.As(err, &e) && e.Status == status
 }
 
-// ErrorCode returns the reason the server gave for the first refused request
-// in err, or "" when it gave none.
+// ErrorCode returns the first reason a server gave for a refused request in
+// err, or "" when none gave one. Kubernetes refusals carry no reason, so the
+// search continues past them.
 func ErrorCode(err error) string {
-	var e *HTTPError
-	if errors.As(err, &e) {
+	switch e := err.(type) {
+	case *HTTPError:
 		return e.Code
+	case interface{ Unwrap() []error }:
+		for _, inner := range e.Unwrap() {
+			if code := ErrorCode(inner); code != "" {
+				return code
+			}
+		}
+	case interface{ Unwrap() error }:
+		return ErrorCode(e.Unwrap())
 	}
 	return ""
 }
 
 var errorCodePattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
+
+// ValidCode reports whether s is a fixed reason code that is safe to log.
+func ValidCode(s string) bool { return errorCodePattern.MatchString(s) }
 
 // responseError reads the "code" of a JSON error body, such as
 // {"error":"stale status","code":"drain_target_mismatch"}.
@@ -62,7 +74,7 @@ func responseError(resp *http.Response) *HTTPError {
 		Code string `json:"code"`
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	if err == nil && json.Unmarshal(b, &body) == nil && errorCodePattern.MatchString(body.Code) {
+	if err == nil && json.Unmarshal(b, &body) == nil && ValidCode(body.Code) {
 		e.Code = body.Code
 	}
 	return e

@@ -3,6 +3,8 @@ package transport
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -144,5 +146,16 @@ func TestControlKeepsTheServerRejectionCode(t *testing.T) {
 		if !IsStatus(err, http.StatusConflict) || ErrorCode(err) != want || err.Error() != "http_status_409" {
 			t.Fatalf("%s: got %v code %q, want %q", raw, err, ErrorCode(err), want)
 		}
+	}
+}
+
+func TestErrorCodeSkipsRefusalsWithoutReason(t *testing.T) {
+	kube := &HTTPError{Status: 500}
+	report := &HTTPError{Status: 409, Code: "drain_target_mismatch"}
+	if got := ErrorCode(errors.Join(kube, fmt.Errorf("report: %w", report))); got != "drain_target_mismatch" {
+		t.Fatalf("got %q", got)
+	}
+	if got := ErrorCode(errors.Join(kube, errors.New("input_regression"))); got != "" {
+		t.Fatalf("invented a reason: %q", got)
 	}
 }

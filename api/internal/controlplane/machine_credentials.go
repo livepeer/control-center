@@ -256,8 +256,12 @@ func (s *Server) machineStatus(w http.ResponseWriter, r *http.Request) {
 		s.respondError(w, inputErr)
 		return
 	}
-	if report.NodeID != m.NodeID || report.CredentialVersion != m.CredentialVersion || report.Generation < 1 || !validComponent {
-		fail(w, 409, "status does not match enrollment")
+	if mismatch := enrollmentMismatch(report, m, validComponent); mismatch != "" {
+		if !validComponent {
+			report.Component = "invalid"
+		}
+		s.reportWarn("machine report rejected", m.NodeID, report, machineconfig.State{}, mismatch)
+		respond(w, 409, map[string]string{"error": "status does not match enrollment", "code": mismatch})
 		return
 	}
 	if (report.BundleSHA256 != "" && !fingerprintPattern.MatchString(report.BundleSHA256)) || (report.ConfigDigest != "" && !fingerprintPattern.MatchString(report.ConfigDigest)) || (report.IngressConfigDigest != "" && !fingerprintPattern.MatchString(report.IngressConfigDigest)) {
@@ -299,10 +303,24 @@ func (s *Server) machineStatus(w http.ResponseWriter, r *http.Request) {
 	respond(w, 200, body)
 }
 
+func enrollmentMismatch(report machineconfig.Report, m Machine, validComponent bool) string {
+	switch {
+	case report.NodeID != m.NodeID:
+		return "node_mismatch"
+	case report.CredentialVersion != m.CredentialVersion:
+		return "credential_mismatch"
+	case report.Generation < 1:
+		return "generation_missing"
+	case !validComponent:
+		return "component_invalid"
+	}
+	return ""
+}
+
 // reportWarn logs a refused machine report at most once per minute for each
-// node, component and reason, counting the suppressed repeats.
+// message, node, component and reason, counting the suppressed repeats.
 func (s *Server) reportWarn(message, node string, report machineconfig.Report, state machineconfig.State, reason string) {
-	key := reportLogKey{node: node, component: report.Component, reason: reason}
+	key := reportLogKey{message: message, node: node, component: report.Component, reason: reason}
 	now := time.Now()
 	s.reportLogMu.Lock()
 	window := s.reportLogs[key]
@@ -323,7 +341,7 @@ func (s *Server) reportWarn(message, node string, report machineconfig.Report, s
 		"sequence", report.Sequence, "generation", report.Generation, "rollout_generation", state.Generation, "drain_requested", state.DrainRequested)
 }
 
-type reportLogKey struct{ node, component, reason string }
+type reportLogKey struct{ message, node, component, reason string }
 
 func (s *Server) removalAck(w http.ResponseWriter, r *http.Request) {
 	m, e := s.authenticateMachine(r.Context(), r.PathValue("node_id"), bearer(r), true)

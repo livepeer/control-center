@@ -404,8 +404,6 @@ func ingressAuth(ctx context.Context, args []string) error {
 	return serve(ctx, *listen, handler, nil)
 }
 
-var errorCodePattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,127}$`)
-
 // errorCodes lists the fixed codes in err, such as http_status_409 or
 // input_regression, and counts other text as unclassified, so logs never
 // carry free-form error text.
@@ -420,7 +418,7 @@ func errorCodes(err error) []string {
 				walk(inner)
 			}
 		default:
-			if errorCodePattern.MatchString(err.Error()) {
+			if transport.ValidCode(err.Error()) {
 				codes = append(codes, err.Error())
 			} else if inner := errors.Unwrap(err); inner != nil {
 				walk(inner)
