@@ -70,3 +70,9 @@ jobs:
             org.opencontainers.image.revision=${{ steps.source.outputs.revision }}
           cache-from: type=gha,scope=docker-${{ matrix.image.name }}-${{ matrix.arch }}
           cache-to: type=gha,scope=docker-${{ matrix.image.name }}-${{ matrix.arch }},mode=max
+      - name: Scan API image for known vulnerabilities
+        if: matrix.image.name == 'api'
+        uses: ./.github/actions/scan-api-image
+        with:
+          image: controlcenter-api:test-${{ matrix.arch }}
+          enforce: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
