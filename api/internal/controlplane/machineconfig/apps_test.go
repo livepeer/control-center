@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -96,6 +97,96 @@ func TestDrainProofDoesNotGainFreshnessFromDeliveryRetry(t *testing.T) {
 	r.Evidence.Target = "different"
 	if validDrainEvidence(m, state, r, now) {
 		t.Fatal("wrong target accepted")
+	}
+}
+
+func TestDrainEvidenceProblemNamesTheFailedCheck(t *testing.T) {
+	now := time.Now().UTC()
+	m := Machine{NodeID: "node"}
+	state := State{Generation: 7, DrainRequested: true, DrainStartedAt: now.Add(-time.Hour), PendingConfigDigest: "target"}
+	valid := func() Report {
+		return Report{Component: "runner", Generation: 7, Drained: true, Evidence: &contract.Evidence{Kind: "no_owner", Target: DrainTarget(m.NodeID, state), WithdrawalID: "withdrawal", ObservedAt: now, ExpiresAt: now.Add(30 * time.Second)}}
+	}
+	if problem := drainEvidenceProblem(m, state, valid(), now); problem != "" {
+		t.Fatal("valid evidence refused:", problem)
+	}
+	moved := state
+	moved.Generation++
+	cases := map[string]struct {
+		state  State
+		report func(*Report)
+	}{
+		"drain_evidence_missing":      {state, func(r *Report) { r.Evidence = nil }},
+		"drain_not_requested":         {State{Generation: 7}, func(*Report) {}},
+		"drain_generation_mismatch":   {moved, func(*Report) {}},
+		"drain_target_mismatch":       {state, func(r *Report) { r.Evidence.Target = "old" }},
+		"drain_withdrawal_invalid":    {state, func(r *Report) { r.Evidence.WithdrawalID = "" }},
+		"drain_evidence_kind":         {state, func(r *Report) { r.Evidence.Kind = "other" }},
+		"drain_evidence_before_drain": {state, func(r *Report) { r.Evidence.ObservedAt = now.Add(-2 * time.Hour) }},
+		"drain_evidence_in_future": {state, func(r *Report) {
+			r.Evidence.ObservedAt, r.Evidence.ExpiresAt = now.Add(time.Minute), now.Add(90*time.Second)
+		}},
+		"drain_evidence_expired":  {state, func(r *Report) { r.Evidence.ExpiresAt = now }},
+		"drain_evidence_lifetime": {state, func(r *Report) { r.Evidence.ObservedAt = now.Add(-30 * time.Minute) }},
+		"drain_owner_unproven":    {state, func(r *Report) { r.Evidence.OwnerID = "owner" }},
+	}
+	for want, c := range cases {
+		r := valid()
+		if want == "drain_evidence_lifetime" {
+			r.Evidence.ExpiresAt = now.Add(time.Minute)
+		}
+		c.report(&r)
+		if got := drainEvidenceProblem(m, c.state, r, now); got != want {
+			t.Errorf("%s: got %q", want, got)
+		}
+		// The claim is dropped, not the report.
+		if got := dropInvalidDrainClaim(m, c.state, &r, now); got != want || r.Drained || r.Evidence != nil {
+			t.Errorf("%s: drained claim kept (%q)", want, got)
+		}
+	}
+	uncertain := valid()
+	uncertain.ClockUncertain = true
+	if got := dropInvalidDrainClaim(m, state, &uncertain, now); got != "clock_uncertain" || uncertain.Drained {
+		t.Fatal("clock-uncertain claim kept", got)
+	}
+	kept := valid()
+	if got := dropInvalidDrainClaim(m, state, &kept, now); got != "" || !kept.Drained || kept.Evidence == nil {
+		t.Fatal("valid claim dropped", got)
+	}
+}
+
+func TestReportWriteRejectionNamesTheRefusedCondition(t *testing.T) {
+	m := Machine{NodeID: "node", CredentialVersion: 2}
+	apps := func(generation int64, digest string) *contract.AppStatus {
+		return &contract.AppStatus{DesiredGeneration: generation, DesiredDigest: digest}
+	}
+	previous := Report{Component: "runner", CredentialVersion: 2, Generation: 5, Sequence: 10, Apps: apps(4, "a")}
+	cases := []struct {
+		want   string
+		report Report
+	}{
+		{"generation_behind", Report{Component: "runner", Generation: 4, Sequence: 11, Apps: apps(4, "a")}},
+		{"apps_generation_behind", Report{Component: "runner", Generation: 5, Sequence: 11, Apps: apps(3, "b")}},
+		{"apps_digest_changed", Report{Component: "runner", Generation: 5, Sequence: 11, Apps: apps(4, "b")}},
+		{"sequence_not_newer", Report{Component: "runner", Generation: 5, Sequence: 10, Apps: apps(4, "a")}},
+		{"enrollment_changed", Report{Component: "runner", Generation: 5, Sequence: 11, Apps: apps(4, "a")}},
+	}
+	for _, c := range cases {
+		if got := RejectionReason(reportWriteRejection(m, previous, c.report)); got != c.want {
+			t.Errorf("got %q, want %q", got, c.want)
+		}
+	}
+	behind := previous
+	behind.CredentialVersion = 3
+	if got := RejectionReason(reportWriteRejection(m, behind, previous)); got != "credential_behind" {
+		t.Errorf("got %q, want credential_behind", got)
+	}
+	runtime := Report{Component: "runtime", CredentialVersion: 2, Generation: 5, Sequence: 10}
+	if err := reportWriteRejection(m, runtime, runtime); !errors.Is(err, ErrReportOrder) {
+		t.Fatal("runtime reordering must restore ordering state", err)
+	}
+	if err := rejected("drain_target_mismatch"); !errors.Is(err, ErrStaleStatus) || RejectionReason(fmt.Errorf("wrapped: %w", err)) != "drain_target_mismatch" {
+		t.Fatal("rejection lost its class or reason", err)
 	}
 }
 

@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"reflect"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/livepeer/control-center/runtime/contract"
@@ -54,8 +56,39 @@ func DiagnoseMetadata(ctx context.Context, m contract.Metadata, reporter Reporte
 }
 
 func (r ControlReporter) Status(ctx context.Context, value Report) error {
-	_, _, err := r.Client.Request(ctx, "status", value, 16384)
-	return err
+	body, _, err := r.Client.Request(ctx, "status", value, 16384)
+	if err != nil {
+		return err
+	}
+	// Control Center records a drained claim that does not prove its current
+	// drain as not drained, and says which check failed.
+	var result struct {
+		DrainIgnored string `json:"drain_ignored"`
+	}
+	if value.Drained && json.Unmarshal(body, &result) == nil && result.DrainIgnored != "" && drainIgnoredLog.due(result.DrainIgnored, time.Now()) {
+		slog.Warn("Control Center did not accept the drain evidence", "reason", result.DrainIgnored, "generation", value.Generation, "sequence", value.Sequence)
+	}
+	return nil
+}
+
+// drainIgnoredLog logs each reason at most once a minute, since the runner
+// renews its evidence every few seconds while it waits.
+var drainIgnoredLog logLimit
+
+type logLimit struct {
+	mu     sync.Mutex
+	reason string
+	at     time.Time
+}
+
+func (l *logLimit) due(reason string, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if reason == l.reason && now.Sub(l.at) < time.Minute {
+		return false
+	}
+	l.reason, l.at = reason, now
+	return true
 }
 func (r ControlReporter) Receipt(ctx context.Context, m contract.Metadata, value Receipt) error {
 	payload := map[string]any{"node_id": m.NodeID, "credential_version": m.CredentialVersion, "generation": value.Generation, "activation_generation": value.ActivationGeneration, "apps_digest": value.AppsDigest, "phase": value.Phase, "reason": value.Reason}

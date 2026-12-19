@@ -60,6 +60,8 @@ type Server struct {
 	machineReport  func(context.Context, machineconfig.Machine, string) (machineconfig.Report, time.Time, error)
 	denialMu       sync.Mutex
 	denials        map[diagnosticBucket]denialWindow
+	reportLogMu    sync.Mutex
+	reportLogs     map[reportLogKey]denialWindow
 	tunnels        *tunnel.Manager
 	configs        *machineconfig.Manager
 	discovery      *fleet.Manager

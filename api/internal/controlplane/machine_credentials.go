@@ -269,25 +269,62 @@ func (s *Server) machineStatus(w http.ResponseWriter, r *http.Request) {
 		s.databaseError(w, e)
 		return
 	}
-	wake, err := s.configs.RecordReport(r.Context(), configurationMachine(m), state, previous, report, receivedAt)
+	result, err := s.configs.RecordReport(r.Context(), configurationMachine(m), state, previous, report, receivedAt)
 	if err != nil {
 		if errors.Is(err, machineconfig.ErrReportOrder) {
 			fail(w, http.StatusPreconditionFailed, err.Error())
 		} else if errors.Is(err, machineconfig.ErrReportBusy) {
 			w.Header().Set("Retry-After", "1")
 			fail(w, http.StatusServiceUnavailable, err.Error())
-		} else if errors.Is(err, machineconfig.ErrStatusAhead) || errors.Is(err, machineconfig.ErrStaleStatus) {
-			fail(w, 409, err.Error())
+		} else if reason := machineconfig.RejectionReason(err); reason != "" {
+			s.reportWarn("machine report rejected", m.NodeID, report, state, reason)
+			message := machineconfig.ErrStaleStatus.Error()
+			if errors.Is(err, machineconfig.ErrStatusAhead) {
+				message = machineconfig.ErrStatusAhead.Error()
+			}
+			respond(w, 409, map[string]string{"error": message, "code": reason})
 		} else {
 			s.databaseError(w, err)
 		}
 		return
 	}
-	if wake {
+	if result.Wake {
 		s.requestReconcile()
 	}
-	respond(w, 200, map[string]string{"status": "accepted"})
+	body := map[string]string{"status": "accepted"}
+	if result.DrainIgnored != "" {
+		s.reportWarn("machine drain claim ignored", m.NodeID, report, state, result.DrainIgnored)
+		body["drain_ignored"] = result.DrainIgnored
+	}
+	respond(w, 200, body)
 }
+
+// reportWarn logs a refused machine report at most once per minute for each
+// node, component and reason, counting the suppressed repeats.
+func (s *Server) reportWarn(message, node string, report machineconfig.Report, state machineconfig.State, reason string) {
+	key := reportLogKey{node: node, component: report.Component, reason: reason}
+	now := time.Now()
+	s.reportLogMu.Lock()
+	window := s.reportLogs[key]
+	if now.Sub(window.start) < time.Minute {
+		window.suppressed++
+		s.reportLogs[key] = window
+		s.reportLogMu.Unlock()
+		return
+	}
+	if s.reportLogs == nil || len(s.reportLogs) >= 4096 {
+		// Start over rather than grow without bound. Each key then logs at
+		// most once more within the minute.
+		s.reportLogs = make(map[reportLogKey]denialWindow)
+	}
+	s.reportLogs[key] = denialWindow{start: now}
+	s.reportLogMu.Unlock()
+	s.logger.Warn(message, "node_id", node, "component", report.Component, "reason", reason, "suppressed", window.suppressed,
+		"sequence", report.Sequence, "generation", report.Generation, "rollout_generation", state.Generation, "drain_requested", state.DrainRequested)
+}
+
+type reportLogKey struct{ node, component, reason string }
+
 func (s *Server) removalAck(w http.ResponseWriter, r *http.Request) {
 	m, e := s.authenticateMachine(r.Context(), r.PathValue("node_id"), bearer(r), true)
 	if e != nil {

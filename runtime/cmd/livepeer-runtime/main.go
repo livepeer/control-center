@@ -184,7 +184,7 @@ func appReconciler(ctx context.Context, args []string) error {
 		runAppReconciliation(ctx, wake, func(ctx context.Context) time.Duration {
 			if err := controller.Tick(ctx); err != nil && ctx.Err() == nil {
 				stateLost.Store(errors.Is(err, appreconciler.ErrStateLost))
-				slog.Error("App reconciliation pending")
+				slog.Error("App reconciliation pending", "errors", errorCodes(err), "code", transport.ErrorCode(err))
 				reason := "observation_pending"
 				if errors.Is(err, appreconciler.ErrStateLost) {
 					reason = "state_recovery_failed"
@@ -402,4 +402,33 @@ func ingressAuth(ctx context.Context, args []string) error {
 		return err
 	}
 	return serve(ctx, *listen, handler, nil)
+}
+
+var errorCodePattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,127}$`)
+
+// errorCodes lists the fixed codes in err, such as http_status_409 or
+// input_regression, and counts other text as unclassified, so logs never
+// carry free-form error text.
+func errorCodes(err error) []string {
+	var codes []string
+	var walk func(error)
+	walk = func(err error) {
+		switch e := err.(type) {
+		case nil:
+		case interface{ Unwrap() []error }:
+			for _, inner := range e.Unwrap() {
+				walk(inner)
+			}
+		default:
+			if errorCodePattern.MatchString(err.Error()) {
+				codes = append(codes, err.Error())
+			} else if inner := errors.Unwrap(err); inner != nil {
+				walk(inner)
+			} else {
+				codes = append(codes, "unclassified")
+			}
+		}
+	}
+	walk(err)
+	return codes
 }

@@ -20,16 +20,16 @@ func optionalID(s string) bool { return s == "" || statusID.MatchString(s) }
 
 func (s *Manager) validateObservations(ctx context.Context, m Machine, r Report) error {
 	if r.Software != nil && r.Component != "runtime" {
-		return ErrStaleStatus
+		return rejected("software_component")
 	}
 	if !optionalID(r.ObserverID) {
-		return ErrStaleStatus
+		return rejected("observer_id")
 	}
 	if !validCode(r.AppsError) || !validCode(r.DeliveryReason) {
-		return ErrStaleStatus
+		return rejected("reason_code")
 	}
 	if digest := r.AppsErrorDigest; digest != "" && (r.Component != "runtime" || r.AppsError == "" || !artifact.HashPattern.MatchString(digest)) {
-		return ErrStaleStatus
+		return rejected("apps_error_digest")
 	}
 	stages := []*contract.StageIdentity{r.Downloaded}
 	members := []contract.AssignmentStatus{}
@@ -44,42 +44,42 @@ func (s *Manager) validateObservations(ctx context.Context, m Machine, r Report)
 		desiredDigest, desiredGeneration = a.DesiredDigest, a.DesiredGeneration
 		for _, digest := range []string{a.StagedDigest, a.PublishedDigest, a.AppliedDigest} {
 			if digest != "" && !artifact.HashPattern.MatchString(digest) {
-				return ErrStaleStatus
+				return rejected("apps_digest")
 			}
 		}
 		if a.Instances == nil || len(a.Instances) > 128 || len(a.Assignments) > 100 || !validCode(a.Reason) || a.InstancesTotal < 0 || a.InstancesOmitted < 0 || a.InstancesTotal != len(a.Instances)+a.InstancesOmitted {
-			return ErrStaleStatus
+			return rejected("apps_summary")
 		}
 		stages = append(stages, &contract.StageIdentity{Generation: a.DesiredGeneration, AppsDigest: a.DesiredDigest}, a.Staged, a.Published, a.Applied)
 		seen := map[string]bool{}
 		for _, i := range a.Instances {
 			if !revisionID.MatchString(i.RevisionID) || i.Generation < 1 || i.ActivationGeneration < 1 || i.ActivationGeneration > i.Generation || !statusID.MatchString(i.InstanceID) || len(i.InstanceID) > 64 || seen[i.InstanceID] || !optionalID(i.PodUID) || !optionalID(i.RunnerID) || !optionalID(i.AppID) || !optionalID(i.WithdrawalID) || !validCode(i.Reason) || !validCode(i.WorkloadReason) || !validCode(i.Phase) || i.Capacity < 0 || i.Capacity > 10000 || i.Sessions < -1 {
-				return ErrStaleStatus
+				return rejected("instance")
 			}
 			seen[i.InstanceID] = true
 			if i.Probe != nil && (i.Probe.Failures < 0 || i.Probe.Failures > 1000000 || i.Probe.ExpiresAt.Before(i.Probe.ObservedAt)) {
-				return ErrStaleStatus
+				return rejected("instance_probe")
 			}
 			if !i.AdmissionExpiresAt.IsZero() && (!i.Ready || !i.Registered || i.WithdrawalID != "" || i.Probe == nil ||
 				i.AdmissionExpiresAt.After(i.NodeExpiresAt) || i.AdmissionExpiresAt.After(i.Probe.ExpiresAt)) {
-				return ErrStaleStatus
+				return rejected("instance_admission")
 			}
 		}
 		seen = map[string]bool{}
 		for _, a := range a.Assignments {
 			if !revisionID.MatchString(a.RevisionID) || seen[a.RevisionID] || a.Generation < 1 || a.ActivationGeneration < 1 || a.ActivationGeneration > a.Generation || !validCode(a.Reason) || a.Instances < 0 || a.Ready < 0 || a.Registered < 0 || a.CleanupPending < 0 || a.Ready > a.Instances || a.Registered > a.Instances || a.CleanupPending > a.Instances {
-				return ErrStaleStatus
+				return rejected("assignment")
 			}
 			seen[a.RevisionID] = true
 			if proof := a.Admission; proof != nil {
 				if proof.Ready < 0 || proof.Ready > min(a.Ready, a.Registered) || (proof.Ready > 0) == proof.ExpiresAt.IsZero() {
-					return ErrStaleStatus
+					return rejected("assignment_admission")
 				}
 				if !proof.LastExpiresAt.IsZero() && (proof.Ready < 2 || !proof.LastExpiresAt.After(proof.ExpiresAt)) {
-					return ErrStaleStatus
+					return rejected("assignment_admission")
 				}
 				if r.Apps.InstancesOmitted == 0 && !matchesAdmission(a, r.Apps.Instances) {
-					return ErrStaleStatus
+					return rejected("assignment_admission_mismatch")
 				}
 			}
 		}
@@ -96,11 +96,11 @@ func (s *Manager) validateObservations(ctx context.Context, m Machine, r Report)
 			continue
 		}
 		if stage.Generation < 0 || (stage.AppsDigest != "" && !artifact.HashPattern.MatchString(stage.AppsDigest)) || (stage.ArtifactDigest != "" && !artifact.HashPattern.MatchString(stage.ArtifactDigest)) {
-			return ErrStaleStatus
+			return rejected("apps_stage")
 		}
 		if stage.AppsDigest == "" {
 			if stage.Generation != 0 {
-				return ErrStaleStatus
+				return rejected("apps_stage")
 			}
 			continue
 		}
@@ -127,8 +127,15 @@ func (s *Manager) validateObservations(ctx context.Context, m Machine, r Report)
 	if err != nil {
 		return err
 	}
-	if !downloaded || !bound || !membership || !knownStages {
-		return ErrStaleStatus
+	switch {
+	case !downloaded:
+		return rejected("download_not_delivered")
+	case !bound:
+		return rejected("terminal_apps_not_delivered")
+	case !membership:
+		return rejected("assignment_not_delivered")
+	case !knownStages:
+		return rejected("apps_stage_not_delivered")
 	}
 	return nil
 }

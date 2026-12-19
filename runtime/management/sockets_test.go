@@ -12,10 +12,16 @@ import (
 	"github.com/livepeer/control-center/runtime/transport"
 )
 
-type recorder struct{ calls int }
+type recorder struct {
+	calls int
+	err   error
+}
 
 func (r *recorder) Request(_ context.Context, endpoint string, _ any, _ int64) ([]byte, http.Header, error) {
 	r.calls++
+	if r.err != nil {
+		return nil, nil, r.err
+	}
 	return []byte(`{}`), nil, nil
 }
 
@@ -91,6 +97,16 @@ func TestScopedSocketsAndEnrollmentFencedAppReporting(t *testing.T) {
 	}
 	if control.calls != 2 {
 		t.Fatal("unauthorized operation reached Control Center")
+	}
+	// The app reconciler sees why Control Center refused its report.
+	delete(payload, "padding")
+	control.err = &transport.HTTPError{Status: 409, Code: "drain_target_mismatch"}
+	if _, _, err = client.Request(t.Context(), "status", payload, 1024); !transport.IsStatus(err, 409) || transport.ErrorCode(err) != "drain_target_mismatch" {
+		t.Fatal("relay dropped the rejection reason", err, transport.ErrorCode(err))
+	}
+	control.err = &transport.HTTPError{Status: 503}
+	if _, _, err = client.Request(t.Context(), "status", payload, 1024); !transport.IsStatus(err, 503) || transport.ErrorCode(err) != "" {
+		t.Fatal("relay invented a rejection reason", err, transport.ErrorCode(err))
 	}
 }
 
