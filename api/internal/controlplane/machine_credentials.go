@@ -323,6 +323,25 @@ func (s *Server) reportWarn(message, node string, report machineconfig.Report, s
 	key := reportLogKey{message: message, node: node, component: report.Component, reason: reason}
 	now := time.Now()
 	s.reportLogMu.Lock()
+	if s.reportLogs == nil {
+		s.reportLogs = make(map[reportLogKey]denialWindow)
+	}
+	shared := false
+	if _, tracked := s.reportLogs[key]; !tracked && len(s.reportLogs) >= reportLogKeys {
+		if now.Sub(s.reportLogsSwept) >= 10*time.Second {
+			for k, w := range s.reportLogs {
+				if now.Sub(w.start) >= time.Minute {
+					delete(s.reportLogs, k)
+				}
+			}
+			s.reportLogsSwept = now
+		}
+		if len(s.reportLogs) >= reportLogKeys {
+			// Too many machines are failing at once to limit each one. Limit
+			// the rest per message and reason, and keep every active window.
+			key, shared = reportLogKey{message: message, reason: reason}, true
+		}
+	}
 	window := s.reportLogs[key]
 	if now.Sub(window.start) < time.Minute {
 		window.suppressed++
@@ -330,16 +349,20 @@ func (s *Server) reportWarn(message, node string, report machineconfig.Report, s
 		s.reportLogMu.Unlock()
 		return
 	}
-	if s.reportLogs == nil || len(s.reportLogs) >= 4096 {
-		// Start over rather than grow without bound. Each key then logs at
-		// most once more within the minute.
-		s.reportLogs = make(map[reportLogKey]denialWindow)
-	}
 	s.reportLogs[key] = denialWindow{start: now}
 	s.reportLogMu.Unlock()
-	s.logger.Warn(message, "node_id", node, "component", report.Component, "reason", reason, "suppressed", window.suppressed,
-		"sequence", report.Sequence, "generation", report.Generation, "rollout_generation", state.Generation, "drain_requested", state.DrainRequested)
+	attrs := []any{"node_id", node, "component", report.Component, "reason", reason, "suppressed", window.suppressed,
+		"sequence", report.Sequence, "generation", report.Generation, "rollout_generation", state.Generation, "drain_requested", state.DrainRequested}
+	if shared {
+		// The suppressed count covers every machine past the limit.
+		attrs = append(attrs, "window", "all_machines")
+	}
+	s.logger.Warn(message, attrs...)
 }
+
+// reportLogKeys bounds the per-machine windows. Keys past it share a window
+// per message and reason, which fixed codes keep few.
+const reportLogKeys = 4096
 
 type reportLogKey struct{ message, node, component, reason string }
 

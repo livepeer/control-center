@@ -62,14 +62,16 @@ type Server struct {
 	denials        map[diagnosticBucket]denialWindow
 	reportLogMu    sync.Mutex
 	reportLogs     map[reportLogKey]denialWindow
-	tunnels        *tunnel.Manager
-	configs        *machineconfig.Manager
-	discovery      *fleet.Manager
-	telemetry      *telemetryState
-	telemetryReads *telemetryReader
-	mcp            *mcpState
-	mcpTelemetry   *mcpTelemetrySigner
-	reconcileWake  chan struct{}
+	// reportLogsSwept is when reportWarn last evicted finished windows.
+	reportLogsSwept time.Time
+	tunnels         *tunnel.Manager
+	configs         *machineconfig.Manager
+	discovery       *fleet.Manager
+	telemetry       *telemetryState
+	telemetryReads  *telemetryReader
+	mcp             *mcpState
+	mcpTelemetry    *mcpTelemetrySigner
+	reconcileWake   chan struct{}
 	// fleetRefreshWake wakes telemetry and discovery membership refreshes,
 	// which run apart from the slower per-machine configuration pass.
 	fleetRefreshWake chan struct{}

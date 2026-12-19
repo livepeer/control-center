@@ -302,7 +302,16 @@ func TestControlReporterLogsIgnoredDrainEvidence(t *testing.T) {
 	var logs bytes.Buffer
 	previous := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-	t.Cleanup(func() { slog.SetDefault(previous) })
+	drainIgnoredLog.mu.Lock()
+	limited := drainIgnoredLog.at
+	drainIgnoredLog.at = nil
+	drainIgnoredLog.mu.Unlock()
+	t.Cleanup(func() {
+		slog.SetDefault(previous)
+		drainIgnoredLog.mu.Lock()
+		drainIgnoredLog.at = limited
+		drainIgnoredLog.mu.Unlock()
+	})
 	reporter := ControlReporter{Client: replyRequester{`{"status":"accepted","drain_ignored":"drain_target_mismatch"}`}}
 	if err := reporter.Status(t.Context(), Report{Drained: true, Generation: 3, Sequence: 9}); err != nil {
 		t.Fatal(err)

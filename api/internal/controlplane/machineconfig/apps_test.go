@@ -169,7 +169,7 @@ func TestReportWriteRejectionNamesTheRefusedCondition(t *testing.T) {
 		{"apps_generation_behind", Report{Component: "runner", Generation: 5, Sequence: 11, Apps: apps(3, "b")}},
 		{"apps_digest_changed", Report{Component: "runner", Generation: 5, Sequence: 11, Apps: apps(4, "b")}},
 		{"sequence_not_newer", Report{Component: "runner", Generation: 5, Sequence: 10, Apps: apps(4, "a")}},
-		{"enrollment_changed", Report{Component: "runner", Generation: 5, Sequence: 11, Apps: apps(4, "a")}},
+		{"write_refused", Report{Component: "runner", Generation: 5, Sequence: 11, Apps: apps(4, "a")}},
 	}
 	for _, c := range cases {
 		if got := RejectionReason(reportWriteRejection(m, previous, c.report)); got != c.want {

@@ -347,8 +347,8 @@ func writeRejection(ctx context.Context, q rowQuerier, m Machine, previous, repo
 }
 
 // reportWriteRejection names the write_machine_report condition that refused
-// the report, from the stored report it conflicted with. The fence holds the
-// enrollment, so a changed enrollment is the remaining cause.
+// the report, from the stored report it conflicted with. A refusal it cannot
+// attribute, such as a changed enrollment, is write_refused.
 func reportWriteRejection(m Machine, previous, report Report) error {
 	ordering := previous.CredentialVersion == m.CredentialVersion && previous.Sequence >= report.Sequence
 	if report.Component != "runner" && ordering {
@@ -366,7 +366,7 @@ func reportWriteRejection(m Machine, previous, report Report) error {
 	case ordering:
 		return rejected("sequence_not_newer")
 	}
-	return rejected("enrollment_changed")
+	return rejected("write_refused")
 }
 
 func appsGeneration(r Report) int64 {
