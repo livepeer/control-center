@@ -46,7 +46,7 @@ function shortages(capacity: Listing['capacity'], add: Resources | null, ...rele
   }
   return out
 }
-function Shortage({ id, action, messages }: { id: string; action: string; messages: string[] }) { return <p id={id} role="note" aria-live="polite" className={messages.length ? 'notice error' : undefined}>{messages.length ? `${action}: not enough resources on this machine. ${messages.join(' ')}` : ''}</p> }
+function Shortage({ id, action, messages }: { id: string; action: string; messages: string[] }) { return <p id={id} role="note" aria-live="polite" className={messages.length ? 'notice error' : 'shortage-empty'}>{messages.length ? `${action}: not enough resources on this machine. ${messages.join(' ')}` : ''}</p> }
 type Detail = { assignment: Assignment; revision: Revision; history: Assignment[]; next_before_generation: number | null }
 
 export function MachineApps({ session, machine, authorityFailure }: { session: Session; machine: { node_id: string; hostname: string; }; authorityFailure: (error: APIError) => void }) {
@@ -163,7 +163,8 @@ export function MachineApps({ session, machine, authorityFailure }: { session: S
   const assignShortage = shortages(listing?.capacity, selectedLimits, reserved(selectedAssignment, selected?.definition))
   const replicaShortage = (a: Assignment) => validCount(count(a)) ? shortages(listing?.capacity, limits(a.revision?.definition, count(a)), reserved(a, a.revision?.definition)) : []
   const replaceable = (a: Assignment) => !!selected && selected.revision_id !== a.revision_id && selected.name === a.revision?.name
-  const replaceShortage = (a: Assignment) => replaceable(a) ? shortages(listing?.capacity, selectedLimits, reserved(a, a.revision?.definition), reserved(selectedAssignment, selected?.definition)) : []
+  // Shown only when resources are what stops the replacement.
+  const replaceShortage = (a: Assignment) => replaceable(a) && !selected?.lifecycle.retired_at && !(a.start_after && !a.start_allowed) && !(selectedAssignment && (present(selectedAssignment) || !selectedAssignment.completed_at)) ? shortages(listing?.capacity, selectedLimits, reserved(a, a.revision?.definition), reserved(selectedAssignment, selected?.definition)) : []
   const capacity = listing?.capacity
   return <section className="machine-apps" aria-labelledby="machine-apps-title">
     <div className="section-heading"><div><h1 id="machine-apps-title">Apps on {machine.hostname}</h1><code>{machine.node_id}</code></div><button className="button" disabled={busy} onClick={() => { load(); loadApps(); if (appName) chooseApp(appName) }}>Refresh assignments</button></div>

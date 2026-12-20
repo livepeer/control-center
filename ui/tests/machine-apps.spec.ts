@@ -9,7 +9,7 @@ const node = 'vkvkvkvkvkvkuaaaaaaaaaaaaa', base = `/api/admin/machines/${node}/a
 const expires = Math.floor(Date.now() / 1000) + 3600
 const saved = { access_token: `${Buffer.from('{}').toString('base64url')}.${Buffer.from(JSON.stringify({ sub: owner, exp: expires })).toString('base64url')}.fixture`, refresh_token: 'fixture', token_type: 'bearer', expires_at: expires, expires_in: 3600, user: { id: owner, email: 'a@example.invalid', aud: 'authenticated', role: 'authenticated', app_metadata: {}, user_metadata: {}, created_at: '2026-11-07T00:00:00Z' } }
 function revision(id: string, n: number) { return { revision_id: id, digest: 'sha256:' + (n === 1 ? 'a' : 'b').repeat(64), name: 'whoami', revision: n, app_version: String(n), lifecycle: { retired_at: null, version: 1 }, definition: { name: 'whoami', instances: { replicas: 2 }, resources: { limits: { cpu: '1000m', memory: '1073741824B', ephemeral_storage: '2147483648B' } } } } }
-type Assignment = { revision_id: string; digest: string; app_name: string; revision_number: number; generation: number; activation_generation: number; desired: string; replicas?: number; revision?: ReturnType<typeof revision>; start_allowed: boolean; start_after?: unknown; replacement?: unknown; failure?: string; completed_at: string | null; observed_at: null; actor_id: string; created_at: string }
+type Assignment = { requested?: { desired: string; replicas?: number }; revision_id: string; digest: string; app_name: string; revision_number: number; generation: number; activation_generation: number; desired: string; replicas?: number; revision?: ReturnType<typeof revision>; start_allowed: boolean; start_after?: unknown; replacement?: unknown; failure?: string; completed_at: string | null; observed_at: null; actor_id: string; created_at: string }
 function assignment(id: string, n: number): Assignment { return { revision_id: id, digest: revision(id, n).digest, app_name: 'whoami', revision_number: n, revision: revision(id, n), generation: 1, activation_generation: 1, desired: 'present', replicas: 2, start_allowed: true, completed_at: null, observed_at: null, actor_id: owner, created_at: '2026-11-07T00:00:00Z' } }
 function absent(a: Assignment) { a.desired = 'absent'; a.start_allowed = false; delete a.revision; delete a.replicas; delete a.start_after }
 type Resources = { cpu_millicores: number; memory_bytes: number; ephemeral_storage_bytes: number }
@@ -37,7 +37,7 @@ async function setup(page: Page, budget?: Resources | null) {
       const after = new URL(route.request().url()).searchParams.get('after_revision_id') || ''
       const remaining = [...state.assignments].sort((a, b) => a.revision_id.localeCompare(b.revision_id)).filter(a => a.revision_id > after)
       const assignments = remaining.slice(0, 100)
-      const replicas = state.assignments.filter(a => a.desired === 'present').reduce((n, a) => n + (a.replicas ?? 1), 0)
+      const replicas = state.assignments.reduce((n, a) => n + (a.requested ? (a.requested.desired === 'present' ? a.requested.replicas ?? 1 : 0) : a.desired === 'present' ? a.replicas ?? 1 : 0), 0)
       const capacity = state.budget === undefined ? undefined : { budget: state.budget, requested: { cpu_millicores: 1000 * replicas, memory_bytes: 2 ** 30 * replicas, ephemeral_storage_bytes: 2 ** 31 * replicas } }
       return route.fulfill({ json: { assignments, apps_generation: state.gen, published_generation: 0, next_after_revision_id: remaining.length > 100 ? assignments.at(-1)!.revision_id : null, last_config_fetch_at: null, capacity } })
     }
@@ -221,6 +221,7 @@ test('assignment controls refuse changes that exceed the machine capacity', asyn
   await expect(assign).toHaveAccessibleDescription(/not enough resources/)
   await page.getByLabel('New assignment replicas').fill('1')
   await expect(page.locator('#assign-shortage')).toHaveText('')
+  expect(await page.locator('#assign-shortage').evaluate(e => getComputedStyle(e).position)).toBe('absolute')
   await assign.click()
   await expect.poll(() => state.posts.length).toBe(1)
   await expect(page.getByText('App resource limits assigned: 1 CPU of 1.5 CPU, 1 GiB of 8 GiB memory, 2 GiB of 100 GiB ephemeral storage.')).toBeVisible()
@@ -256,4 +257,19 @@ test('assignment controls refuse changes that exceed the machine capacity', asyn
   await page.getByLabel(`Replicas for ${r2}`).fill('5')
   await expect(save).toBeEnabled()
   await expect(page.locator('p[role=note].error')).toHaveCount(0)
+})
+
+test('an operator-denied assignment keeps its reservation when assigned again', async ({ page }) => {
+  const state = await setup(page, { cpu_millicores: 1500, memory_bytes: 8 * 2 ** 30, ephemeral_storage_bytes: 100 * 2 ** 30 })
+  const denied = assignment(r2, 2); absent(denied); denied.completed_at = '2026-11-07T00:00:00Z'; denied.requested = { desired: 'present', replicas: 1 }
+  state.assignments.push(denied)
+  await page.getByRole('button', { name: 'Refresh assignments' }).click()
+  await expect(page.getByText('App resource limits assigned: 1 CPU of 1.5 CPU')).toBeVisible()
+  await page.getByLabel('Catalog app for machine').selectOption('whoami')
+  await page.getByLabel('New assignment replicas').fill('1')
+  const assign = page.getByRole('button', { name: 'Assign selected revision', exact: true })
+  await expect(assign).toBeEnabled()
+  await page.getByLabel('New assignment replicas').fill('2')
+  await expect(page.locator('#assign-shortage')).toHaveText('Assigning the selected revision: not enough resources on this machine. CPU: the assignments need 2 CPU and the machine has 1.5 CPU for apps.')
+  await expect(assign).toBeDisabled()
 })
