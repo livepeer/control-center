@@ -161,6 +161,28 @@ func TestReportBudgetPreservesProofAndOmissionCounts(t *testing.T) {
 	}
 }
 
+func TestReportCarriesTheBudgetReadFromTheNode(t *testing.T) {
+	c, _, k, _, r, now := fixtureController(t)
+	k.view.Budget, k.view.BudgetKnown = Resources{2000, 4 << 30, -1}, true
+	tick(t, c)
+	if b := r.reports[len(r.reports)-1].Apps.Budget; b == nil || *b != (contract.Resources{CPU: 2000, Memory: 4 << 30, Storage: 0}) {
+		t.Fatal("budget not reported, or a reservation larger than the node was reported", b)
+	}
+	k.view.BudgetKnown = false
+	tick(t, c)
+	if b := r.reports[len(r.reports)-1].Apps.Budget; b != nil {
+		t.Fatal("unread budget reported", b)
+	}
+	k.view.BudgetKnown = true
+	*now = now.Add(-30 * time.Second)
+	if err := c.Tick(t.Context()); !errors.Is(err, ErrClock) {
+		t.Fatal(err)
+	}
+	if b := r.reports[len(r.reports)-1].Apps.Budget; b != nil {
+		t.Fatal("clock fault reported a budget", b)
+	}
+}
+
 func TestAssignmentRefusalIsSpecificBeforeInstanceCreation(t *testing.T) {
 	c, input, k, _, r, _ := fixtureController(t)
 	set := *input.value.Payload.Intent

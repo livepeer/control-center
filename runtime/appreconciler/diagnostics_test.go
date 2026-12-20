@@ -34,6 +34,9 @@ func TestKubernetesWorkloadFailuresExportOnlySupportedCodes(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if !view.BudgetKnown || view.Budget != (Resources{3000, 7 << 30, 19 << 30}) {
+				t.Fatal("node budget not read less the reservation", view.Budget)
+			}
 			if view.Pods["app-one"].Reason != test.want || view.Pods["app-one"].UID != "pod-one" {
 				t.Fatal("workload classification lost", view.Pods)
 			}

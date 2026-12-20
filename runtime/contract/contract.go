@@ -172,6 +172,17 @@ type AppStatus struct {
 	Assignments            []AssignmentStatus       `json:"assignments,omitempty"`
 	InstancesTotal         int                      `json:"instances_total,omitempty"`
 	InstancesOmitted       int                      `json:"instances_omitted,omitempty"`
+	// Budget is what App Reconciler lets app instances' resource limits use
+	// on this node: its allocatable resources less the management reservation.
+	// It is absent when the node could not be read.
+	Budget *Resources `json:"budget,omitempty"`
+}
+
+// Resources are CPU millicores and memory and ephemeral storage bytes.
+type Resources struct {
+	CPU     int64 `json:"cpu_millicores"`
+	Memory  int64 `json:"memory_bytes"`
+	Storage int64 `json:"ephemeral_storage_bytes"`
 }
 
 // Scope distinguishes live observations from facts recorded during installation.

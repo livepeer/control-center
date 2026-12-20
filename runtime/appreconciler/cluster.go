@@ -29,6 +29,8 @@ type View struct {
 	Failed    string
 	Inventory map[string]bool
 	Budget    Resources
+	// BudgetKnown is set once Budget was read from the node.
+	BudgetKnown bool
 }
 type Cluster interface {
 	Read(context.Context) (View, error)
@@ -72,6 +74,7 @@ func (k Kubernetes) Read(ctx context.Context) (View, error) {
 	v.Budget.CPU -= 1000
 	v.Budget.Memory -= 1 << 30
 	v.Budget.Storage -= 1 << 30
+	v.BudgetKnown = true
 	var pods struct {
 		Items []struct {
 			Metadata struct {

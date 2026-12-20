@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 	"uuid"
 
@@ -135,6 +136,12 @@ func (s *Server) prepareAssignment(r *http.Request, _ UserIdentity) (AdminApply,
 		}
 		if lifecycle != "active" {
 			return AdminChange{}, problem(409, "machine_inactive", "Machine removal is in progress.")
+		}
+		// The machine lock above serializes changes, so this is what the
+		// change is compared against.
+		before, err := machineapps.Heads(ctx, tx, node)
+		if err != nil {
+			return AdminChange{}, err
 		}
 		old, err := optionalHead(ctx, tx, node, id)
 		if err != nil {
@@ -325,6 +332,9 @@ func (s *Server) prepareAssignment(r *http.Request, _ UserIdentity) (AdminApply,
 				if err != nil || machineapps.CheckRequestedBudget(node, heads) != nil {
 					return AdminChange{}, problem(400, "assignment_limit", "Requested assignments exceed the machine limits.")
 				}
+				if err = checkResources(ctx, tx, node, before, heads); err != nil {
+					return AdminChange{}, err
+				}
 			}
 			if err = machineapps.Bump(ctx, tx, node); err != nil {
 				return AdminChange{}, err
@@ -371,6 +381,42 @@ func (s *Server) prepareAssignment(r *http.Request, _ UserIdentity) (AdminApply,
 		}
 		return AdminChange{Target: AdminTarget{Kind: "machine_app", ID: node + ":" + id, Revision: auditRevision}, Changed: changed, Status: status, Body: map[string]any{"changed": changed, "node_id": node, "assignments": versions}}, nil
 	}, nil
+}
+
+// checkResources refuses a change that raises the machine's requested app
+// resources above the budget its Runtime last reported. Without a fresh
+// budget the change is accepted, and Runtime refuses work that does not fit.
+func checkResources(ctx context.Context, tx *sql.Tx, node string, before, after []machineapps.Version) error {
+	budget, err := machineapps.Budget(ctx, tx, node)
+	if err != nil || budget == nil {
+		return err
+	}
+	short := machineapps.Shortages(machineapps.Requested(before), machineapps.Requested(after), *budget)
+	if len(short) == 0 {
+		return nil
+	}
+	p := &apiProblem{status: 409, reason: "insufficient_resources"}
+	messages := []string{}
+	for _, r := range short {
+		messages = append(messages, r.String())
+		p.fields = append(p.fields, schema.FieldError{Path: "resources." + r.Resource, Code: "insufficient", Message: r.String()})
+	}
+	p.message = "Not enough resources on this machine. " + strings.Join(messages, " ")
+	return p
+}
+
+// capacity is the machine's app resources budget, when fresh, and what its
+// present assignments request.
+func capacity(ctx context.Context, q machineapps.Querier, node string) (map[string]any, error) {
+	heads, err := machineapps.Heads(ctx, q, node)
+	if err != nil {
+		return nil, err
+	}
+	budget, err := machineapps.Budget(ctx, q, node)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"budget": budget, "requested": machineapps.Requested(heads)}, nil
 }
 
 func (s *Server) listAssignments(w http.ResponseWriter, r *http.Request, _ UserIdentity) {
@@ -425,7 +471,12 @@ func (s *Server) listAssignments(w http.ResponseWriter, r *http.Request, _ UserI
 		versions = versions[:limit]
 		next = &versions[len(versions)-1].RevisionID
 	}
-	respond(w, 200, map[string]any{"assignments": versions, "apps_generation": gen, "published_generation": published, "delivery_error": failure, "last_config_fetch_at": last, "next_after_revision_id": next})
+	resources, err := capacity(ctx, s.db, node)
+	if err != nil {
+		s.respondError(w, err)
+		return
+	}
+	respond(w, 200, map[string]any{"assignments": versions, "apps_generation": gen, "published_generation": published, "delivery_error": failure, "last_config_fetch_at": last, "next_after_revision_id": next, "capacity": resources})
 }
 
 func (s *Server) inspectAssignment(w http.ResponseWriter, r *http.Request, _ UserIdentity) {
