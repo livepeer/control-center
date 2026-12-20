@@ -70,3 +70,12 @@ jobs:
             org.opencontainers.image.revision=${{ steps.source.outputs.revision }}
           cache-from: type=gha,scope=docker-${{ matrix.image.name }}-${{ matrix.arch }}
           cache-to: type=gha,scope=docker-${{ matrix.image.name }}-${{ matrix.arch }},mode=max
+      # High or critical findings with a fixed release in the amd64 image, the
+      # one that is published, block publishing from main. Elsewhere, and for
+      # arm64, whose Alpine packages can lag behind amd64's, they are warnings.
+      - name: Scan API image for known vulnerabilities
+        if: matrix.image.name == 'api'
+        env:
+          IMAGE: controlcenter-api:test-${{ matrix.arch }}
+          ENFORCE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.arch == 'amd64' }}
+        run: .github/scripts/scan-api-image.sh "$IMAGE" "$ENFORCE"

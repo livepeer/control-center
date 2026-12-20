@@ -1,29 +1,32 @@
 name: Vulnerability scan
 
-# Pull requests already run govulncheck in ci.yml. This weekly run on main
+# Pull requests already run govulncheck in ci.yml. This daily run on main
 # also catches advisories published while no pull request is open.
 #
 # The upstream job checks what Dependabot cannot see: the K3s, Flux and gVisor
 # releases that machines install, cloudflared, the System Upgrade Controller,
 # and what K3s bundles, such as Traefik (tools/upstream-check.py). It fails
 # when a published advisory covers a pinned version and sends those advisories
-# to code scanning.
+# to code scanning. The api-image job scans the last published API image
+# again with Trivy (.github/scripts/scan-api-image.sh), so advisories
+# published between releases are caught, and sends its findings to code
+# scanning.
 #
 # GitHub tells only a scheduled workflow's author that it failed, so the
-# report job keeps one open "security" issue while a weekly job fails, adds a
-# comment for each failing run, and closes the issue when both pass. Set the
+# report job keeps one open "security" issue while a daily job fails, adds a
+# comment for each failing run, and closes the issue when all scans pass. Set the
 # repository variable SECURITY_ISSUE_ASSIGNEES (comma-separated logins) to
 # assign it. Newer upstream releases are listed in one "dependencies" issue.
 
 on:
   schedule:
-    - cron: "23 8 * * 1"
+    - cron: "23 8 * * *"
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# A manual run while the weekly one is still going waits for it, so the two do
+# A manual run while the daily one is still going waits for it, so the two do
 # not both open an issue.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -117,9 +120,93 @@ jobs:
           sarif_file: ${{ runner.temp }}/upstream.sarif
           category: upstream-components
 
+  api-image:
+    name: Check published API image
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+      packages: read
+      security-events: write
+    outputs:
+      attempt: ${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Find the latest published API image
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          # Only successful pushes to main publish a complete release. The
+          # tip of main may be newer and have no image in the registry.
+          release=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/runs" \
+            -f branch=main -f event=push -f status=success -F per_page=100 \
+            --jq '.workflow_runs | max_by(.run_number) | [.head_sha, .id] | @tsv')
+          read -r commit run_id <<< "$release"
+          if [[ ! $commit =~ ^[0-9a-f]{40}$ || ! $run_id =~ ^[0-9]+$ ]]; then
+            echo '::error::No successful main publish was found.'
+            exit 1
+          fi
+          image=$(.github/scripts/image-ref.sh api "$commit")
+          if [[ ! $image =~ ^ghcr\.io/livepeer/controlcenter-api@sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::The successful release has no valid API image digest for $commit."
+            exit 1
+          fi
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          {
+            printf '### Published API image\n\n'
+            printf -- '- Source commit: `%s`\n' "$commit"
+            printf -- '- Release run: %s/%s/actions/runs/%s\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$run_id"
+            printf -- '- Image: `%s`\n\n' "$image"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Pull published API image
+        env:
+          IMAGE: ${{ steps.release.outputs.image }}
+        run: |
+          docker pull --platform linux/amd64 "$IMAGE"
+          docker image tag "$IMAGE" controlcenter-api:published
+      - name: Scan published API image
+        id: scan
+        run: |
+          status=0
+          SARIF_FILE=$RUNNER_TEMP/api-image.sarif .github/scripts/scan-api-image.sh \
+            controlcenter-api:published true || status=$?
+          [[ ! -f $RUNNER_TEMP/api-image.sarif ]] || echo scanned=true >> "$GITHUB_OUTPUT"
+          exit "$status"
+      # As in the upstream job: only a run at the tip of the branch replaces
+      # the branch's code scanning results.
+      - name: Check that the run is current
+        id: current
+        if: ${{ !cancelled() && steps.scan.outputs.scanned == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tip=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/${GITHUB_REF#refs/}" --jq .object.sha)
+          if [[ $tip == "$GITHUB_SHA" ]]; then
+            echo current=true >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::$GITHUB_REF is now at $tip, not $GITHUB_SHA; the findings are not sent to code scanning."
+          fi
+      - name: Send findings to code scanning
+        if: ${{ !cancelled() && steps.current.outputs.current == 'true' }}
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          sarif_file: ${{ runner.temp }}/api-image.sarif
+          category: api-image
+
   report:
     name: Report to issues
-    needs: [govulncheck, upstream]
+    needs: [govulncheck, upstream, api-image]
     # Only main's results open and close issues.
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-26.04
@@ -135,15 +222,15 @@ jobs:
       # A re-run scans its first run's commit again; only a scan of main's
       # current commit may open, reopen or close the issues. Re-running only
       # this job would report an earlier attempt's scans, which newer runs may
-      # already have reported on, so on a re-run both scans must be this
+      # already have reported on, so on a re-run all scans must be this
       # attempt's. A first attempt's scans are its own, also one that failed
       # before its runner could set its attempt, so that failure is reported.
       - name: Check that the scans are current
         id: current
         env:
-          ATTEMPTS: ${{ needs.govulncheck.outputs.attempt }},${{ needs.upstream.outputs.attempt }}
+          ATTEMPTS: ${{ needs.govulncheck.outputs.attempt }},${{ needs.upstream.outputs.attempt }},${{ needs.api-image.outputs.attempt }}
         run: |
-          if [[ $GITHUB_RUN_ATTEMPT != 1 && $ATTEMPTS != "$GITHUB_RUN_ATTEMPT,$GITHUB_RUN_ATTEMPT" ]]; then
+          if [[ $GITHUB_RUN_ATTEMPT != 1 && $ATTEMPTS != "$GITHUB_RUN_ATTEMPT,$GITHUB_RUN_ATTEMPT,$GITHUB_RUN_ATTEMPT" ]]; then
             echo "::warning::The scans are from attempts $ATTEMPTS, not this attempt $GITHUB_RUN_ATTEMPT; the issues are left as they are. Re-run all jobs to report."
             exit 0
           fi
@@ -158,23 +245,25 @@ jobs:
         env:
           GOVULNCHECK: ${{ needs.govulncheck.result }}
           UPSTREAM: ${{ needs.upstream.result }}
+          API_SCAN: ${{ needs.api-image.result }}
           ASSIGNEES: ${{ vars.SECURITY_ISSUE_ASSIGNEES }}
         run: |
-          title='Weekly vulnerability scan failed'
+          title='Vulnerability scan failed'
           failed=()
           [[ $GOVULNCHECK == success ]] || failed+=("Check Go vulnerabilities: $GOVULNCHECK")
           [[ $UPSTREAM == success ]] || failed+=("Check upstream components: $UPSTREAM")
+          [[ $API_SCAN == success ]] || failed+=("Check published API image: $API_SCAN")
           number=$(gh issue list --state open --label security --limit 100 --json number,title \
-            --jq "map(select(.title == \"$title\")) | first | .number // empty")
+            --jq "map(select(.title == \"$title\" or .title == \"Weekly vulnerability scan failed\")) | first | .number // empty")
           if (( ${#failed[@]} )); then
             body=$(
-              echo "The weekly vulnerability scan of \`main\` did not pass:"
+              echo "The daily vulnerability scan of \`main\` did not pass:"
               echo
               printf -- '- %s\n' "${failed[@]}"
               echo
               echo "Run: $RUN_URL"
               echo
-              echo 'Upstream advisories are in Security > Code scanning (category upstream-components).'
+              echo 'Upstream advisories and API image findings are in Security > Code scanning (categories upstream-components and api-image).'
             )
             if [[ -n $number ]]; then
               gh issue comment "$number" --body "$body"
@@ -187,7 +276,7 @@ jobs:
               fi
             fi
           elif [[ -n $number ]]; then
-            gh issue close "$number" --comment "The weekly vulnerability scan passed: $RUN_URL"
+            gh issue close "$number" --comment "The daily vulnerability scan passed: $RUN_URL"
           fi
       - name: Track upstream updates
         if: ${{ !cancelled() && steps.current.outputs.current == 'true' && needs.upstream.outputs.checked == 'true' }}
