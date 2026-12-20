@@ -45,7 +45,10 @@ type Metadata struct {
 	DrainStartedAt          time.Time      `json:"drain_started_at,omitempty"`
 	DrainDeadline           time.Time      `json:"drain_deadline,omitempty"`
 	UpgradeDigest           string         `json:"upgrade_digest,omitempty"`
-	UpgradeVersion          string         `json:"upgrade_version,omitempty"`
+	// AppBudget says Control Center accepts apps.budget in status reports.
+	// Older APIs refuse reports with unknown fields.
+	AppBudget      bool   `json:"app_budget,omitempty"`
+	UpgradeVersion string `json:"upgrade_version,omitempty"`
 }
 
 type Evidence struct {

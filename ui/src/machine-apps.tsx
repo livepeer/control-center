@@ -160,11 +160,16 @@ export function MachineApps({ session, machine, authorityFailure }: { session: S
   const selectedAssignment = listing?.assignments.find(a => a.revision_id === selected?.revision_id)
   const validCount = (n: number | undefined) => n === undefined || Number.isInteger(n) && n >= 1 && n <= 100
   const selectedLimits = validCount(replicas) && selected?.definition ? limits(selected.definition, replicas ?? selected.definition.instances.replicas) : null
-  const assignShortage = shortages(listing?.capacity, selectedLimits, reserved(selectedAssignment, selected?.definition))
+  // Assignments are listed by revision ID, so a revision after the last loaded
+  // one may have its reservation on a page not loaded yet. Then the UI cannot
+  // tell what the change releases and leaves the check to the API.
+  const next = listing?.next_after_revision_id
+  const selectedUnknown = !selectedAssignment && !!next && !!selected && selected.revision_id > next
+  const assignShortage = selectedUnknown ? [] : shortages(listing?.capacity, selectedLimits, reserved(selectedAssignment, selected?.definition))
   const replicaShortage = (a: Assignment) => validCount(count(a)) ? shortages(listing?.capacity, limits(a.revision?.definition, count(a)), reserved(a, a.revision?.definition)) : []
   const replaceable = (a: Assignment) => !!selected && selected.revision_id !== a.revision_id && selected.name === a.revision?.name
   // Shown only when resources are what stops the replacement.
-  const replaceShortage = (a: Assignment) => replaceable(a) && !selected?.lifecycle.retired_at && !(a.start_after && !a.start_allowed) && !(selectedAssignment && (present(selectedAssignment) || !selectedAssignment.completed_at)) ? shortages(listing?.capacity, selectedLimits, reserved(a, a.revision?.definition), reserved(selectedAssignment, selected?.definition)) : []
+  const replaceShortage = (a: Assignment) => replaceable(a) && !selectedUnknown && !selected?.lifecycle.retired_at && !(a.start_after && !a.start_allowed) && !(selectedAssignment && (present(selectedAssignment) || !selectedAssignment.completed_at)) ? shortages(listing?.capacity, selectedLimits, reserved(a, a.revision?.definition), reserved(selectedAssignment, selected?.definition)) : []
   const capacity = listing?.capacity
   // With a known budget, wait for the selected definition so its limits are checked.
   const limitsPending = !!capacity?.budget && !selected?.definition

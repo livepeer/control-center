@@ -289,3 +289,28 @@ test('with a known budget, assignment waits for the selected definition', async 
   for (const route of held) await route.fallback()
   await expect(assign).toBeEnabled()
 })
+
+// Listings come in pages ordered by revision ID. A revision after the last
+// loaded one may have an assignment on the next page, so the UI leaves the
+// check to the API; one before it is known to be unassigned.
+for (const [prefix, checked] of [['0', false], ['f', true]] as const) {
+  test(`a revision ${checked ? 'before' : 'after'} the loaded assignment pages is ${checked ? '' : 'not '}checked`, async ({ page }) => {
+    const state = await setup(page, { cpu_millicores: 1500, memory_bytes: 8 * 2 ** 30, ephemeral_storage_bytes: 100 * 2 ** 30 })
+    for (let i = 0; i < 101; i++) {
+      const removed = assignment(`${prefix.repeat(8)}-${prefix.repeat(4)}-4${prefix.repeat(3)}-8${prefix.repeat(3)}-${prefix.repeat(9)}${String(i).padStart(3, '0')}`, 1)
+      absent(removed); removed.completed_at = '2026-11-07T00:00:00Z'
+      state.assignments.push(removed)
+    }
+    await page.getByRole('button', { name: 'Refresh assignments' }).click()
+    await expect(page.getByRole('button', { name: 'More assignments' })).toBeVisible()
+    await page.getByLabel('Catalog app for machine').selectOption('whoami')
+    await page.getByLabel('Catalog revision for machine').selectOption(r1)
+    await page.getByLabel('New assignment replicas').fill('2')
+    const note = page.locator('#assign-shortage')
+    if (checked) await expect(note).toHaveText(/need 2 CPU/)
+    else {
+      await expect(page.getByRole('button', { name: 'Assign selected revision', exact: true })).toBeEnabled()
+      await expect(note).toHaveText('')
+    }
+  })
+}

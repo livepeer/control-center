@@ -424,10 +424,17 @@ func capacity(ctx context.Context, q machineapps.Querier, node string) (map[stri
 func (s *Server) listAssignments(w http.ResponseWriter, r *http.Request, _ UserIdentity) {
 	ctx := r.Context()
 	node := r.PathValue("node_id")
+	// One snapshot, so the page and the capacity totals agree.
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		s.respondError(w, err)
+		return
+	}
+	defer tx.Rollback()
 	var last *time.Time
 	var gen, published int64
 	var failure *string
-	err := s.db.QueryRowContext(ctx, `SELECT m.last_config_fetch_at,COALESCE(s.apps_generation,0),
+	err = tx.QueryRowContext(ctx, `SELECT m.last_config_fetch_at,COALESCE(s.apps_generation,0),
  COALESCE((SELECT max(apps_generation) FROM lpcc.machine_app_deliveries WHERE node_id=m.node_id),0),s.apps_error
  FROM lpcc.machines m LEFT JOIN lpcc.machine_states s USING(node_id) WHERE m.node_id=$1`, node).Scan(&last, &gen, &published, &failure)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -449,7 +456,7 @@ func (s *Server) listAssignments(w http.ResponseWriter, r *http.Request, _ UserI
 	}
 	// Read all current heads through a bounded database page, including completed history.
 	// Repeat the node filter outside the page to keep evidence lookups indexed.
-	rows, err := s.db.QueryContext(ctx, `WITH page AS (
+	rows, err := tx.QueryContext(ctx, `WITH page AS (
  SELECT * FROM lpcc.machine_app_heads WHERE node_id=$1 AND ($2='' OR revision_id::text>$2) ORDER BY revision_id LIMIT $3
  ) SELECT `+machineapps.VersionColumns+` FROM (
  SELECT h.node_id,h.revision_id,h.generation,h.actor_id,h.created_at,
@@ -473,11 +480,13 @@ func (s *Server) listAssignments(w http.ResponseWriter, r *http.Request, _ UserI
 		versions = versions[:limit]
 		next = &versions[len(versions)-1].RevisionID
 	}
-	resources, err := capacity(ctx, s.db, node)
+	resources, err := capacity(ctx, tx, node)
 	if err != nil {
 		s.respondError(w, err)
 		return
 	}
+	// Release the connection before writing to a possibly slow client.
+	_ = tx.Rollback()
 	respond(w, 200, map[string]any{"assignments": versions, "apps_generation": gen, "published_generation": published, "delivery_error": failure, "last_config_fetch_at": last, "next_after_revision_id": next, "capacity": resources})
 }
 

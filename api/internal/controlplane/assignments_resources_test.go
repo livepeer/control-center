@@ -21,6 +21,9 @@ func reportBudget(t *testing.T, s *Server, c map[string]string, b *contract.Reso
 	requireStatus(t, w, 200)
 	var m contract.Metadata
 	requireNoError(t, json.Unmarshal([]byte(archiveFiles(t, w.Body.Bytes())["runtime.json"]), &m))
+	if !m.AppBudget {
+		t.Fatal("runtime metadata does not advertise apps.budget")
+	}
 	report := currentReport(t, s, c["node_id"], machineconfig.Report{NodeID: m.NodeID, CredentialVersion: m.CredentialVersion, Component: "runner", Generation: m.Generation, BundleFormat: contract.BundleFormat, Ready: true, Reason: "ready", Apps: &contract.AppStatus{Instances: []contract.InstanceStatus{}, Budget: b}})
 	requireStatus(t, request(t, s, "POST", "/v1/nodes/"+c["node_id"]+"/status", c["token"], report), 200)
 }

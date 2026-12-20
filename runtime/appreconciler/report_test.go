@@ -162,8 +162,14 @@ func TestReportBudgetPreservesProofAndOmissionCounts(t *testing.T) {
 }
 
 func TestReportCarriesTheBudgetReadFromTheNode(t *testing.T) {
-	c, _, k, _, r, now := fixtureController(t)
+	c, input, k, _, r, now := fixtureController(t)
 	k.view.Budget, k.view.BudgetKnown = Resources{2000, 4 << 30, -1}, true
+	// An API that does not advertise the field refuses reports carrying it.
+	tick(t, c)
+	if b := r.reports[len(r.reports)-1].Apps.Budget; b != nil {
+		t.Fatal("budget sent to an API that does not accept it", b)
+	}
+	input.value.Metadata.AppBudget = true
 	tick(t, c)
 	if b := r.reports[len(r.reports)-1].Apps.Budget; b == nil || *b != (contract.Resources{CPU: 2000, Memory: 4 << 30, Storage: 0}) {
 		t.Fatal("budget not reported, or a reservation larger than the node was reported", b)
