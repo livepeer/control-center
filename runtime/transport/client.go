@@ -29,12 +29,55 @@ var nodePath = regexp.MustCompile(`^(.*)/v1/nodes/([a-z2-7]{26})/config$`)
 var tokenPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
 var appReportPath = regexp.MustCompile(`^apps/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/status$`)
 
-type HTTPError struct{ Status int }
+// HTTPError is a refused request. Code is the reason the server gave, when
+// it sent one. Error stays a fixed classification, since callers report it.
+type HTTPError struct {
+	Status int
+	Code   string
+}
 
 func (e *HTTPError) Error() string { return fmt.Sprintf("http_status_%d", e.Status) }
 func IsStatus(err error, status int) bool {
 	var e *HTTPError
 	return errors.As(err, &e) && e.Status == status
+}
+
+// ErrorCode returns the first reason a server gave for a refused request in
+// err, or "" when none gave one. Kubernetes refusals carry no reason, so the
+// search continues past them.
+func ErrorCode(err error) string {
+	switch e := err.(type) {
+	case *HTTPError:
+		return e.Code
+	case interface{ Unwrap() []error }:
+		for _, inner := range e.Unwrap() {
+			if code := ErrorCode(inner); code != "" {
+				return code
+			}
+		}
+	case interface{ Unwrap() error }:
+		return ErrorCode(e.Unwrap())
+	}
+	return ""
+}
+
+var errorCodePattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
+
+// ValidCode reports whether s is a fixed reason code that is safe to log.
+func ValidCode(s string) bool { return errorCodePattern.MatchString(s) }
+
+// responseError reads the "code" of a JSON error body, such as
+// {"error":"stale status","code":"drain_target_mismatch"}.
+func responseError(resp *http.Response) *HTTPError {
+	e := &HTTPError{Status: resp.StatusCode}
+	var body struct {
+		Code string `json:"code"`
+	}
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if err == nil && json.Unmarshal(b, &body) == nil && ValidCode(body.Code) {
+		e.Code = body.Code
+	}
+	return e
 }
 
 func Decode(data []byte, value any) error {
@@ -104,7 +147,7 @@ func (c *Control) Request(ctx context.Context, endpoint string, payload any, lim
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, nil, &HTTPError{resp.StatusCode}
+		return nil, nil, responseError(resp)
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil || int64(len(b)) > limit {
@@ -217,7 +260,7 @@ func (k *Kube) PatchType(ctx context.Context, method, resource string, payload a
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return &HTTPError{resp.StatusCode}
+		return &HTTPError{Status: resp.StatusCode}
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, (4<<20)+1))
 	if err != nil || len(b) > 4<<20 {
