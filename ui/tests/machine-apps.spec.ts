@@ -9,6 +9,8 @@ const node = 'vkvkvkvkvkvkuaaaaaaaaaaaaa', base = `/api/admin/machines/${node}/a
 const expires = Math.floor(Date.now() / 1000) + 3600
 const saved = { access_token: `${Buffer.from('{}').toString('base64url')}.${Buffer.from(JSON.stringify({ sub: owner, exp: expires })).toString('base64url')}.fixture`, refresh_token: 'fixture', token_type: 'bearer', expires_at: expires, expires_in: 3600, user: { id: owner, email: 'a@example.invalid', aud: 'authenticated', role: 'authenticated', app_metadata: {}, user_metadata: {}, created_at: '2026-11-07T00:00:00Z' } }
 function revision(id: string, n: number) { return { revision_id: id, digest: 'sha256:' + (n === 1 ? 'a' : 'b').repeat(64), name: 'whoami', revision: n, app_version: String(n), lifecycle: { retired_at: null, version: 1 }, definition: { name: 'whoami', instances: { replicas: 2 }, resources: { limits: { cpu: '1000m', memory: '1073741824B', ephemeral_storage: '2147483648B' } } } } }
+// Catalog listings carry summaries; only the revision endpoint has the definition.
+function summary(id: string, n: number) { const { definition: _, ...rest } = revision(id, n); return rest }
 type Assignment = { requested?: { desired: string; replicas?: number }; revision_id: string; digest: string; app_name: string; revision_number: number; generation: number; activation_generation: number; desired: string; replicas?: number; revision?: ReturnType<typeof revision>; start_allowed: boolean; start_after?: unknown; replacement?: unknown; failure?: string; completed_at: string | null; observed_at: null; actor_id: string; created_at: string }
 function assignment(id: string, n: number): Assignment { return { revision_id: id, digest: revision(id, n).digest, app_name: 'whoami', revision_number: n, revision: revision(id, n), generation: 1, activation_generation: 1, desired: 'present', replicas: 2, start_allowed: true, completed_at: null, observed_at: null, actor_id: owner, created_at: '2026-11-07T00:00:00Z' } }
 function absent(a: Assignment) { a.desired = 'absent'; a.start_allowed = false; delete a.revision; delete a.replicas; delete a.start_after }
@@ -28,8 +30,8 @@ async function setup(page: Page, budget?: Resources | null) {
     if (path === '/api/operator/config') return route.fulfill({ json: { public_api_url: uiOrigin, secrets_url: secretsURL } })
     if (path === '/api/admin/overview') return route.fulfill({ json: { user_id: owner, is_admin: state.admin, administrators: [], machines: [{ node_id: node, hostname: 'worker-apps', orchestrator_address: owner, k3s_version: 'v1.37.2+k3s1', created_at: '2026-11-07T00:00:00Z', last_config_fetch_at: null }] } })
     if (path === '/api/machines') return route.fulfill({ json: { machines: [] } })
-    if (path === '/api/admin/apps') return route.fulfill({ json: { apps: [{ name: 'whoami', head: revision(r2, 2), active_revision_count: 2 }], payment_mode: 'offchain', next_after_name: null } })
-    if (path === '/api/admin/apps/whoami') return route.fulfill({ json: { revisions: [revision(r2, 2), revision(r1, 1)], next_before_revision: null } })
+    if (path === '/api/admin/apps') return route.fulfill({ json: { apps: [{ name: 'whoami', head: summary(r2, 2), active_revision_count: 2 }], payment_mode: 'offchain', next_after_name: null } })
+    if (path === '/api/admin/apps/whoami') return route.fulfill({ json: { revisions: [summary(r2, 2), summary(r1, 1)], next_before_revision: null } })
     if (path.startsWith('/api/admin/apps/whoami/revisions/')) return route.fulfill({ json: revision(path.endsWith(r1) ? r1 : r2, path.endsWith(r1) ? 1 : 2) })
     if (path === base && method === 'GET') {
       state.listingReads++
@@ -272,4 +274,18 @@ test('an operator-denied assignment keeps its reservation when assigned again', 
   await page.getByLabel('New assignment replicas').fill('2')
   await expect(page.locator('#assign-shortage')).toHaveText('Assigning the selected revision: not enough resources on this machine. CPU: the assignments need 2 CPU and the machine has 1.5 CPU for apps.')
   await expect(assign).toBeDisabled()
+})
+
+test('with a known budget, assignment waits for the selected definition', async ({ page }) => {
+  await setup(page, { cpu_millicores: 8000, memory_bytes: 8 * 2 ** 30, ephemeral_storage_bytes: 100 * 2 ** 30 })
+  await expect(page.getByText('App resource limits assigned: 0 CPU of 8 CPU')).toBeVisible()
+  const held: Route[] = []
+  await page.route('**/api/admin/apps/whoami/revisions/**', route => { held.push(route) })
+  await page.getByLabel('Catalog app for machine').selectOption('whoami')
+  const assign = page.getByRole('button', { name: 'Assign selected revision', exact: true })
+  await expect.poll(() => held.length).toBeGreaterThan(0)
+  await expect(assign).toBeDisabled()
+  await page.unroute('**/api/admin/apps/whoami/revisions/**')
+  for (const route of held) await route.fallback()
+  await expect(assign).toBeEnabled()
 })
