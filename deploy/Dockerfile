@@ -29,8 +29,9 @@ FROM alpine:3.25 AS api
 ARG COMMIT=unknown
 LABEL org.opencontainers.image.revision=${COMMIT}
 # The Alpine base image changes only with point releases, so take package
-# fixes released since then. COMMIT is set for every build, which keeps this
-# layer from coming out of the build cache.
+# fixes released since then. COMMIT differs per commit, so each commit's build
+# runs this again; builds of the same commit (re-runs, publish) usually reuse
+# it from the build cache.
 RUN apk upgrade --no-cache && apk add --no-cache ca-certificates
 COPY --from=api-build /controlcenter /usr/local/bin/controlcenter
 USER 65532:65532

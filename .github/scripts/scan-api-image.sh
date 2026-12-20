@@ -78,7 +78,8 @@ if [[ -n ${SARIF_FILE:-} ]] && ! {
   "$work/trivy" convert --format sarif --output "$work/results.sarif" "$work/results.json" &&
     jq --arg archive "$work/image.tar" \
       'walk(if type == "string" then split($archive) | join("deploy/Dockerfile") else . end)' \
-      "$work/results.sarif" > "$SARIF_FILE"
+      "$work/results.sarif" > "$work/located.sarif" &&
+    mv "$work/located.sarif" "$SARIF_FILE"
 }; then
   echo '::error::Could not convert the Trivy results to SARIF.' >&2
   exit 2
@@ -107,7 +108,7 @@ blocking=$(jq -r --arg image "$image" '
     else empty end
 ' "$work/results.json" | {
   read -r count
-  cat >> "$summary"
+  cat >> "$summary" || exit 1
   echo "$count"
 }) && [[ $blocking =~ ^[0-9]+$ ]] || {
   echo '::error::Could not read the Trivy results.' >&2
