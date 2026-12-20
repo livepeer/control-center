@@ -1,0 +1,11 @@
+# Advisories that .github/scripts/scan-api-image.sh leaves out of the API
+# image scan. Add one only after checking by hand that it does not apply, with
+# the reason, and an expiry so it is checked again:
+#
+#   vulnerabilities:
+#     - id: CVE-2026-12345
+#       statement: Only reachable through a feature the API does not use.
+#       expired_at: 2027-03-01
+#
+# Format: https://trivy.dev/docs/latest/configuration/filtering/#trivyignoreyaml
+vulnerabilities: []

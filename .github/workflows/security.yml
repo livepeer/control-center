@@ -7,8 +7,10 @@ name: Vulnerability scan
 # releases that machines install, cloudflared, the System Upgrade Controller,
 # and what K3s bundles, such as Traefik (tools/upstream-check.py). It fails
 # when a published advisory covers a pinned version and sends those advisories
-# to code scanning. The api-image job rescans the last published API image
-# by digest so advisories can be caught between releases.
+# to code scanning. The api-image job scans the last published API image
+# again with Trivy (.github/scripts/scan-api-image.sh), so advisories
+# published between releases are caught, and sends its findings to code
+# scanning.
 #
 # GitHub tells only a scheduled workflow's author that it failed, so the
 # report job keeps one open "security" issue while a daily job fails, adds a
@@ -126,6 +128,7 @@ jobs:
       actions: read
       contents: read
       packages: read
+      security-events: write
     outputs:
       attempt: ${{ github.run_attempt }}
     steps:
@@ -172,10 +175,34 @@ jobs:
         run: |
           docker pull --platform linux/amd64 "$IMAGE"
           docker image tag "$IMAGE" controlcenter-api:published
-      - uses: ./.github/actions/scan-api-image
+      - name: Scan published API image
+        id: scan
+        run: |
+          status=0
+          SARIF_FILE=$RUNNER_TEMP/api-image.sarif .github/scripts/scan-api-image.sh \
+            controlcenter-api:published true || status=$?
+          [[ ! -f $RUNNER_TEMP/api-image.sarif ]] || echo scanned=true >> "$GITHUB_OUTPUT"
+          exit "$status"
+      # As in the upstream job: only a run at the tip of the branch replaces
+      # the branch's code scanning results.
+      - name: Check that the run is current
+        id: current
+        if: ${{ !cancelled() && steps.scan.outputs.scanned == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tip=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/${GITHUB_REF#refs/}" --jq .object.sha)
+          if [[ $tip == "$GITHUB_SHA" ]]; then
+            echo current=true >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::$GITHUB_REF is now at $tip, not $GITHUB_SHA; the findings are not sent to code scanning."
+          fi
+      - name: Send findings to code scanning
+        if: ${{ !cancelled() && steps.current.outputs.current == 'true' }}
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
-          image: controlcenter-api:published
-          enforce: 'true'
+          sarif_file: ${{ runner.temp }}/api-image.sarif
+          category: api-image
 
   report:
     name: Report to issues
