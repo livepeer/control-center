@@ -18,6 +18,8 @@ if (( $# != 2 )) || [[ -z $1 || ($2 != true && $2 != false) ]]; then
 fi
 image=$1
 enforce=$2
+# Outside GitHub Actions the summary goes to standard error.
+summary=${GITHUB_STEP_SUMMARY:-/dev/stderr}
 
 # Trivy comes from its immutable GitHub release, pinned by checksum; its
 # GitHub Actions are not used. To update, take the new hashes from
@@ -69,8 +71,15 @@ if ! jq -e '
   exit 2
 fi
 
-if [[ -n ${SARIF_FILE:-} ]] &&
-    ! "$work/trivy" convert --format sarif --output "$SARIF_FILE" "$work/results.json"; then
+# Code scanning tells alerts apart by location. Alpine findings are located
+# at the archive, which is in a new temporary folder each run, so they are
+# moved to the Dockerfile that installs the packages.
+if [[ -n ${SARIF_FILE:-} ]] && ! {
+  "$work/trivy" convert --format sarif --output "$work/results.sarif" "$work/results.json" &&
+    jq --arg archive "$work/image.tar" \
+      'walk(if type == "string" then split($archive) | join("deploy/Dockerfile") else . end)' \
+      "$work/results.sarif" > "$SARIF_FILE"
+}; then
   echo '::error::Could not convert the Trivy results to SARIF.' >&2
   exit 2
 fi
@@ -98,7 +107,7 @@ blocking=$(jq -r --arg image "$image" '
     else empty end
 ' "$work/results.json" | {
   read -r count
-  cat >> "$GITHUB_STEP_SUMMARY"
+  cat >> "$summary"
   echo "$count"
 }) && [[ $blocking =~ ^[0-9]+$ ]] || {
   echo '::error::Could not read the Trivy results.' >&2

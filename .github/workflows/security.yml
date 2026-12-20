@@ -263,7 +263,7 @@ jobs:
               echo
               echo "Run: $RUN_URL"
               echo
-              echo 'Upstream advisories are in Security > Code scanning (category upstream-components).'
+              echo 'Upstream advisories and API image findings are in Security > Code scanning (categories upstream-components and api-image).'
             )
             if [[ -n $number ]]; then
               gh issue comment "$number" --body "$body"
