@@ -98,9 +98,9 @@ jobs:
       - name: Pin Traefik fixture
         run: |
           curl --fail --location --retry 3 \
-            https://github.com/traefik/traefik/releases/download/v3.7.21/traefik_v3.7.21_linux_amd64.tar.gz \
+            https://github.com/traefik/traefik/releases/download/v3.7.23/traefik_v3.7.23_linux_amd64.tar.gz \
             --output "$RUNNER_TEMP/traefik.tar.gz"
-          echo "4e0b8decb7c4e8a8293672d437798c4550ef0c32a98237b4678be46eb156a445  $RUNNER_TEMP/traefik.tar.gz" | sha256sum --check
+          echo "7e3200cbf6fc30b86cdd8eedac46f23dc042d32668c9f2688f6a27dd03a5c1e3  $RUNNER_TEMP/traefik.tar.gz" | sha256sum --check
           tar -xzf "$RUNNER_TEMP/traefik.tar.gz" -C "$RUNNER_TEMP/bin" traefik
       - name: Pin telemetry storage fixtures
         run: |

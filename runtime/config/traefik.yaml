@@ -5,7 +5,7 @@ spec:
   valuesContent: |-
     image:
       repository: library/traefik
-      tag: v3.7.21@sha256:8771d62653c04d3de87c50268eae1a37506c4b3e70fa7a16cd2bfb5e45c38ee3
+      tag: v3.7.23@sha256:a403779c9b2fccbfb5f23155847e2d9ba316f452b695ca7652fb7598c442c502
     service:
       spec:
         type: ClusterIP
