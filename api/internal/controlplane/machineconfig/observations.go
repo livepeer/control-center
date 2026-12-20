@@ -50,6 +50,9 @@ func (s *Manager) validateObservations(ctx context.Context, m Machine, r Report)
 		if a.Instances == nil || len(a.Instances) > 128 || len(a.Assignments) > 100 || !validCode(a.Reason) || a.InstancesTotal < 0 || a.InstancesOmitted < 0 || a.InstancesTotal != len(a.Instances)+a.InstancesOmitted {
 			return rejected("apps_summary")
 		}
+		if b := a.Budget; b != nil && (b.CPU < 0 || b.Memory < 0 || b.Storage < 0) {
+			return rejected("apps_budget")
+		}
 		stages = append(stages, &contract.StageIdentity{Generation: a.DesiredGeneration, AppsDigest: a.DesiredDigest}, a.Staged, a.Published, a.Applied)
 		seen := map[string]bool{}
 		for _, i := range a.Instances {

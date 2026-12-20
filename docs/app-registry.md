@@ -99,6 +99,8 @@ Open **Administration → Machine fleet**, choose **Manage apps**, pick an app, 
 
 Multiple revisions coexist with one assignment per revision and enrollment. New catalog revisions keep existing assignments unchanged, and scaling keeps the pinned definition and digest. New assignments reject retired revisions and policy-incompatible prices, while existing ones can scale or recover. Rollback assigns or replaces with an eligible prior revision.
 
+**Machine capacity.** Runtime reports the resources it gives apps: the node's allocatable CPU, memory and ephemeral storage, less 1 CPU, 1 GiB of memory and 1 GiB of storage for management. An assignment, replica change or replacement is refused with `409` `insufficient_resources` when the resource limits of all present assignments, each times its replicas, would exceed that budget. The refusal names each resource, with the total needed and the budget, and saves nothing. Apps an operator denied keep their reservation. A change that does not raise a resource's total is always accepted, so a machine whose budget shrank can still be scaled down. Changes to one machine are serialized, so concurrent requests cannot claim the same capacity. The page shows the assigned limits against the budget and disables changes that do not fit. Removals free their resources at once here, but Runtime counts instances until their cleanup completes, so new work can wait as `resource_refused` until then. Without a report from the current enrollment in the last two minutes, the capacity is unknown: changes are accepted, and Runtime refuses work that does not fit when it applies the assignment.
+
 **Replace revision** drains the source and stages the target.
 
 - Matching replica limits above one roll within the shared limit. Each successor must be ready and registered before the next source is withdrawn. Target failure pauses replacement.
@@ -124,7 +126,7 @@ Server-verified administrator authority is required (machine owners, bootstrap J
 | `DELETE M/{revision_id}` | `expected_generation` |
 | `POST M/{revision_id}/replace` | `expected_generation`, `target: {revision_id, digest, expected_generation, replicas?}` |
 
-Writes need an active enrollment (`expected_generation: 0` creates an assignment), and `replicas` accepts `1`–`100` (omitted uses definition default on create and keeps count on scale). Changes return `202`, identical completed retries return `200`, and conflicts return `409`. At most `100` assignments can be pending (including unacknowledged removals), and oversized changes keep the last valid bundle.
+Writes need an active enrollment (`expected_generation: 0` creates an assignment), and `replicas` accepts `1`–`100` (omitted uses definition default on create and keeps count on scale). Changes return `202`, identical completed retries return `200`, and conflicts return `409`. `GET M` also returns `capacity: {budget, requested}`, in `cpu_millicores`, `memory_bytes` and `ephemeral_storage_bytes`; `budget` is `null` when capacity is unknown. A change that does not fit returns `409` `insufficient_resources`, with one `fields` entry per resource (`resources.cpu`, `resources.memory`, `resources.ephemeral_storage`). At most `100` assignments can be pending (including unacknowledged removals), and oversized changes keep the last valid bundle.
 
 ## Runtime delivery, drain, and removal
 

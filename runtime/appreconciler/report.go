@@ -129,6 +129,9 @@ func (c *Controller) report(ctx context.Context, ready map[string]bool, view Vie
 		fault = "clock_uncertain"
 	}
 	status := contract.AppStatus{SecretsProtocol: 1, StagedDigest: s.Staged, PublishedDigest: s.Published, AppliedDigest: s.Applied, Reason: fault, Instances: []contract.InstanceStatus{}, OwnerRecreatedAt: s.OwnerRecreatedAt}
+	if view.BudgetKnown && s.Metadata.AppBudget {
+		status.Budget = &contract.Resources{CPU: max(0, view.Budget.CPU), Memory: max(0, view.Budget.Memory), Storage: max(0, view.Budget.Storage)}
+	}
 	status.ManagedSecrets = s.Metadata.ManagedSecrets
 	status.SecretsEncryptionReady = s.Metadata.SecretsEncryptionReady
 	if c.Secrets != nil {

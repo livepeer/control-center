@@ -122,6 +122,7 @@ func DesiredRuntime(m Desired) Runtime {
 		d.OnchainCredentialsRef = "/v1/nodes/" + m.NodeID + "/onchain/credentials"
 	}
 	d.RunnerServiceURL = PrivateOrchestrator
+	d.AppBudget = true
 	d.Generation = max(m.State.Generation, 1)
 	d.BundleFormat = contract.BundleFormat
 	d.UpgradeVersion = upgradeVersion(m)
