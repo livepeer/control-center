@@ -161,3 +161,22 @@ func TestAssignmentResourceAdmissionIgnoresEarlierCredential(t *testing.T) {
 	execSQL(t, s.db, `UPDATE lpcc.machine_reports SET credential_version=credential_version-1 WHERE node_id=$1`, c["node_id"])
 	requireStatus(t, putApp(t, s, c, r, 0, 1), 202)
 }
+
+// A replacement releases its source, and an identical retry saves nothing new,
+// so neither is refused for resources the change does not add.
+func TestAssignmentResourceAdmissionReplacementAndRetry(t *testing.T) {
+	s := newTestServer(t)
+	adminA(t, s)
+	c := enroll(t, s, ownerA, fmt.Sprintf("%064x", 1213))
+	reportBudget(t, s, c, &contract.Resources{CPU: 2500, Memory: 8 << 30, Storage: 100 << 30})
+	r := publishAssignmentRevision(t, s, registryFixture(t), "")
+	requireStatus(t, putApp(t, s, c, r, 0, 2), 202)
+	next := publishAssignmentRevision(t, s, strings.Replace(registryFixture(t), `memory = "1GiB"`, `memory = "2GiB"`, 1), r.RevisionID)
+	replace := map[string]any{"expected_generation": 1, "target": map[string]any{"revision_id": next.RevisionID, "digest": next.Digest, "expected_generation": 0, "replicas": 2}}
+	requireStatus(t, request(t, s, "POST", appPath(c, r)+"/replace", "session-a", replace), 202)
+	reportBudget(t, s, c, &contract.Resources{CPU: 500, Memory: 8 << 30, Storage: 100 << 30})
+	requireStatus(t, request(t, s, "POST", appPath(c, r)+"/replace", "session-a", replace), 200)
+	requireStatus(t, putApp(t, s, c, next, 1, 2), 200)
+	other := publishAssignmentRevision(t, s, strings.Replace(registryFixture(t), `name = "whoami"`, `name = "other"`, 1), "")
+	requireShortage(t, putApp(t, s, c, other, 0, 1), "resources.cpu")
+}

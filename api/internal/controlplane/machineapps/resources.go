@@ -68,6 +68,17 @@ func Requested(heads []Version) Resources {
 	return total
 }
 
+// PresentHeads reads the heads that Requested counts: those whose assignment
+// or requested entry is present, leaving out completed removals.
+func PresentHeads(ctx context.Context, q Querier, node string) ([]Version, error) {
+	rows, err := q.QueryContext(ctx, `SELECT `+VersionColumns+` FROM lpcc.machine_app_heads v `+VersionJoins+` WHERE v.node_id=$1
+ AND (v.intent->>'desired'='present' OR q.intent->>'desired'='present') ORDER BY v.revision_id`, node)
+	if err != nil {
+		return nil, err
+	}
+	return ReadVersions(rows)
+}
+
 // Budget returns the resources the machine's Runtime reported for app
 // instances, from a report of its current enrollment received in the last two
 // minutes, the window in which component reports count as fresh. It returns
@@ -119,9 +130,15 @@ func Shortages(before, after, budget Resources) []Shortage {
 
 func (s Shortage) String() string {
 	name, needed, available := "Memory", bytes(s.Needed), bytes(s.Available)
+	if needed == available {
+		needed, available = strconv.FormatInt(s.Needed, 10)+" bytes", strconv.FormatInt(s.Available, 10)+" bytes"
+	}
 	switch s.Resource {
 	case "cpu":
 		name, needed, available = "CPU", cpu(s.Needed), cpu(s.Available)
+		if needed == available {
+			needed, available = strconv.FormatInt(s.Needed, 10)+"m CPU", strconv.FormatInt(s.Available, 10)+"m CPU"
+		}
 	case "ephemeral_storage":
 		name = "Ephemeral storage"
 	}
@@ -150,7 +167,8 @@ func bytes(n int64) string {
 	return strconv.FormatInt(n, 10) + " B"
 }
 
-// decimal keeps at most two decimal places and drops trailing zeros.
+// decimal keeps at most two decimal places, rounding halves up as the UI
+// does, and drops trailing zeros.
 func decimal(v float64) string {
-	return strings.TrimSuffix(strings.TrimRight(strconv.FormatFloat(v, 'f', 2, 64), "0"), ".")
+	return strconv.FormatFloat(math.Round(v*100)/100, 'f', -1, 64)
 }

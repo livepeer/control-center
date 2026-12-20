@@ -216,10 +216,11 @@ test('assignment controls refuse changes that exceed the machine capacity', asyn
   await page.getByLabel('Catalog app for machine').selectOption('whoami')
   await expect(page.getByLabel('New assignment replicas')).toHaveValue('2')
   const assign = page.getByRole('button', { name: 'Assign selected revision', exact: true })
-  await expect(page.getByRole('note')).toHaveText('Not enough resources on this machine. CPU: the assignments need 2 CPU and the machine has 1.5 CPU for apps.')
+  await expect(page.locator('#assign-shortage')).toHaveText('Assigning the selected revision: not enough resources on this machine. CPU: the assignments need 2 CPU and the machine has 1.5 CPU for apps.')
   await expect(assign).toBeDisabled()
+  await expect(assign).toHaveAccessibleDescription(/not enough resources/)
   await page.getByLabel('New assignment replicas').fill('1')
-  await expect(page.getByRole('note')).toHaveCount(0)
+  await expect(page.locator('#assign-shortage')).toHaveText('')
   await assign.click()
   await expect.poll(() => state.posts.length).toBe(1)
   await expect(page.getByText('App resource limits assigned: 1 CPU of 1.5 CPU, 1 GiB of 8 GiB memory, 2 GiB of 100 GiB ephemeral storage.')).toBeVisible()
@@ -227,16 +228,32 @@ test('assignment controls refuse changes that exceed the machine capacity', asyn
   // Scaling up past the budget is refused in the row; scaling back is not.
   const save = page.getByRole('button', { name: 'Save replicas' })
   await page.getByLabel(`Replicas for ${r2}`).fill('2')
-  await expect(page.getByRole('note')).toHaveText('Not enough resources on this machine. CPU: the assignments need 2 CPU and the machine has 1.5 CPU for apps.')
+  await expect(page.locator(`#replicas-shortage-${r2}`)).toHaveText('Saving 2 replicas: not enough resources on this machine. CPU: the assignments need 2 CPU and the machine has 1.5 CPU for apps.')
   await expect(save).toBeDisabled()
   await page.getByLabel(`Replicas for ${r2}`).fill('1')
   await expect(save).toBeEnabled()
+
+  // A replacement releases its source: one replica of revision 1 for one of
+  // revision 2 fits, two do not.
+  await page.getByLabel('Catalog revision for machine').selectOption(r1)
+  await page.getByLabel('New assignment replicas').fill('1')
+  const replace = page.getByRole('button', { name: 'Replace revision 2' })
+  await expect(page.locator('#assign-shortage')).toHaveText(/need 2 CPU/)
+  await expect(page.locator(`#replace-shortage-${r2}`)).toHaveText('')
+  await expect(replace).toBeEnabled()
+  await page.getByLabel('New assignment replicas').fill('2')
+  await expect(page.locator(`#replace-shortage-${r2}`)).toHaveText('Replacing revision 2: not enough resources on this machine. CPU: the assignments need 2 CPU and the machine has 1.5 CPU for apps.')
+  await expect(replace).toBeDisabled()
 
   // Without a fresh budget the UI leaves the check to Runtime.
   state.budget = null
   await page.getByRole('button', { name: 'Refresh assignments' }).click()
   await expect(page.getByText('Machine capacity unknown: Runtime has not reported its resources in the last two minutes, so it checks them when it applies an assignment.')).toBeVisible()
+  // Refreshing selects the app's latest revision again.
+  await page.getByLabel('Catalog revision for machine').selectOption(r1)
+  await page.getByLabel('New assignment replicas').fill('2')
+  await expect(replace).toBeEnabled()
   await page.getByLabel(`Replicas for ${r2}`).fill('5')
   await expect(save).toBeEnabled()
-  await expect(page.getByRole('note')).toHaveCount(0)
+  await expect(page.locator('p[role=note].error')).toHaveCount(0)
 })

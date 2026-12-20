@@ -174,12 +174,16 @@ func TestReportCarriesTheBudgetReadFromTheNode(t *testing.T) {
 		t.Fatal("unread budget reported", b)
 	}
 	k.view.BudgetKnown = true
+	tick(t, c)
+	if r.reports[len(r.reports)-1].Apps.Budget == nil {
+		t.Fatal("budget not reported again")
+	}
 	*now = now.Add(-30 * time.Second)
 	if err := c.Tick(t.Context()); !errors.Is(err, ErrClock) {
 		t.Fatal(err)
 	}
-	if b := r.reports[len(r.reports)-1].Apps.Budget; b != nil {
-		t.Fatal("clock fault reported a budget", b)
+	if fault := r.reports[len(r.reports)-1]; fault.Apps.Reason != "clock_uncertain" || fault.Apps.Budget != nil {
+		t.Fatal("clock fault reported a budget", fault.Apps.Budget)
 	}
 }
 

@@ -137,11 +137,13 @@ func (s *Server) prepareAssignment(r *http.Request, _ UserIdentity) (AdminApply,
 		if lifecycle != "active" {
 			return AdminChange{}, problem(409, "machine_inactive", "Machine removal is in progress.")
 		}
-		// The machine lock above serializes changes, so this is what the
-		// change is compared against.
-		before, err := machineapps.Heads(ctx, tx, node)
-		if err != nil {
-			return AdminChange{}, err
+		// The machine lock above serializes changes, so this is what a change
+		// that can add work is compared against. Removal only releases it.
+		var before []machineapps.Version
+		if method != "DELETE" {
+			if before, err = machineapps.PresentHeads(ctx, tx, node); err != nil {
+				return AdminChange{}, err
+			}
 		}
 		old, err := optionalHead(ctx, tx, node, id)
 		if err != nil {
@@ -408,7 +410,7 @@ func checkResources(ctx context.Context, tx *sql.Tx, node string, before, after 
 // capacity is the machine's app resources budget, when fresh, and what its
 // present assignments request.
 func capacity(ctx context.Context, q machineapps.Querier, node string) (map[string]any, error) {
-	heads, err := machineapps.Heads(ctx, q, node)
+	heads, err := machineapps.PresentHeads(ctx, q, node)
 	if err != nil {
 		return nil, err
 	}
