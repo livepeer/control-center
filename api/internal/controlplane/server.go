@@ -60,14 +60,18 @@ type Server struct {
 	machineReport  func(context.Context, machineconfig.Machine, string) (machineconfig.Report, time.Time, error)
 	denialMu       sync.Mutex
 	denials        map[diagnosticBucket]denialWindow
-	tunnels        *tunnel.Manager
-	configs        *machineconfig.Manager
-	discovery      *fleet.Manager
-	telemetry      *telemetryState
-	telemetryReads *telemetryReader
-	mcp            *mcpState
-	mcpTelemetry   *mcpTelemetrySigner
-	reconcileWake  chan struct{}
+	reportLogMu    sync.Mutex
+	reportLogs     map[reportLogKey]denialWindow
+	// reportLogsSwept is when reportWarn last evicted finished windows.
+	reportLogsSwept time.Time
+	tunnels         *tunnel.Manager
+	configs         *machineconfig.Manager
+	discovery       *fleet.Manager
+	telemetry       *telemetryState
+	telemetryReads  *telemetryReader
+	mcp             *mcpState
+	mcpTelemetry    *mcpTelemetrySigner
+	reconcileWake   chan struct{}
 	// fleetRefreshWake wakes telemetry and discovery membership refreshes,
 	// which run apart from the slower per-machine configuration pass.
 	fleetRefreshWake chan struct{}

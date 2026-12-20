@@ -2,9 +2,15 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/livepeer/control-center/runtime/appreconciler"
+	"github.com/livepeer/control-center/runtime/transport"
 )
 
 func TestRunAppReconciliationSchedulesNextTick(t *testing.T) {
@@ -36,4 +42,19 @@ func TestRunAppReconciliationSchedulesNextTick(t *testing.T) {
 			t.Fatalf("unexpected tick times: %v", elapsed)
 		}
 	})
+}
+
+func TestErrorCodesKeepOnlyFixedCodes(t *testing.T) {
+	err := errors.Join(
+		appreconciler.ErrClock,
+		&transport.HTTPError{Status: 409, Code: "drain_target_mismatch"},
+		fmt.Errorf("read /var/lib/secret-path: %w", errors.New("input_regression")),
+		errors.New("open /var/lib/state: permission denied"),
+	)
+	if got := strings.Join(errorCodes(err), ","); got != "clock_uncertain,http_status_409,input_regression,unclassified" {
+		t.Fatal("unexpected codes", got)
+	}
+	if errorCodes(nil) != nil {
+		t.Fatal("codes for no error")
+	}
 }

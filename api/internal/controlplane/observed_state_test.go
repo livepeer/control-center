@@ -909,8 +909,15 @@ func TestLargeObservedReportCrossesRelayAndIngestion(t *testing.T) {
 	body, _ := json.Marshal(r)
 	w := httptest.NewRecorder()
 	relay.ServeHTTP(w, httptest.NewRequest("POST", "http://management/status", bytes.NewReader(body)))
-	requireStatus(t, w, 409)
+	requireStatus(t, w, 200)
+	if !strings.Contains(w.Body.String(), `"drain_ignored":"clock_uncertain"`) {
+		t.Fatal("clock-uncertain drain claim not explained", w.Body.String())
+	}
+	if stored, _, err := store.Report(t.Context(), configurationMachine(Machine{NodeID: m.NodeID, CredentialVersion: 1}), "runner"); err != nil || stored.Drained || stored.Evidence != nil {
+		t.Fatal("clock-uncertain report recorded as drained", stored, err)
+	}
 	r.ClockUncertain = false
+	r.Sequence++
 	for _, detailed := range []bool{false, true} {
 		if detailed {
 			r.Sequence++

@@ -50,6 +50,13 @@ func (a AppReports) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if errors.As(err, &remote) {
 			status = remote.Status
 		}
+		if remote != nil && remote.Code != "" {
+			// Keep Control Center's reason, so the app reconciler can log it.
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			json.NewEncoder(w).Encode(map[string]string{"error": "report unavailable", "code": remote.Code})
+			return
+		}
 		http.Error(w, "report unavailable", status)
 		return
 	}

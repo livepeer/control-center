@@ -49,7 +49,7 @@ func (l *Local) Request(ctx context.Context, endpoint string, payload any, limit
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return nil, nil, &HTTPError{Status: response.StatusCode}
+		return nil, nil, responseError(response)
 	}
 	b, err = io.ReadAll(io.LimitReader(response.Body, limit+1))
 	if err != nil || int64(len(b)) > limit {

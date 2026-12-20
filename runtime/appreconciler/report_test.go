@@ -1,6 +1,8 @@
 package appreconciler
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,6 +10,7 @@ import (
 	"github.com/livepeer/control-center/runtime/contract"
 	"github.com/livepeer/control-center/runtime/internal/testutil"
 	"github.com/livepeer/control-center/schema"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -287,4 +290,60 @@ func TestFailingProbeSummaryPreservesItsOwnExpiry(t *testing.T) {
 			t.Fatal("delivery renewed failing evidence", got)
 		}
 	})
+}
+
+type replyRequester struct{ body string }
+
+func (r replyRequester) Request(context.Context, string, any, int64) ([]byte, http.Header, error) {
+	return []byte(r.body), nil, nil
+}
+
+func TestControlReporterLogsIgnoredDrainEvidence(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	drainIgnoredLog.mu.Lock()
+	limited := drainIgnoredLog.at
+	drainIgnoredLog.at = nil
+	drainIgnoredLog.mu.Unlock()
+	t.Cleanup(func() {
+		slog.SetDefault(previous)
+		drainIgnoredLog.mu.Lock()
+		drainIgnoredLog.at = limited
+		drainIgnoredLog.mu.Unlock()
+	})
+	reporter := ControlReporter{Client: replyRequester{`{"status":"accepted","drain_ignored":"drain_target_mismatch"}`}}
+	if err := reporter.Status(t.Context(), Report{Drained: true, Generation: 3, Sequence: 9}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(logs.String(), "reason=drain_target_mismatch") || !strings.Contains(logs.String(), "generation=3") {
+		t.Fatal("ignored drain evidence not logged", logs.String())
+	}
+	logs.Reset()
+	if err := reporter.Status(t.Context(), Report{Drained: true, Generation: 3, Sequence: 10}); err != nil || logs.Len() != 0 {
+		t.Fatal("repeated reason logged within a minute", err, logs.String())
+	}
+	reporter.Client = replyRequester{`{"status":"accepted","drain_ignored":"drain_evidence_expired"}`}
+	if err := reporter.Status(t.Context(), Report{Drained: true}); err != nil || !strings.Contains(logs.String(), "reason=drain_evidence_expired") {
+		t.Fatal("new reason suppressed", err, logs.String())
+	}
+	logs.Reset()
+	// Alternating reasons stay limited per reason.
+	reporter.Client = replyRequester{`{"status":"accepted","drain_ignored":"drain_target_mismatch"}`}
+	if err := reporter.Status(t.Context(), Report{Drained: true}); err != nil || logs.Len() != 0 {
+		t.Fatal("alternating reason logged within a minute", err, logs.String())
+	}
+	reporter.Client = replyRequester{`{"status":"accepted","drain_ignored":"Free text\nfrom a server"}`}
+	if err := reporter.Status(t.Context(), Report{Drained: true}); err != nil || logs.Len() != 0 {
+		t.Fatal("unvalidated reason logged", err, logs.String())
+	}
+	reporter.Client = replyRequester{`{"status":"accepted"}`}
+	if err := reporter.Status(t.Context(), Report{Drained: true}); err != nil || logs.Len() != 0 {
+		t.Fatal("accepted drain evidence logged", err, logs.String())
+	}
+	var limit logLimit
+	now := time.Now()
+	if !limit.due("a", now) || limit.due("a", now.Add(59*time.Second)) || !limit.due("a", now.Add(time.Minute)) {
+		t.Fatal("log limit window")
+	}
 }
