@@ -123,6 +123,7 @@ func DesiredRuntime(m Desired) Runtime {
 	}
 	d.RunnerServiceURL = PrivateOrchestrator
 	d.AppBudget = true
+	d.MachineGPUs = true
 	d.Generation = max(m.State.Generation, 1)
 	d.BundleFormat = contract.BundleFormat
 	d.UpgradeVersion = upgradeVersion(m)

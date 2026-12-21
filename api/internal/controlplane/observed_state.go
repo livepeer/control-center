@@ -23,6 +23,7 @@ import (
 
 type componentObservation struct {
 	Software            []contract.SoftwareIdentity `json:"software,omitempty"`
+	GPUs                *contract.GPUs              `json:"gpus,omitempty"`
 	IngressReady        bool                        `json:"ingress_ready"`
 	IngressConfigDigest string                      `json:"ingress_config_digest,omitempty"`
 
@@ -342,7 +343,7 @@ func (s *Server) composeMachineObservation(m Machine, facts machineObservationFa
 			expires = timePointer(effective.Add(ttl))
 		}
 		c := componentObservation{Component: name, Generation: report.Generation, ObservedAt: report.ObservedAt, ReceivedAt: &row.ReceivedAt, ExpiresAt: expires, Fresh: expires != nil && now.Before(*expires), Current: report.Generation == record.Generation, Ready: report.Ready, Reason: safeObservationReason(report.Reason), ClockUncertain: report.ClockUncertain, BundleSHA256: report.BundleSHA256, ConfigDigest: report.ConfigDigest, DeliveryReason: safeObservationReason(report.DeliveryReason)}
-		c.Software, c.K3sVersion = report.Software, report.K3sVersion
+		c.Software, c.GPUs, c.K3sVersion = report.Software, report.GPUs, report.K3sVersion
 		c.IngressReady, c.IngressConfigDigest = report.IngressReady, report.IngressConfigDigest
 		c.Onchain = report.Onchain
 		if c.Onchain != nil {

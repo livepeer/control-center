@@ -26,6 +26,39 @@ Work readiness reflects control-plane evidence only (verify client sessions sepa
 
 Only fresh discovery matching current source and credentials verifies membership. Reports list up to `128` instances and flag omissions.
 
+## Read the GPU inventory
+
+**GPUs** lists the NVIDIA display and 3D controllers that Runtime finds on the
+host's PCI bus, up to 16, with a count of any others. For each GPU it shows the
+PCI address and the kernel driver bound to it. When the NVIDIA driver is loaded,
+it shows the driver version, and for GPUs bound to it, the model and the GPU
+UUID once the driver has read it. Runtime reads sysfs and
+`/proc/driver/nvidia`, which an unprivileged management Pod can read, so it
+needs no extra privileges or host mounts. GPUs, kernel drivers and the driver
+version come from sysfs on each report. The driver's `/proc` files take driver
+locks, and some drivers wake the GPU to answer them, so Runtime reads a GPU's
+model and UUID there without delaying the report: when the GPU appears or is
+bound to the NVIDIA driver again, when the NVIDIA driver changes, then while
+the UUID is still missing, at intervals doubling from 10 minutes up to about 21
+hours. They
+normally appear by the next report. SR-IOV virtual functions
+are not listed.
+
+| Shown | Meaning |
+| --- | --- |
+| None detected | No NVIDIA GPU on the PCI bus. |
+| NVIDIA driver not loaded | GPUs are present, but the NVIDIA kernel module is not loaded. |
+| Driver version unknown | The NVIDIA driver is bound, but its version could not be read. |
+| Kernel driver | What each GPU is bound to: NVIDIA, another driver such as `nouveau` or `vfio-pci`, or none. |
+| Unnamed NVIDIA device | The GPU is not bound to the NVIDIA driver, Runtime has not read the model yet, or the driver's model table does not name this board. The PCI vendor and device ID, such as `10de:2684`, identify it. |
+| Detection failed | Runtime could not list PCI devices. |
+| Not reported | Runtime has not sent an inventory. Runtimes before this release do not. |
+| Stale or clock uncertain | The last runtime report has expired or has an uncertain clock, so the inventory may be out of date. |
+
+The host administrator controls these files, so the inventory is the machine's
+claim, not a measurement. The driver names the model from its own table, which
+can differ from the name NVML and `nvidia-smi` print.
+
 ## Diagnose failures
 
 | Symptom | Check |
