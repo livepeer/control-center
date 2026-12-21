@@ -473,3 +473,31 @@ func TestGPUReaderTreatsAnotherDeviceInTheSlotAsANewBoard(t *testing.T) {
 		t.Fatalf("new board kept the earlier board's details: %+v", got)
 	}
 }
+
+func TestGPUReaderRereadsAGPUReboundToTheDriver(t *testing.T) {
+	gpu := pciDevice{"0000:41:00.0", "0x10de", "0x030200", "0x2330", "nvidia"}
+	sys, proc := fakeHost(t, []pciDevice{gpu}, proprietaryVersion, map[string]string{gpu.address: h100Information})
+	r := &GPUReader{Sys: sys, Proc: proc}
+	if got := settled(t, r); got.Devices[0].UUID == "" {
+		t.Fatalf("first details: %+v", got)
+	}
+	driver := filepath.Join(sys, "devices", "pci0000:00", gpu.address, "driver")
+	rebind := func(to string) {
+		t.Helper()
+		if err := os.Remove(driver); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("../../../bus/pci/drivers/"+to, driver); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rebind("vfio-pci")
+	if got := r.Read(); got.Devices[0].KernelDriver != "vfio-pci" || got.Devices[0].Model != "" {
+		t.Fatalf("GPU on another driver kept NVIDIA details: %+v", got)
+	}
+	rebind("nvidia")
+	write(t, filepath.Join(proc, "driver", "nvidia", "gpus", gpu.address, "information"), "Model: \t\t NVIDIA H200\nGPU UUID: \t GPU-1f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0\n")
+	if got := settled(t, r); got.Devices[0].Model != "NVIDIA H200" {
+		t.Fatalf("rebound GPU kept its earlier details: %+v", got)
+	}
+}

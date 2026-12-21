@@ -37,9 +37,11 @@ UUID once the driver has read it. Runtime reads sysfs and
 needs no extra privileges or host mounts. GPUs, kernel drivers and the driver
 version come from sysfs on each report. The driver's `/proc` files take driver
 locks, and some drivers wake the GPU to answer them, so Runtime reads a GPU's
-model and UUID there without delaying the report: when the GPU appears or the
-driver changes, then while the UUID is still missing, at intervals doubling
-from 10 minutes up to about 21 hours. They normally appear by the next report. SR-IOV virtual functions
+model and UUID there without delaying the report: when the GPU appears or is
+bound to the NVIDIA driver again, when the NVIDIA driver changes, then while
+the UUID is still missing, at intervals doubling from 10 minutes up to about 21
+hours. They
+normally appear by the next report. SR-IOV virtual functions
 are not listed.
 
 | Shown | Meaning |

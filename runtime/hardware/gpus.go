@@ -40,19 +40,21 @@ var pciID = regexp.MustCompile(`^0x([0-9a-f]{4})$`)
 // The driver's files under Proc take driver locks, and some drivers also lock
 // their API and wake a powered-down GPU to answer a GPU's information file, so
 // a stuck driver blocks those reads. Read reads only sysfs attributes itself.
-// It reads information files in the background, only when a GPU first appears,
-// the driver changes or a UUID is still missing, and returns what it already
-// has. The zero value is ready to use.
+// It reads information files in the background, only when a GPU first appears
+// or is bound to the NVIDIA driver again, when the NVIDIA driver changes, or
+// while a UUID is still missing, and returns what it already has. The zero
+// value is ready to use.
 type GPUReader struct {
 	Sys, Proc string
 
 	mu      sync.Mutex
 	version string                // module version the details belong to
 	details map[string]gpuDetails // by PCI address
-	seen    map[string]string     // device ID by PCI address in the last scan
-	// A background read keeps a GPU's details only if neither the driver nor
-	// that GPU changed while it ran. driver counts driver changes; boards
-	// records, for each address, the last time a board left it.
+	seen    map[string]string     // device ID and kernel driver by PCI address in the last scan
+	// A background read keeps a GPU's details only if neither the NVIDIA
+	// driver nor that GPU changed while it ran. driver counts NVIDIA driver
+	// changes; boards records, for each address, the last time its board left,
+	// was replaced or was bound to another kernel driver.
 	driver, changes uint64
 	boards          map[string]uint64
 	reading         bool
@@ -94,9 +96,10 @@ func (r *GPUReader) Read() contract.GPUs {
 	}
 	present := map[string]string{}
 	for _, d := range o.Devices {
-		present[d.PCIAddress] = d.DeviceID
+		present[d.PCIAddress] = d.DeviceID + " " + d.KernelDriver
 	}
-	// A GPU that left, or a different device in its slot, is a new board.
+	// A GPU that left, a different device in its slot, or a GPU bound to
+	// another driver is read afresh.
 	for address, device := range r.seen {
 		if present[address] != device {
 			delete(r.details, address)
