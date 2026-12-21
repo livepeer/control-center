@@ -18,6 +18,7 @@ import (
 	"github.com/livepeer/control-center/runtime/appbundle"
 	"github.com/livepeer/control-center/runtime/artifact"
 	"github.com/livepeer/control-center/runtime/contract"
+	"github.com/livepeer/control-center/runtime/hardware"
 	"github.com/livepeer/control-center/runtime/onchain"
 	"github.com/livepeer/control-center/runtime/transport"
 )
@@ -47,6 +48,8 @@ type Source struct {
 	// such as the telemetry socket and RBAC. Control Center gates workloads on them.
 	HostFeaturesFile string
 	NodeName         string
+	// GPUs reads the host's GPU inventory for reports.
+	GPUs hardware.GPUReader
 }
 
 type delivery struct {
@@ -412,6 +415,9 @@ func (s *Source) report(ctx context.Context, d *delivery) error {
 		"ingress_ready": ingressReady, "ingress_config_digest": ingressDigest, "bundle_sha256": strings.TrimPrefix(revision, "sha256:"), "config_digest": actual, "k3s_version": k3sVersion, "ready": ready, "https": strings.HasPrefix(s.Control.ConfigURL, "https://"), "reason": reason, "bundle_format": contract.BundleFormat, "apps_error": appErrorReason(d.AppError), "observed_at": observedAt, "software": s.software(ctx, s.NodeName)}
 	if hostUpgradeHash != "" {
 		payload["host_upgrade_hash"] = hostUpgradeHash
+	}
+	if m.MachineGPUs {
+		payload["gpus"] = s.GPUs.Read()
 	}
 	if s.Onchain != nil {
 		payload["onchain"] = s.Onchain(ctx, m, applied && actual == m.ConfigDigest && podUID != "", ready, podUID)

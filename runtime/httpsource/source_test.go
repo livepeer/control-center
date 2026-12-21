@@ -769,3 +769,53 @@ func TestHostFeaturesGateTelemetryObservationAndCleanup(t *testing.T) {
 		t.Fatalf("host feature observation: %+v", i)
 	}
 }
+
+func TestGPUInventoryIsReportedOnlyToAPIsThatAcceptIt(t *testing.T) {
+	f := newFixture(t)
+	sys := t.TempDir()
+	device := filepath.Join(sys, "bus", "pci", "devices", "0000:41:00.0")
+	for name, value := range map[string]string{"vendor": "0x10de", "class": "0x030200", "device": "0x2330"} {
+		if err := os.MkdirAll(device, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(device, name), []byte(value+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.source.GPUs.Sys, f.source.GPUs.Proc = sys, t.TempDir()
+	if err := f.source.report(t.Context(), &delivery{Metadata: f.meta}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := f.lastReport()["gpus"]; ok {
+		t.Fatal("GPU inventory sent to an API that rejects unknown fields")
+	}
+	meta := f.meta
+	meta.MachineGPUs = true
+	if err := f.source.report(t.Context(), &delivery{Metadata: meta}); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(f.lastReport()["gpus"])
+	var gpus contract.GPUs
+	if err := json.Unmarshal(b, &gpus); err != nil || len(gpus.Devices) != 1 || gpus.Devices[0].DeviceID != "2330" || gpus.Devices[0].KernelDriver != "" || gpus.Error != "" {
+		t.Fatalf("GPU inventory: %s", b)
+	}
+	// Loading the driver shows up in the next report.
+	if err := os.Symlink("../../../bus/pci/drivers/nvidia", filepath.Join(device, "driver")); err != nil {
+		t.Fatal(err)
+	}
+	version := filepath.Join(sys, "module", "nvidia", "version")
+	if err := os.MkdirAll(filepath.Dir(version), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(version, []byte("550.54.15\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.source.report(t.Context(), &delivery{Metadata: meta}); err != nil {
+		t.Fatal(err)
+	}
+	b, _ = json.Marshal(f.lastReport()["gpus"])
+	gpus = contract.GPUs{}
+	if err := json.Unmarshal(b, &gpus); err != nil || gpus.DriverVersion != "550.54.15" || len(gpus.Devices) != 1 || gpus.Devices[0].KernelDriver != "nvidia" {
+		t.Fatalf("driver change not reported: %s", b)
+	}
+}

@@ -563,3 +563,50 @@ test('configured onchain address accompanies the machine label and admission app
   const admission = status.getByRole('region', { name: 'Work readiness' }).getByRole('listitem').filter({ hasText: 'Onchain admission' })
   await expect(admission.getByText('Ready', { exact: true })).toBeVisible()
 })
+
+test('machine status shows the GPUs the machine reports', async ({ page }) => {
+  const state = await setup(page, false, 'observed', false, false)
+  const runtime = state.view.components[0]
+  runtime.gpus = { driver_version: '550.54.15', omitted: 0, devices: [
+    { pci_address: '0000:41:00.0', device_id: '2330', kernel_driver: 'nvidia', model: 'NVIDIA H100 80GB HBM3', uuid: 'GPU-0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0' },
+    { pci_address: '0000:42:00.0', device_id: '2684', kernel_driver: 'vfio-pci' },
+    { pci_address: '0000:43:00.0', device_id: '2684' },
+  ] }
+  await openRuntimeStatus(page, false)
+  const gpus = page.getByRole('region', { name: 'GPUs' })
+  await expect(gpus).toContainText('GPUs: 3 NVIDIA GPUs · driver 550.54.15. Reported by the machine, not measured.')
+  const rows = gpus.getByRole('row')
+  await expect(rows.nth(1)).toHaveText(/NVIDIA H100 80GB HBM3.*GPU-0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0.*0000:41:00\.0.*NVIDIA/)
+  await expect(rows.nth(2)).toHaveText(/Unnamed NVIDIA device 10de:2684.*0000:42:00\.0.*vfio-pci \(not the NVIDIA driver\)/)
+  await expect(rows.nth(3)).toHaveText(/0000:43:00\.0.*None bound/)
+
+  type GPUState = MachineObservation['components'][number]['gpus']
+  const many = Array.from({ length: 16 }, (_, i) => ({ pci_address: `0000:${(0x50 + i).toString(16)}:00.0`, device_id: '2330', kernel_driver: 'nvidia' }))
+  const refresh = () => page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  const cases: [GPUState, string][] = [
+    [{ error: 'pci_unavailable', devices: [] }, 'GPUs: Detection failed: PCI devices could not be read.'],
+    [{ devices: null }, 'GPUs: None detected.'],
+    [{ devices: [{ pci_address: '0000:41:00.0', device_id: '2330' }] }, 'GPUs: 1 NVIDIA GPU · NVIDIA driver not loaded.'],
+    [{ devices: many, omitted: 2 }, 'GPUs: 18 NVIDIA GPUs · driver version unknown.'],
+  ]
+  for (const [gpuState, text] of cases) {
+    runtime.gpus = gpuState
+    await refresh()
+    await expect(gpus).toContainText(text)
+  }
+  await expect(gpus).toContainText('2 more not listed.')
+  await expect(gpus.getByRole('row')).toHaveCount(17)
+
+  runtime.fresh = false
+  await refresh()
+  await expect(gpus).toContainText('GPUs: 18 NVIDIA GPUs · driver version unknown · stale.')
+  runtime.fresh = true
+  runtime.clock_uncertain = true
+  await refresh()
+  await expect(gpus).toContainText('GPUs: 18 NVIDIA GPUs · driver version unknown · clock uncertain.')
+  runtime.clock_uncertain = false
+  runtime.gpus = undefined
+  await refresh()
+  await expect(gpus).toContainText('GPUs: Not reported.')
+  await expect(gpus.getByRole('table')).toHaveCount(0)
+})

@@ -321,8 +321,10 @@ func TestValidateObservationsDeliveryChecks(t *testing.T) {
 func TestValidateObservationsWithoutDeliveryReads(t *testing.T) {
 	// A nil database also verifies that these paths never issue a query.
 	manager := New(Config{}, Dependencies{})
+	gpus := &contract.GPUs{DriverVersion: "550.54.15", Devices: []contract.GPUDevice{{PCIAddress: "0000:41:00.0", DeviceID: "2330", KernelDriver: "nvidia", Model: "NVIDIA H100 80GB HBM3"}}}
 	for _, r := range []Report{
 		{Component: "connector"}, {Component: "runtime"},
+		{Component: "runtime", GPUs: gpus}, {Component: "runtime", GPUs: &contract.GPUs{Error: "pci_unavailable"}},
 		{Downloaded: &contract.StageIdentity{ArtifactDigest: "sha256:" + strings.Repeat("a", 64)}},
 	} {
 		if err := manager.validateObservations(t.Context(), Machine{}, r); err != nil {
@@ -331,6 +333,7 @@ func TestValidateObservationsWithoutDeliveryReads(t *testing.T) {
 	}
 	for _, r := range []Report{
 		{Software: []contract.SoftwareIdentity{}}, {ObserverID: "bad observer"}, {AppsError: "Bad"}, {DeliveryReason: "Bad"},
+		{Component: "runner", GPUs: gpus}, {Component: "runtime", GPUs: &contract.GPUs{Devices: []contract.GPUDevice{{PCIAddress: "41:00.0", DeviceID: "2330"}}}},
 		{Downloaded: &contract.StageIdentity{Generation: -1}},
 		{Downloaded: &contract.StageIdentity{Generation: 1}},
 		{Downloaded: &contract.StageIdentity{AppsDigest: "bad"}},

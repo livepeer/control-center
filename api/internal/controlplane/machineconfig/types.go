@@ -109,6 +109,7 @@ type Report struct {
 	IngressConfigDigest string                      `json:"ingress_config_digest,omitempty"`
 	IngressReady        bool                        `json:"ingress_ready,omitempty"`
 	Software            []contract.SoftwareIdentity `json:"software,omitempty"`
+	GPUs                *contract.GPUs              `json:"gpus,omitempty"`
 
 	Onchain             *onchain.Observation    `json:"onchain,omitempty"`
 	ObserverID          string                  `json:"observer_id,omitempty"`

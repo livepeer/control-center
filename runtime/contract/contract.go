@@ -47,7 +47,9 @@ type Metadata struct {
 	UpgradeDigest           string         `json:"upgrade_digest,omitempty"`
 	// AppBudget says Control Center accepts apps.budget in status reports.
 	// Older APIs refuse reports with unknown fields.
-	AppBudget      bool   `json:"app_budget,omitempty"`
+	AppBudget bool `json:"app_budget,omitempty"`
+	// MachineGPUs says Control Center accepts gpus in Runtime status reports.
+	MachineGPUs    bool   `json:"machine_gpus,omitempty"`
 	UpgradeVersion string `json:"upgrade_version,omitempty"`
 }
 
