@@ -55,6 +55,17 @@ are not listed.
 | Not reported | Runtime has not sent an inventory. Runtimes before this release do not. |
 | Stale or clock uncertain | The last runtime report has expired or has an uncertain clock, so the inventory may be out of date. |
 
+**gVisor driver support** says whether the gVisor release that this Control
+Center installs supports the machine's NVIDIA driver. Apps run in gVisor, whose
+GPU support accepts only listed driver versions, and the list changes between
+gVisor releases. The list for the pinned release is in
+[`runtime/gvisor/nvidia-drivers.json`](../runtime/gvisor/nvidia-drivers.json);
+it also contains some ARM64-only driver builds, and machines are x86_64. A
+machine that has not been updated yet can still run an older gVisor release,
+which the line names but does not check. The line is shown only when the
+machine reports a driver version. Sandboxes do not use GPUs yet; this shows
+which machines would need a different driver.
+
 The host administrator controls these files, so the inventory is the machine's
 claim, not a measurement. The driver names the model from its own table, which
 can differ from the name NVML and `nvidia-smi` print.

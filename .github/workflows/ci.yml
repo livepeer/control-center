@@ -199,6 +199,28 @@ jobs:
             ui/playwright-report
           if-no-files-found: ignore
 
+  gvisor-drivers:
+    name: gVisor NVIDIA driver list
+    # Downloads the pinned gVisor release, checks its archive against the
+    # SHA-512 recorded in runtime/gvisor/nvidia-drivers.json, runs its runsc and
+    # compares the drivers its nvproxy supports. Pull requests only: it runs an
+    # upstream binary, and main publishes nothing it could affect. Go tests
+    # catch a version mismatch offline on every run.
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Compare the driver list with the pinned release
+        run: python3 tools/gvisor-nvidia-drivers.py --check
+
   runtime:
     runs-on: ubuntu-26.04
     timeout-minutes: 30

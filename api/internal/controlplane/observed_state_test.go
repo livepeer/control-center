@@ -28,6 +28,7 @@ import (
 	"github.com/livepeer/control-center/runtime/appbundle"
 	"github.com/livepeer/control-center/runtime/artifact"
 	"github.com/livepeer/control-center/runtime/contract"
+	"github.com/livepeer/control-center/runtime/gvisor"
 	"github.com/livepeer/control-center/runtime/httpsource"
 	"github.com/livepeer/control-center/runtime/onchain"
 	"github.com/livepeer/control-center/runtime/transport"
@@ -399,7 +400,8 @@ func TestObservedStateOwnerAdminBoundariesAndRedaction(t *testing.T) {
 	report := observationReport(m, a)
 	recordedAt := time.Now().Add(-24 * time.Hour).UTC()
 	software := []contract.SoftwareIdentity{{Component: "runtime", Scope: "running", Version: "v1", Commit: strings.Repeat("a", 40)}, {Component: "gvisor", Scope: "installed", Version: "release-observed", RecordedAt: &recordedAt}}
-	gpus := &contract.GPUs{DriverVersion: "550.54.15", Devices: []contract.GPUDevice{{PCIAddress: "0000:41:00.0", DeviceID: "2330", KernelDriver: "nvidia", Model: "NVIDIA H100 80GB HBM3"}}}
+	supported := gvisor.NVIDIADrivers()[0]
+	gpus := &contract.GPUs{DriverVersion: supported, Devices: []contract.GPUDevice{{PCIAddress: "0000:41:00.0", DeviceID: "2330", KernelDriver: "nvidia", Model: "NVIDIA H100 80GB HBM3"}}}
 	runtimeReport := currentReport(t, s, m.NodeID, machineconfig.Report{NodeID: m.NodeID, CredentialVersion: m.CredentialVersion, Component: "runtime", Generation: m.Generation, Reason: "applying", Software: software, GPUs: gpus})
 	for _, invalid := range []*contract.GPUs{{Devices: []contract.GPUDevice{{PCIAddress: "0000:41:00.0", DeviceID: "2330", Model: "bad\nmodel"}}}, {Error: "pci_unavailable", DriverVersion: "550.54.15"}} {
 		malformed := runtimeReport
@@ -431,15 +433,24 @@ func TestObservedStateOwnerAdminBoundariesAndRedaction(t *testing.T) {
 		if component.Component == "runtime" && (!component.Fresh || !reflect.DeepEqual(component.Software, software) || !reflect.DeepEqual(component.GPUs, gpus) || !component.IngressReady || component.IngressConfigDigest != runtimeReport.IngressConfigDigest) {
 			t.Fatal("lost software, GPU, timestamp or ingress evidence", w.Body.String())
 		}
+		if component.Component == "runtime" && (component.GPUSandbox == nil || *component.GPUSandbox != (gpuSandbox{GVisor: gvisor.Version(), DriverSupported: true, Installed: "release-observed"})) {
+			t.Fatal("supported driver not recognised", w.Body.String())
+		}
 	}
 	// A driver change replaces the stored inventory.
 	runtimeReport = currentReport(t, s, m.NodeID, runtimeReport)
-	runtimeReport.GPUs = &contract.GPUs{DriverVersion: "620.73.04", Devices: gpus.Devices}
+	if gvisor.SupportsNVIDIADriver("999.99.99") {
+		t.Fatal("test driver became supported")
+	}
+	runtimeReport.GPUs = &contract.GPUs{DriverVersion: "999.99.99", Devices: gpus.Devices}
 	requireStatus(t, request(t, s, "POST", path, c["token"], runtimeReport), 200)
 	w = request(t, s, "GET", read, "session-a", nil)
 	requireStatus(t, w, 200)
-	if !strings.Contains(w.Body.String(), `"driver_version":"620.73.04"`) || strings.Contains(w.Body.String(), "550.54.15") {
+	if !strings.Contains(w.Body.String(), `"driver_version":"999.99.99"`) || strings.Contains(w.Body.String(), supported) {
 		t.Fatal("GPU inventory not replaced", w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), `"gpu_sandbox":{"gvisor":"`+gvisor.Version()+`","driver_supported":false,"installed":"release-observed"}`) {
+		t.Fatal("unsupported driver not flagged", w.Body.String())
 	}
 	if len(v.Assignments) != 1 || v.Assignments[0].Generation != a.Generation || v.Delivered == nil || v.Delivered.AppsDigest != m.AppsDigest || v.ExternalReachability != "unverified" {
 		t.Fatal("lost desired/delivery evidence", w.Body.String())
