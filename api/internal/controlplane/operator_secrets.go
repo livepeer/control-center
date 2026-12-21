@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/livepeer/control-center/api/internal/controlplane/machineapps"
 	"github.com/livepeer/control-center/schema"
@@ -366,6 +367,10 @@ func (s *Server) setOperatorAppPolicy(ctx context.Context, user, address, name s
 	if e = lockMembership(ctx, tx, user, address); e != nil {
 		return operatorPolicyResult{}, operatorPolicyLockError{e}
 	}
+	if !schema.ValidName(name) {
+		return operatorPolicyResult{}, problem(404, "app_not_found", "app not found")
+	}
+	name = strings.ToLower(name)
 	var gen int64
 	var denied bool
 	e = tx.QueryRowContext(ctx, `SELECT generation,denied FROM lpcc.operator_app_policy WHERE orchestrator_address=$1 AND app_name=$2 FOR UPDATE`, address, name).Scan(&gen, &denied)

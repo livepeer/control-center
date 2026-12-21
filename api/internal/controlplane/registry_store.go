@@ -62,7 +62,7 @@ func readRevision(row scanner) (CatalogRevision, error) {
 	return r, nil
 }
 func loadRevision(ctx context.Context, q rowQuerier, name, id string) (CatalogRevision, error) {
-	r, err := readRevision(q.QueryRowContext(ctx, `SELECT `+revisionColumns+revisionFrom+`WHERE r.app_name=$1 AND r.revision_id=$2`, name, id))
+	r, err := readRevision(q.QueryRowContext(ctx, `SELECT `+revisionColumns+revisionFrom+`WHERE r.app_name=lower($1 COLLATE "C") AND r.revision_id=$2`, name, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		err = problem(404, "revision_not_found", "App revision not found.")
 	}
@@ -113,6 +113,9 @@ func (s *Server) publishRevision(ctx context.Context, tx *sql.Tx, user UserIdent
 	digest := schema.Digest(b)
 	old, err := readRevision(tx.QueryRowContext(ctx, `SELECT `+revisionColumns+revisionFrom+`WHERE r.app_name=$1 AND r.digest=$2`, d.Name, digest))
 	if err == nil {
+		if old.Lifecycle.RetiredAt != nil {
+			return AdminChange{}, problem(409, "revision_retired", "This definition matches a retired revision. Change the definition to publish a new revision.")
+		}
 		return AdminChange{old.target(), false, 200, map[string]any{"revision": old, "changed": false}}, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
