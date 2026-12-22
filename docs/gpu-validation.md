@@ -125,7 +125,7 @@ plugin does not use it.
 | --- | --- | --- |
 | CUDA in a GPU Pod | `probe`, `vectoradd-void` | One device, `NVIDIA L4`, with the host's UUID. `vectorAdd` passed and `nvidia-smi -L` listed the GPU. |
 | NVENC/NVDEC with a read-only root | `transcode` | 10 s of 1080p30 encoded with `h264_nvenc`, then decoded with NVDEC and encoded with `hevc_nvenc`: 300 frames. |
-| NVENC sessions | `nvenc-sessions` | 12 of 12 concurrent 720p encodes succeeded. NVIDIA does not cap sessions on datacenter GPUs such as the L4. |
+| NVENC sessions | `nvenc-sessions` | 12 encodes of 20 s of 720p30, each read in real time, all succeeded. The last started 22.5 s before the first ended, and `nvidia-smi` on the host counted 12 encoder sessions during the run. NVIDIA does not cap sessions on datacenter GPUs such as the L4. |
 | No GPU without a limit | `no-limit-gpu-class`, `no-limit-gvisor` | With `NVIDIA_VISIBLE_DEVICES=all` and no `nvidia.com/gpu` limit, on either class: no device nodes and no `libcuda`. |
 | CDI annotation | `cdi-annotation` | A Pod annotation `cdi.k8s.io/…: nvidia.com/gpu=all` injected nothing. |
 | GPU request on `gvisor` | `gpu-on-gvisor` | Device nodes appear but opening them fails with ENXIO and `cuInit` returns `CUDA_ERROR_NO_DEVICE`. runsc's source decides from the Pod sandbox's spec, which has no GPU, so nvproxy comes only from the handler's config. |

@@ -44,12 +44,21 @@ ffmpeg -hide_banner -loglevel error -hwaccel cuda -hwaccel_output_format cuda -i
 echo "NVDEC h264 -> NVENC hevc transcode ok: $(stat -c %s transcode.mp4) bytes"
 ffprobe -v error -show_entries stream=codec_name,width,height,nb_frames -of compact transcode.mp4
 """
+# Each encode reads its 20 s input in real time (-re), so the sessions overlap;
+# the test also checks that the last one started well before the first ended.
 SESSIONS = r"""cd /tmp
 pids=""; i=0
-while [ $i -lt 12 ]; do ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc2=size=1280x720:rate=30 -t 20 -c:v h264_nvenc -f null - 2>err.$i & pids="$pids $!"; i=$((i+1)); done
+while [ $i -lt 12 ]; do
+  (date +%s.%N > start.$i
+   ffmpeg -hide_banner -loglevel error -re -f lavfi -i testsrc2=size=1280x720:rate=30 -t 20 -c:v h264_nvenc -f null - 2>err.$i
+   status=$?; date +%s.%N > end.$i; exit $status) & pids="$pids $!"
+  i=$((i+1))
+done
 ok=0; for p in $pids; do wait $p && ok=$((ok+1)); done
-echo "concurrent NVENC sessions succeeded: $ok of 12"; cat err.* | sort | uniq -c | head -5
-[ "$ok" -eq 12 ]
+overlap=$(awk 'FILENAME ~ /start/ {if ($1 > s) s = $1} FILENAME ~ /end/ {if (e == "" || $1 < e) e = $1} END {printf "%.1f", e - s}' start.* end.*)
+echo "NVENC sessions succeeded: $ok of 12; the last started ${overlap} s before the first ended"
+cat err.* | sort | uniq -c | head -5
+[ "$ok" -eq 12 ] && awk -v o="$overlap" 'BEGIN {exit !(o > 10)}'
 """
 SHORT_ENCODE = "cd /tmp && ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc2=size=1280x720:rate=30 -t 2 -c:v h264_nvenc out.mp4 && echo encode ok"
 
