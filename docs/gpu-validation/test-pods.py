@@ -49,6 +49,7 @@ pids=""; i=0
 while [ $i -lt 12 ]; do ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc2=size=1280x720:rate=30 -t 20 -c:v h264_nvenc -f null - 2>err.$i & pids="$pids $!"; i=$((i+1)); done
 ok=0; for p in $pids; do wait $p && ok=$((ok+1)); done
 echo "concurrent NVENC sessions succeeded: $ok of 12"; cat err.* | sort | uniq -c | head -5
+[ "$ok" -eq 12 ]
 """
 SHORT_ENCODE = "cd /tmp && ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc2=size=1280x720:rate=30 -t 2 -c:v h264_nvenc out.mp4 && echo encode ok"
 
