@@ -96,9 +96,13 @@ with recommendations on the decisions listed in #206. The files in
    ```
 
    `/opt/livepeer` is the default installation directory; Runtime's own files
-   use `@INSTALL_DIR@`. Runtime renders these files at installation and host
-   updates, so a later update removes the handler. #209 adds it to the
-   installer.
+   use `@INSTALL_DIR@`. The bootstrap writes the containerd template and
+   `runsc.toml` when it runs (`write_host_configuration`), so rerunning it on
+   the machine removes this handler. Control Center's host-components updates
+   (`upgrade_host_components`) leave both files alone but replace
+   `/opt/livepeer/bin/runsc`, which the GPU handler shares, so a gVisor update
+   also changes which drivers GPU Pods accept (#210). #209 adds the handler to
+   the installer.
 4. **Runtime class and device plugin.** Create a `gvisor-gpu` RuntimeClass with
    handler `runsc-gpu`, label the node `nvidia.com/gpu.present=true` and apply
    [`device-plugin.yaml`](gpu-validation/device-plugin.yaml). In `cdi-cri` mode
