@@ -221,6 +221,26 @@ jobs:
       - name: Compare the driver list with the pinned release
         run: python3 tools/gvisor-nvidia-drivers.py --check
 
+  nvidia-toolkit:
+    name: NVIDIA toolkit pin
+    # Compares NVIDIA_TOOLKIT_SHA256 with the checksum list of the pinned
+    # NVIDIA container toolkit release, so a version bump cannot keep an old
+    # SHA-256. Pull requests only, like the driver list: it reads GitHub.
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Compare the SHA-256 with the pinned release
+        run: python3 tools/nvidia-toolkit-pin.py
+
   runtime:
     runs-on: ubuntu-26.04
     timeout-minutes: 30

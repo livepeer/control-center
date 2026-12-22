@@ -101,13 +101,17 @@ with recommendations on the decisions listed in #206. The files in
    the machine removes this handler. Control Center's host-components updates
    (`upgrade_host_components`) leave both files alone but replace
    `/opt/livepeer/bin/runsc`, which the GPU handler shares, so a gVisor update
-   also changes which drivers GPU Pods accept (#210). #209 adds the handler to
-   the installer.
+   also changes which drivers GPU Pods accept (#210). The bootstrap's `--gpu`
+   option now writes the GPU handlers; see
+   [GPU support](../runtime/README.md#gpu-support).
 4. **Runtime class and device plugin.** Create a `gvisor-gpu` RuntimeClass with
    handler `runsc-gpu`, label the node `nvidia.com/gpu.present=true` and apply
-   [`device-plugin.yaml`](gpu-validation/device-plugin.yaml). In `cdi-cri` mode
-   the plugin writes `/var/run/cdi/k8s.device-plugin.nvidia.com-gpu.json` and
-   names devices by GPU UUID. containerd 2 reads `/var/run/cdi` by default.
+   [`device-plugin.yaml`](gpu-validation/device-plugin.yaml), which uses the
+   toolkit package's `/usr/bin/nvidia-cdi-hook`; the bootstrap's `--gpu`
+   installs the hook as `/opt/livepeer/bin/nvidia-cdi-hook` instead. In
+   `cdi-cri` mode the plugin writes
+   `/var/run/cdi/k8s.device-plugin.nvidia.com-gpu.json` and names devices by GPU
+   UUID. containerd 2 reads `/var/run/cdi` by default.
 5. **Test namespace.** Pipe the live `livepeer-app-pods` policy through
    [`test-pods.py namespace`](gpu-validation/test-pods.py) and apply it. Run
    tests with `test-pods.py pods <test>…`, then read each Pod's log. Test Pods
