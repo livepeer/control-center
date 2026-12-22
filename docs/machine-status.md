@@ -101,10 +101,23 @@ If the status API returns HTTP `503` with `Retry-After: 1`, retry the same repor
 
 HTTP `412` signals lost or regressed report ordering state (process restarts preserve ordering). Restore trustworthy state and never delete counters or bump them repeatedly to force acceptance.
 
-HTTP `409` refuses a report that does not match what Control Center delivered to the enrollment. The body's `code` names the check that failed, such as `sequence_not_newer`, `generation_behind` or `assignment_not_delivered`. Control Center logs it as `machine report rejected`, and the app reconciler logs it with `App reconciliation pending`.
+HTTP `409` refuses a report that does not match the enrollment. The body's `code` names the failed check, such as `sequence_not_newer`, `generation_behind` or `assignment_not_delivered`. Control Center logs `machine report rejected`. The app reconciler logs `Control Center report delivery failed` with `operation`, `code` and `http_status`.
 
 A runner's drained claim that does not prove the current drain is recorded as not drained, and the rest of the report is kept. The response names the failed check in `drain_ignored`, such as `drain_target_mismatch` while the node still runs an older bundle. Control Center logs it as `machine drain claim ignored`. The drain stays open until valid evidence arrives or the drain deadline passes. While the stored report still proves the drain, Control Center refuses the newer claim with HTTP `409` and the same code, until that proof expires.
 
 Active enrollments recover scope via authorized credential recovery. Retired enrollments have no recovery protocol and remain unconfirmed if ordering state is lost.
 
 For test suites, see [checks](development.md#run-checks-and-ci) and [end-to-end tests](development.md#end-to-end-tests).
+
+## Machine check-in rollout
+
+1. Stop the old API before deploying the new API. Startup applies migration 022. The new API records status contact in report rows and uses it for graceful retirement.
+2. Deploy the compatible Runtime. Its first config GET discovers check-in support. GET also serves changed bundles, terminal cleanup and repair.
+3. Compare POSTs from `operation="status"` and `operation="check_in"`. Expect about five scheduled check-ins per minute on settled machines. Use `reason` for send counts and `operation="check_in_report"` for item results. Compare `operation="config_get"` with `operation="config_check"` and check connector readiness gaps, latency, and rollout and drain completion.
+
+For rollback to an API binary that predates migration 022, stop the new API before
+downgrading the database. Run
+`controlcenter migrate status` with the newer binary and database configuration.
+If 022 is the latest applied migration, run `controlcenter migrate down` to
+merge contact into the legacy timestamp. Verify the migration status before
+starting the old API.

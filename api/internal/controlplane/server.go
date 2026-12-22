@@ -24,6 +24,7 @@ import (
 	"github.com/livepeer/control-center/api/internal/controlplane/machineconfig"
 	"github.com/livepeer/control-center/api/internal/controlplane/tunnel"
 	"github.com/livepeer/control-center/api/internal/migrations"
+	"github.com/livepeer/control-center/runtime/contract"
 	protocol "github.com/livepeer/control-center/secrets"
 )
 
@@ -49,19 +50,20 @@ type Machine struct {
 }
 
 type Server struct {
-	now            func() time.Time
-	grantsIssued   atomic.Uint64
-	grantsRejected atomic.Uint64
-	db             *sql.DB
-	params         Params
-	logger         *slog.Logger
-	client         *http.Client
-	build          func(machineconfig.Desired) ([]byte, string, error)
-	machineReport  func(context.Context, machineconfig.Machine, string) (machineconfig.Report, time.Time, error)
-	denialMu       sync.Mutex
-	denials        map[diagnosticBucket]denialWindow
-	reportLogMu    sync.Mutex
-	reportLogs     map[reportLogKey]denialWindow
+	now                   func() time.Time
+	grantsIssued          atomic.Uint64
+	grantsRejected        atomic.Uint64
+	db                    *sql.DB
+	params                Params
+	logger                *slog.Logger
+	client                *http.Client
+	build                 func(machineconfig.Desired) ([]byte, string, error)
+	machineReport         func(context.Context, machineconfig.Machine, string) (machineconfig.Report, time.Time, error)
+	denialMu              sync.Mutex
+	denials               map[diagnosticBucket]denialWindow
+	reportLogMu           sync.Mutex
+	reportLogs            map[reportLogKey]denialWindow
+	machineExchangeCounts sync.Map
 	// reportLogsSwept is when reportWarn last evicted finished windows.
 	reportLogsSwept time.Time
 	tunnels         *tunnel.Manager
@@ -186,12 +188,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/admin/machines/{node_id}/apps/{revision_id}/replace", s.adminMutation("assignment.replace", s.prepareAssignment))
 	mux.HandleFunc("POST /v1/nodes/{node_id}/apps/{revision_id}/status", s.assignmentStatus)
 	mux.HandleFunc("POST /v1/nodes/register", s.register)
-	mux.HandleFunc("GET /v1/nodes/{node_id}/config", s.configuration)
+	mux.HandleFunc("GET /v1/nodes/{node_id}/config", s.machineExchange("config_get", s.configuration))
 	mux.HandleFunc("POST /v1/nodes/{node_id}/onchain/credentials", s.onchainCredentials)
 	mux.HandleFunc("POST /internal/redemption/authorize", s.redemptionAuthorize)
 	mux.HandleFunc("POST /v1/nodes/{node_id}/credentials/refresh", s.refreshCredentials)
 	mux.HandleFunc("POST /v1/nodes/{node_id}/tunnel/connector-token", s.connectorToken)
-	mux.HandleFunc("POST /v1/nodes/{node_id}/status", s.machineStatus)
+	mux.HandleFunc("POST /v1/nodes/{node_id}/status", s.machineExchange("status", s.machineStatus))
+	mux.HandleFunc("POST /v1/nodes/{node_id}/check-in", s.machineExchange("check_in", s.machineCheckIn))
 	mux.HandleFunc("POST /v1/nodes/{node_id}/removal-ack", s.removalAck)
 	mux.HandleFunc("POST /v1/nodes/{node_id}/telemetry/token", s.telemetryToken)
 	mux.HandleFunc("POST /v1/nodes/{node_id}/telemetry/metrics", s.telemetryIngest(telemetryMetrics))
@@ -451,9 +454,10 @@ func (s *Server) machineCredentials(m Machine) map[string]any {
 	return map[string]any{"node_id": m.NodeID, "credential_version": m.CredentialVersion, "token": s.enrollmentToken(m), "config_url": strings.TrimRight(s.params.PublicAPIURL, "/") + "/v1/nodes/" + m.NodeID + "/config"}
 }
 
-func (s *Server) configuration(w http.ResponseWriter, r *http.Request) {
+func (s *Server) configuration(w *machineExchangeWriter, r *http.Request) {
 	m, err := s.authenticateMachine(r.Context(), r.PathValue("node_id"), bearer(r), true)
 	if err != nil {
+		w.result.recordDBError("enrollment_snapshot", err)
 		s.respondError(w, err)
 		return
 	}
@@ -474,11 +478,13 @@ func (s *Server) configuration(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
+		w.result.recordDBError("config_get", err)
 		s.databaseError(w, err)
 		return
 	}
 	if m.Terminal {
 		if _, err := s.db.ExecContext(r.Context(), `UPDATE lpcc.machines SET last_config_fetch_at=now() WHERE node_id=$1`, m.NodeID); err != nil {
+			w.result.recordDBError("config_get", err)
 			s.databaseError(w, err)
 			return
 		}
@@ -489,6 +495,7 @@ func (s *Server) configuration(w http.ResponseWriter, r *http.Request) {
 	if m.Terminal {
 		pending, err := machineapps.Pending(r.Context(), s.db, m.NodeID)
 		if err != nil {
+			w.result.recordDBError("config_get", err)
 			s.databaseError(w, err)
 			return
 		}
@@ -498,6 +505,9 @@ func (s *Server) configuration(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("X-Livepeer-Credential-Version", strconv.FormatInt(m.CredentialVersion, 10))
 	w.Header().Set("X-Livepeer-Terminal", strconv.FormatBool(m.Terminal))
+	if !m.Terminal {
+		w.Header().Set(contract.CheckInHeader, contract.CheckInVersion)
+	}
 	w.WriteHeader(200)
 	w.Write(data)
 }

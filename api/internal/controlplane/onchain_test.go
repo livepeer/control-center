@@ -798,7 +798,6 @@ func TestOnchainReportRollsBackWhenLockIsBusy(t *testing.T) {
 		{name: "config", lock: `SELECT 1 FROM lpcc.machine_configs WHERE node_id=$1 FOR UPDATE`},
 		{name: "predecessor", lock: `SELECT 1 FROM lpcc.onchain_grants WHERE node_id=$1 ORDER BY issued_sequence LIMIT 1 FOR UPDATE`},
 		{name: "initialization", lock: `SELECT 1 FROM lpcc.onchain_state WHERE fingerprint=(SELECT fingerprint FROM lpcc.enrollments WHERE node_id=$1) FOR UPDATE`},
-		{name: "fetch contact", lock: `UPDATE lpcc.machines SET last_config_fetch_at=now() WHERE node_id=$1`},
 		{name: "grant timeout", lock: `SELECT 1 FROM lpcc.onchain_grants WHERE node_id=$1 ORDER BY issued_sequence DESC LIMIT 1 FOR UPDATE`, timeout: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -820,7 +819,7 @@ func TestOnchainReportRollsBackWhenLockIsBusy(t *testing.T) {
 			assertAccepted := func(want int) {
 				t.Helper()
 				if count(t, s, `SELECT count(*) FROM lpcc.machine_reports`) != want ||
-					count(t, s, `SELECT count(*) FROM lpcc.machines WHERE last_status_at IS NOT NULL`) != want ||
+					count(t, s, `SELECT count(*) FROM lpcc.machine_reports WHERE last_contact_at IS NOT NULL`) != want ||
 					count(t, s, `SELECT count(*) FROM lpcc.onchain_grants WHERE revoked_at IS NOT NULL`) != want ||
 					count(t, s, `SELECT count(*) FROM lpcc.onchain_grants WHERE ready_at IS NOT NULL`) != want ||
 					count(t, s, `SELECT count(*) FROM lpcc.onchain_state WHERE initialized`) != want {
@@ -981,7 +980,7 @@ func TestOnchainReportChecksClockAcrossDatabaseWait(t *testing.T) {
 			var uncertain bool
 			requireNoError(t, s.db.QueryRow(`SELECT COALESCE((report->>'clock_uncertain')::boolean,false) FROM lpcc.machine_reports WHERE node_id=$1 AND component='runtime'`, node).Scan(&uncertain))
 			if uncertain != test.clockUncertain ||
-				count(t, s, `SELECT count(*) FROM lpcc.machines WHERE node_id=$1 AND last_status_at IS NOT NULL`, node) != 1 ||
+				count(t, s, `SELECT count(*) FROM lpcc.machine_reports WHERE node_id=$1 AND last_contact_at IS NOT NULL`, node) != 1 ||
 				count(t, s, `SELECT count(*) FROM lpcc.onchain_grants WHERE revoked_at IS NOT NULL OR ready_at IS NOT NULL`) != 0 ||
 				count(t, s, `SELECT count(*) FROM lpcc.onchain_state WHERE initialized`) != 0 {
 				t.Fatal("untrusted report changed submission authority or failed to record contact")
@@ -996,13 +995,12 @@ func TestOnchainReportExactRetrySkipsBundleRead(t *testing.T) {
 	report := onchainAdmissionReport(onchainMetadata(t, s, node), issueReportGrant(t, s, c, "a"))
 	path := "/v1/nodes/" + node + "/status"
 	requireStatus(t, request(t, s, "POST", path, c["token"], report), 200)
-	execSQL(t, s.db, `UPDATE lpcc.machines SET last_status_at=NULL WHERE node_id=$1`, node)
-	execSQL(t, s.db, `UPDATE lpcc.machine_reports SET received_at=now()-interval '1 hour' WHERE node_id=$1`, node)
+	execSQL(t, s.db, `UPDATE lpcc.machine_reports SET last_contact_at=NULL,received_at=now()-interval '1 hour' WHERE node_id=$1`, node)
 	holdReportLock(t, s, `LOCK TABLE lpcc.machine_configs IN ACCESS EXCLUSIVE MODE`)
 	done := make(chan *httptest.ResponseRecorder, 1)
 	go func() { done <- request(t, s, "POST", path, c["token"], report) }()
 	requireStatus(t, awaitReportResult(t, done), 200)
-	if count(t, s, `SELECT count(*) FROM lpcc.machines WHERE node_id=$1 AND last_status_at IS NOT NULL`, node) != 1 ||
+	if count(t, s, `SELECT count(*) FROM lpcc.machine_reports WHERE node_id=$1 AND last_contact_at IS NOT NULL`, node) != 1 ||
 		count(t, s, `SELECT count(*) FROM lpcc.machine_reports WHERE node_id=$1 AND received_at<now()-interval '30 minutes'`, node) != 1 {
 		t.Fatal("retry did not record contact separately from observation freshness")
 	}

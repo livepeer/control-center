@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
-	"encoding/json"
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
@@ -216,91 +215,41 @@ func (s *Server) connectorToken(w http.ResponseWriter, r *http.Request) {
 	}
 	respond(w, 200, map[string]any{"token": token, "node_id": m.NodeID, "tunnel_id": state.TunnelID, "generation": state.Generation, "credential_generation": state.CredentialGeneration, "provider_version": state.ProviderVersion})
 }
-func (s *Server) machineStatus(w http.ResponseWriter, r *http.Request) {
+func (s *Server) machineStatus(w *machineExchangeWriter, r *http.Request) {
 	token := bearer(r)
 	var report machineconfig.Report
 	var inputErr error
 	if fingerprintPattern.MatchString(token) {
-		inputErr = boundedInput(r, &report, 128<<10)
+		inputErr = boundedInput(r, &report, maxMachineReportBytes)
 	}
 	receivedAt := time.Now()
-	validComponent := false
-	switch report.Component {
-	case "runtime", "connector", "runner", "app-reconciler":
-		validComponent = true
-	}
-	component := ""
+	validComponent := reportComponent(report.Component)
+	var components []string
 	if inputErr == nil && validComponent && report.Onchain == nil && !report.Drained {
-		component = report.Component
+		components = []string{report.Component}
 	}
-
-	var rollout, previous []byte
-	m, e := s.authenticateEnrollment(r.Context(), r.PathValue("node_id"), token, true, func(ctx context.Context, node string) (Machine, error) {
-		return scanMachineEnrollment(s.db.QueryRowContext(ctx, `SELECT `+machineEnrollmentColumns+`,
- COALESCE(s.rollout,'{}'::jsonb),COALESCE(p.report || COALESCE(p.observation,'{}'::jsonb),'{}'::jsonb)
- FROM lpcc.enrollments e LEFT JOIN lpcc.machines m USING(node_id)
- LEFT JOIN lpcc.machine_states s USING(node_id)
- LEFT JOIN lpcc.machine_reports p ON p.node_id=e.node_id AND p.credential_version=e.credential_version
-  AND p.component=$2 AND e.retired_at IS NULL
- WHERE e.node_id=$1`, node, component), &rollout, &previous)
-	})
-	if e != nil {
-		if diagnosticReason(e) == lockTimeoutReason {
-			s.databaseError(w, e)
-		} else {
-			s.respondError(w, e)
-		}
+	m, snapshot, err := s.authenticateReport(r, token, components)
+	if err != nil {
+		s.reportAuthenticationError(w, err)
 		return
 	}
 	if inputErr != nil {
 		s.respondError(w, inputErr)
 		return
 	}
-	if mismatch := enrollmentMismatch(report, m, validComponent); mismatch != "" {
-		if !validComponent {
-			report.Component = "invalid"
-		}
-		s.reportWarn("machine report rejected", m.NodeID, report, machineconfig.State{}, mismatch)
-		respond(w, 409, map[string]string{"error": "status does not match enrollment", "code": mismatch})
-		return
+	result := s.acceptMachineReport(r.Context(), m, snapshot, report, validComponent, receivedAt, &w.result)
+	if result.RetryAfter > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(result.RetryAfter))
 	}
-	if (report.BundleSHA256 != "" && !fingerprintPattern.MatchString(report.BundleSHA256)) || (report.ConfigDigest != "" && !fingerprintPattern.MatchString(report.ConfigDigest)) || (report.IngressConfigDigest != "" && !fingerprintPattern.MatchString(report.IngressConfigDigest)) {
-		fail(w, 400, "invalid status digest")
+	if result.Error != "" {
+		s.respondError(w, problem(result.HTTPStatus, result.Code, result.Error))
 		return
-	}
-	var state machineconfig.State
-	if e = json.Unmarshal(rollout, &state); e != nil {
-		s.databaseError(w, e)
-		return
-	}
-	result, err := s.configs.RecordReport(r.Context(), configurationMachine(m), state, previous, report, receivedAt)
-	if err != nil {
-		if errors.Is(err, machineconfig.ErrReportOrder) {
-			fail(w, http.StatusPreconditionFailed, err.Error())
-		} else if errors.Is(err, machineconfig.ErrReportBusy) {
-			w.Header().Set("Retry-After", "1")
-			fail(w, http.StatusServiceUnavailable, err.Error())
-		} else if reason := machineconfig.RejectionReason(err); reason != "" {
-			s.reportWarn("machine report rejected", m.NodeID, report, state, reason)
-			message := machineconfig.ErrStaleStatus.Error()
-			if errors.Is(err, machineconfig.ErrStatusAhead) {
-				message = machineconfig.ErrStatusAhead.Error()
-			}
-			respond(w, 409, map[string]string{"error": message, "code": reason})
-		} else {
-			s.databaseError(w, err)
-		}
-		return
-	}
-	if result.Wake {
-		s.requestReconcile()
 	}
 	body := map[string]string{"status": "accepted"}
 	if result.DrainIgnored != "" {
-		s.reportWarn("machine drain claim ignored", m.NodeID, report, state, result.DrainIgnored)
 		body["drain_ignored"] = result.DrainIgnored
 	}
-	respond(w, 200, body)
+	respond(w, http.StatusOK, body)
 }
 
 func enrollmentMismatch(report machineconfig.Report, m Machine, validComponent bool) string {

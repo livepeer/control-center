@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/livepeer/control-center/runtime/contract"
@@ -45,19 +46,20 @@ func (a AppReports) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	result, _, err := a.Control.Request(r.Context(), endpoint, json.RawMessage(b), 16384)
 	if err != nil {
-		status := http.StatusServiceUnavailable
+		status, code := http.StatusServiceUnavailable, transport.ReportErrorCode(err)
 		var remote *transport.HTTPError
 		if errors.As(err, &remote) {
-			status = remote.Status
+			status, code = remote.Status, remote.Code
+			if !transport.ValidCode(code) {
+				code = "upstream_http_error"
+			}
+			if remote.RetryAfter > 0 {
+				w.Header().Set("Retry-After", strconv.Itoa(remote.RetryAfter))
+			}
 		}
-		if remote != nil && remote.Code != "" {
-			// Keep Control Center's reason, so the app reconciler can log it.
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(status)
-			json.NewEncoder(w).Encode(map[string]string{"error": "report unavailable", "code": remote.Code})
-			return
-		}
-		http.Error(w, "report unavailable", status)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		json.NewEncoder(w).Encode(map[string]string{"error": "report unavailable", "code": code})
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")

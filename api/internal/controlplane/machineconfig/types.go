@@ -121,6 +121,7 @@ type Report struct {
 	ConnectorExpiresAt  time.Time               `json:"connector_expires_at,omitempty"`
 	ReportVersion       int                     `json:"report_version,omitempty"`
 	ObservedAt          time.Time               `json:"observed_at,omitempty"`
+	CheckInSentAt       time.Time               `json:"-"`
 	Downloaded          *contract.StageIdentity `json:"downloaded,omitempty"`
 	NodeID              string                  `json:"node_id"`
 	CredentialVersion   int64                   `json:"credential_version"`

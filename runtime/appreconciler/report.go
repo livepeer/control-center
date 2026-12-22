@@ -36,6 +36,16 @@ type Reporter interface {
 }
 type ControlReporter struct{ Client transport.Requester }
 
+// DeliveryError reports failures of the management request independently of an
+// app's reported workload outcome.
+type DeliveryError struct {
+	Operation string
+	Err       error
+}
+
+func (e *DeliveryError) Error() string { return e.Err.Error() }
+func (e *DeliveryError) Unwrap() error { return e.Err }
+
 func Diagnose(ctx context.Context, input Inputs, reporter Reporter, reason string) {
 	value, err := input.Read(ctx)
 	if err != nil {
@@ -58,7 +68,7 @@ func DiagnoseMetadata(ctx context.Context, m contract.Metadata, reporter Reporte
 func (r ControlReporter) Status(ctx context.Context, value Report) error {
 	body, _, err := r.Client.Request(ctx, "status", value, 16384)
 	if err != nil {
-		return err
+		return &DeliveryError{Operation: "status", Err: err}
 	}
 	// Control Center records a drained claim that does not prove its current
 	// drain as not drained, and says which check failed.
@@ -96,7 +106,10 @@ func (l *logLimit) due(reason string, now time.Time) bool {
 func (r ControlReporter) Receipt(ctx context.Context, m contract.Metadata, value Receipt) error {
 	payload := map[string]any{"node_id": m.NodeID, "credential_version": m.CredentialVersion, "generation": value.Generation, "activation_generation": value.ActivationGeneration, "apps_digest": value.AppsDigest, "phase": value.Phase, "reason": value.Reason}
 	_, _, err := r.Client.Request(ctx, "apps/"+value.RevisionID+"/status", payload, 16384)
-	return err
+	if err != nil {
+		return &DeliveryError{Operation: "receipt", Err: err}
+	}
+	return nil
 }
 func (c *Controller) report(ctx context.Context, ready map[string]bool, view View, now time.Time) error {
 	if err := c.queueReceipts(view); err != nil {
