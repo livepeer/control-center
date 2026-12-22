@@ -41,20 +41,23 @@ type publisherCatalog struct {
 }
 
 func (s *Server) prepareCreateCatalog(r *http.Request, _ UserIdentity) (AdminApply, error) {
-	if !s.params.PublisherCatalogsEnabled {
-		return nil, problem(503, "publisher_creation_disabled", "Publisher catalog creation is unavailable.")
-	}
-	var in struct {
-		Slug string `json:"slug"`
-	}
+	var in catalogCreation
 	if err := registryInput(r, &in); err != nil {
 		return nil, err
 	}
-	if !catalogSlugPattern.MatchString(in.Slug) {
+	return prepareCatalogCreation(in.Slug)
+}
+
+type catalogCreation struct {
+	Slug string `json:"slug" jsonschema:"Available catalog slug"`
+}
+
+func prepareCatalogCreation(slug string) (AdminApply, error) {
+	if !catalogSlugPattern.MatchString(slug) {
 		return nil, problem(400, "invalid_catalog_slug", "Use 1 to 63 letters, digits, periods, underscores, or hyphens, starting with a letter or digit.")
 	}
 	return func(ctx context.Context, tx *sql.Tx, user UserIdentity) (AdminChange, error) {
-		catalog := publisherCatalog{Slug: strings.ToLower(in.Slug)}
+		catalog := publisherCatalog{Slug: strings.ToLower(slug)}
 		err := tx.QueryRowContext(ctx, `INSERT INTO lpcc.publisher_catalogs(slug,owner_user_id) VALUES($1,$2)
 		 ON CONFLICT(slug) DO NOTHING RETURNING catalog_id::text`, catalog.Slug, user.ID).Scan(&catalog.ID)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -73,57 +76,66 @@ func (s *Server) listPublisherCatalogs(w http.ResponseWriter, r *http.Request, u
 		s.respondError(w, err)
 		return
 	}
-	after := r.URL.Query().Get("after_slug")
+	catalogs, err := s.publisherCatalogList(r.Context(), user.ID, r.URL.Query().Get("after_slug"), limit)
+	s.respondRegistry(w, catalogs, err)
+}
+
+func (s *Server) publisherCatalogList(ctx context.Context, userID, after string, limit int) (map[string]any, error) {
 	if after != "" && !catalogSlugPattern.MatchString(after) {
-		s.respondError(w, problem(400, "invalid_page", "Invalid catalog cursor."))
-		return
+		return nil, problem(400, "invalid_page", "Invalid catalog cursor.")
 	}
-	rows, err := s.db.QueryContext(r.Context(), `SELECT catalog_id::text,slug FROM lpcc.publisher_catalogs
-	 WHERE owner_user_id=$1 AND slug>$2 ORDER BY slug LIMIT $3`, user.ID, strings.ToLower(after), limit+1)
+	rows, err := s.db.QueryContext(ctx, `SELECT catalog_id::text,slug FROM lpcc.publisher_catalogs
+	 WHERE owner_user_id=$1 AND slug>$2 ORDER BY slug LIMIT $3`, userID, strings.ToLower(after), limit+1)
 	if err != nil {
-		s.respondError(w, err)
-		return
+		return nil, err
 	}
 	defer rows.Close()
 	catalogs := []publisherCatalog{}
 	for rows.Next() {
 		var catalog publisherCatalog
 		if err := rows.Scan(&catalog.ID, &catalog.Slug); err != nil {
-			s.respondError(w, err)
-			return
+			return nil, err
 		}
 		catalogs = append(catalogs, catalog)
 	}
 	if err := rows.Err(); err != nil {
-		s.respondError(w, err)
-		return
+		return nil, err
 	}
 	var next *string
 	if len(catalogs) > limit {
 		catalogs = catalogs[:limit]
 		next = &catalogs[len(catalogs)-1].Slug
 	}
-	respond(w, 200, map[string]any{"catalogs": catalogs, "next_after_slug": next, "creation_enabled": s.params.PublisherCatalogsEnabled})
+	return map[string]any{"catalogs": catalogs, "next_after_slug": next}, nil
 }
 
 func (s *Server) authorizeCatalogPath(r *http.Request, user UserIdentity) (string, error) {
-	slug := r.PathValue("catalog")
+	slug, name := r.PathValue("catalog"), r.PathValue("name")
 	if slug == "" {
-		slug = catalogSlug(r.PathValue("name"))
-	} else {
-		if !catalogSlugPattern.MatchString(slug) {
-			return "", problem(404, "catalog_not_found", "Catalog not found.")
-		}
-		slug = strings.ToLower(slug)
-		r.SetPathValue("catalog", slug)
-		if name := r.PathValue("name"); name != "" {
-			if !schema.ValidName(name) {
-				return "", problem(400, "invalid_app_name", "Use an unqualified workload name in the catalog path.")
-			}
-			r.SetPathValue("name", qualifyCatalogApp(slug, strings.ToLower(name)))
-		}
+		slug = catalogSlug(name)
+		return slug, requirePublisher(r.Context(), s.db, slug, user.ID)
 	}
-	return slug, requirePublisher(r.Context(), s.db, slug, user.ID)
+	slug, path, err := s.publisherPath(r.Context(), user.ID, slug, name)
+	if err != nil {
+		return "", err
+	}
+	r.SetPathValue("catalog", slug)
+	r.SetPathValue("name", path)
+	return slug, nil
+}
+
+func (s *Server) publisherPath(ctx context.Context, userID, slug, name string) (string, string, error) {
+	if !catalogSlugPattern.MatchString(slug) {
+		return "", "", problem(404, "catalog_not_found", "Catalog not found.")
+	}
+	slug = strings.ToLower(slug)
+	if name != "" {
+		if !schema.ValidName(name) {
+			return "", "", problem(400, "invalid_app_name", "Use an unqualified workload name in the catalog path.")
+		}
+		name = qualifyCatalogApp(slug, strings.ToLower(name))
+	}
+	return slug, name, requirePublisher(ctx, s.db, slug, userID)
 }
 
 func requirePublisher(ctx context.Context, q rowQuerier, slug, userID string) error {

@@ -5,7 +5,7 @@ import { api } from './api'
 import { Catalog, publisherCatalogsAPI } from './catalog'
 
 type PublisherCatalog = { catalog_id: string; slug: string }
-type CatalogPage = { catalogs: PublisherCatalog[]; next_after_slug: string | null; creation_enabled: boolean }
+type CatalogPage = { catalogs: PublisherCatalog[]; next_after_slug: string | null }
 
 export const publisherPagePath = '/publisher'
 
@@ -13,7 +13,6 @@ export function PublisherCatalogsPage({ session }: { session: Session }) {
   const [catalogs, setCatalogs] = useState<PublisherCatalog[]>([])
   const [after, setAfter] = useState<string | null>(null)
   const [selected, setSelected] = useState<PublisherCatalog | null>(null)
-  const [creationEnabled, setCreationEnabled] = useState(false)
   const [slug, setSlug] = useState('')
   const [problem, setProblem] = useState('')
   const [pending, setPending] = useState<'load' | 'create' | null>('load')
@@ -44,7 +43,6 @@ export function PublisherCatalogsPage({ session }: { session: Session }) {
       setCatalogs(previous => cursor ? [...previous, ...result.catalogs.filter(catalog => !previous.some(current => current.catalog_id === catalog.catalog_id))] : result.catalogs)
       setAfter(result.next_after_slug)
       setSelected(previous => previous ?? result.catalogs[0] ?? null)
-      setCreationEnabled(result.creation_enabled)
     })
   }, [run, session])
 
@@ -52,7 +50,7 @@ export function PublisherCatalogsPage({ session }: { session: Session }) {
 
   function create(event: FormEvent) {
     event.preventDefault()
-    if (request.current || !creationEnabled) return
+    if (request.current) return
     void run('create', signal => api<PublisherCatalog>(session, publisherCatalogsAPI, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ slug }), signal,
@@ -70,10 +68,10 @@ export function PublisherCatalogsPage({ session }: { session: Session }) {
       <a className="button" href="/">Back to workspace</a>
     </div>
     {problem && <p role="alert" className="notice error">{problem}</p>}
-    {creationEnabled ? <form className="catalog-actions" onSubmit={create}>
+    <form className="catalog-actions" onSubmit={create}>
       <label>Catalog slug <input value={slug} onChange={event => setSlug(event.target.value)} required maxLength={63} pattern="[A-Za-z0-9][A-Za-z0-9._\-]*" disabled={pending === 'create'} /></label>
       <button className="button lime" disabled={!!pending}>Create catalog</button>
-    </form> : !pending && !problem && <p className="muted">Publisher catalog creation is unavailable.</p>}
+    </form>
     <div className="catalog-actions">
       {options.length > 0 && <label>Active catalog <select value={selected?.slug ?? ''} onChange={event => setSelected(options.find(c => c.slug === event.target.value) ?? null)}>
         {options.map(catalog => <option key={catalog.catalog_id}>{catalog.slug}</option>)}

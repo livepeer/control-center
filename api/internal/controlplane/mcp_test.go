@@ -426,15 +426,20 @@ func TestMCPTools(t *testing.T) {
 		} `json:"tools"`
 	}
 	requireNoError(t, json.Unmarshal(rpc("tools/list", map[string]any{}), &list))
+	writeTools := []string{"create_publisher_catalog", "publish_publisher_app", "retire_publisher_app_revision", "set_app_policy"}
 	var names []string
 	for _, tool := range list.Tools {
 		names = append(names, tool.Name)
-		if tool.Annotations.ReadOnly != (tool.Name != "set_app_policy") {
+		if tool.Annotations.ReadOnly == slices.Contains(writeTools, tool.Name) {
 			t.Fatalf("unexpected read-only hint for %s", tool.Name)
 		}
 	}
 	slices.Sort(names)
-	if !slices.Equal(names, []string{"get_machine_status", "list_apps", "list_machines", "list_members", "list_orchestrators", "set_app_policy"}) {
+	if !slices.Equal(names, []string{
+		"create_publisher_catalog", "get_machine_status", "get_publisher_app", "get_publisher_app_revision",
+		"list_apps", "list_machines", "list_members", "list_orchestrators", "list_publisher_apps", "list_publisher_catalogs",
+		"publish_publisher_app", "retire_publisher_app_revision", "set_app_policy", "validate_publisher_app",
+	}) {
 		t.Fatalf("tools = %v", names)
 	}
 	ownScope := map[string]any{"orchestrator_address": orchA}

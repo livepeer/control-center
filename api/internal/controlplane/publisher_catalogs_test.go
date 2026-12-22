@@ -31,7 +31,6 @@ func readPublished(t *testing.T, w *httptest.ResponseRecorder, status int) Catal
 
 func TestPublisherCatalogListing(t *testing.T) {
 	s := newTestServer(t)
-	s.params.PublisherCatalogsEnabled = true
 	for _, tc := range []struct{ session, slug string }{
 		{"session-a", "alpha"}, {"session-b", "beta"}, {"session-a", "zulu"},
 	} {
@@ -64,8 +63,6 @@ func TestPublisherCatalogOwnership(t *testing.T) {
 		return request(t, s, "POST", testPublisherCatalogs, session, map[string]string{"slug": slug})
 	}
 	requireStatus(t, create("", "acme"), 401)
-	requireStatus(t, create("session-a", "acme"), 503)
-	s.params.PublisherCatalogsEnabled = true
 	requireStatus(t, create("session-a", "Acme"), 201)
 	requireStatus(t, create("session-b", "Other"), 201)
 
@@ -201,7 +198,6 @@ path =`, 1)), 200)
 func TestPublisherMigrationLeavesLegacyAppsEditable(t *testing.T) {
 	s := newTestServer(t)
 	adminA(t, s)
-	s.params.PublisherCatalogsEnabled = true
 	machine := enroll(t, s, ownerA, strings.Repeat("a", 64))
 	source := publisherFixture(t, "legacy", "Existing/Music")
 	legacy := readPublished(t, request(t, s, "POST", "/api/admin/apps", "session-a", map[string]string{"source_toml": source}), 201)

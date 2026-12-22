@@ -42,7 +42,6 @@ type Params struct {
 	DiscoveryParams
 	TelemetryParams
 	MCPParams
-	PublisherCatalogsEnabled      bool   `env:"PUBLISHER_CATALOGS_ENABLED" default:"false" descr:"Enable self-service creation of publisher catalogs after rollout verification"`
 	Listen                        string `env:"LISTEN_ADDR" default:"localhost:41932" descr:"HTTP listen address"`
 	PublicAPIURL                  string `env:"PUBLIC_API_URL" pattern:"^https?://[a-zA-Z0-9_.:-]+(/[a-zA-Z0-9_.-]+)*/?$" descr:"API URL reachable from runtime hosts and pods"`
 	DevelopmentHTTP               bool   `env:"DEVELOPMENT_HTTP" default:"false" descr:"Serve private development enrollments over HTTP without Cloudflare"`

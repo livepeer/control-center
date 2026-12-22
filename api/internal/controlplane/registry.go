@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -74,17 +75,29 @@ func (s *Server) validateApp(w http.ResponseWriter, r *http.Request, user UserId
 		s.respondError(w, err)
 		return
 	}
-	d, b, err := registryDefinition(input.Source, slug)
+	result, err := validateRegistryDefinition(input.Source, slug, name)
+	s.respondRegistry(w, result, err)
+}
+
+func validateRegistryDefinition(source, slug, name string) (map[string]any, error) {
+	d, b, err := registryDefinition(source, slug)
+	if err != nil {
+		return nil, err
+	}
+	if name != "" && qualifyCatalogApp(slug, d.Name) != strings.ToLower(name) {
+		return nil, problem(400, "app_name_mismatch", "Definition name must match the app path.")
+	}
+	return map[string]any{"definition": d, "canonical_format": schema.CanonicalFormat, "digest": schema.Digest(b)}, nil
+}
+
+func (s *Server) respondRegistry(w http.ResponseWriter, result any, err error) {
 	if err != nil {
 		s.respondError(w, err)
 		return
 	}
-	if name != "" && qualifyCatalogApp(slug, d.Name) != strings.ToLower(name) {
-		s.respondError(w, problem(400, "app_name_mismatch", "Definition name must match the app path."))
-		return
-	}
-	respond(w, 200, map[string]any{"definition": d, "canonical_format": schema.CanonicalFormat, "digest": schema.Digest(b)})
+	respond(w, 200, result)
 }
+
 func (s *Server) prepareCreateApp(r *http.Request, u UserIdentity) (AdminApply, error) {
 	return s.preparePublication(r, u, true)
 }
@@ -107,17 +120,21 @@ func (s *Server) preparePublication(r *http.Request, user UserIdentity, create b
 	if err := registryInput(r, &input); err != nil {
 		return nil, err
 	}
-	d, b, err := registryDefinition(input.Source, slug)
+	return s.prepareRegistryPublication(slug, name, input.Source, input.Expected, create)
+}
+
+func (s *Server) prepareRegistryPublication(slug, name, source, expected string, create bool) (AdminApply, error) {
+	d, b, err := registryDefinition(source, slug)
 	if err != nil {
 		return nil, err
 	}
 	appPath := qualifyCatalogApp(slug, d.Name)
 	if !create {
-		parsed, err := uuid.Parse(input.Expected)
+		parsed, err := uuid.Parse(expected)
 		if err != nil || parsed == (uuid.UUID{}) {
 			return nil, problem(400, "invalid_precondition", "Provide expected_head_revision_id as a UUID.")
 		}
-		input.Expected = parsed.String()
+		expected = parsed.String()
 		if appPath != strings.ToLower(name) {
 			return nil, problem(400, "app_name_mismatch", "Definition name must match the app path.")
 		}
@@ -126,7 +143,7 @@ func (s *Server) preparePublication(r *http.Request, user UserIdentity, create b
 		if err := requirePublisher(ctx, tx, slug, u.ID); err != nil {
 			return AdminChange{}, err
 		}
-		return s.publishRevision(ctx, tx, u, appPath, slug, d, input.Source, input.Expected, create, b)
+		return s.publishRevision(ctx, tx, u, appPath, slug, d, source, expected, create, b)
 	}, nil
 }
 func (s *Server) prepareRetireApp(r *http.Request, user UserIdentity) (AdminApply, error) {
@@ -134,15 +151,18 @@ func (s *Server) prepareRetireApp(r *http.Request, user UserIdentity) (AdminAppl
 	if err != nil {
 		return nil, err
 	}
-	name := r.PathValue("name")
 	var input struct {
 		Expected int64 `json:"expected_state_version"`
 	}
 	if err := registryInput(r, &input); err != nil {
 		return nil, err
 	}
-	id, err := uuid.Parse(r.PathValue("revision_id"))
-	if err != nil || input.Expected < 1 {
+	return prepareRegistryRetirement(slug, r.PathValue("name"), r.PathValue("revision_id"), input.Expected)
+}
+
+func prepareRegistryRetirement(slug, name, revisionID string, expected int64) (AdminApply, error) {
+	id, err := uuid.Parse(revisionID)
+	if err != nil || expected < 1 {
 		return nil, problem(400, "invalid_precondition", "Provide a revision UUID and positive expected_state_version.")
 	}
 	return func(ctx context.Context, tx *sql.Tx, u UserIdentity) (AdminChange, error) {
@@ -155,7 +175,7 @@ func (s *Server) prepareRetireApp(r *http.Request, user UserIdentity) (AdminAppl
 		}
 		changed := rev.Lifecycle.RetiredAt == nil
 		if changed {
-			if rev.Lifecycle.Version != input.Expected {
+			if rev.Lifecycle.Version != expected {
 				return AdminChange{}, problem(409, "stale_revision_state", "Revision state changed. Refresh before retiring.")
 			}
 			if _, err = tx.ExecContext(ctx, `UPDATE lpcc.app_revision_state SET version=2,retired_at=now(),retired_by=$2 WHERE revision_id=$1`, id.String(), u.ID); err != nil {
@@ -194,10 +214,13 @@ func (s *Server) appSummary(ctx context.Context, name string) (AppSummary, error
 	}
 	return a, err
 }
+
+const registryPageSize = 50
+
 func pageLimit(r *http.Request) (int, error) {
 	raw := r.URL.Query().Get("limit")
 	if raw == "" {
-		return 50, nil
+		return registryPageSize, nil
 	}
 	n, err := strconv.Atoi(raw)
 	if err != nil || n < 1 || n > 100 {
@@ -211,15 +234,17 @@ func (s *Server) listApps(w http.ResponseWriter, r *http.Request, _ UserIdentity
 		s.respondError(w, err)
 		return
 	}
-	after := r.URL.Query().Get("after_name")
+	result, err := s.registryAppList(r.Context(), r.PathValue("catalog"), r.URL.Query().Get("after_name"), limit)
+	s.respondRegistry(w, result, err)
+}
+
+func (s *Server) registryAppList(ctx context.Context, slug, after string, limit int) (map[string]any, error) {
 	if after != "" && !validCatalogApp(after) {
-		s.respondError(w, problem(400, "invalid_page", "Invalid app cursor."))
-		return
+		return nil, problem(400, "invalid_page", "Invalid app cursor.")
 	}
-	rows, err := s.db.QueryContext(r.Context(), `SELECT `+appSummaryColumns+appSummaryFrom+`WHERE a.name>lower($1 COLLATE "C") AND ($3='' OR a.catalog_slug=$3) ORDER BY a.name LIMIT $2`, after, limit+1, r.PathValue("catalog"))
+	rows, err := s.db.QueryContext(ctx, `SELECT `+appSummaryColumns+appSummaryFrom+`WHERE a.name>lower($1 COLLATE "C") AND ($3='' OR a.catalog_slug=$3) ORDER BY a.name LIMIT $2`, after, limit+1, slug)
 	if err != nil {
-		s.respondError(w, err)
-		return
+		return nil, err
 	}
 	apps := []AppSummary{}
 	for rows.Next() {
@@ -234,15 +259,14 @@ func (s *Server) listApps(w http.ResponseWriter, r *http.Request, _ UserIdentity
 	}
 	rows.Close()
 	if err != nil {
-		s.respondError(w, err)
-		return
+		return nil, err
 	}
 	var next *string
 	if len(apps) > limit {
 		apps = apps[:limit]
 		next = &apps[len(apps)-1].Name
 	}
-	respond(w, 200, map[string]any{"apps": apps, "next_after_name": next})
+	return map[string]any{"apps": apps, "next_after_name": next}, nil
 }
 func (s *Server) inspectApp(w http.ResponseWriter, r *http.Request, _ UserIdentity) {
 	limit, err := pageLimit(r)
@@ -250,7 +274,7 @@ func (s *Server) inspectApp(w http.ResponseWriter, r *http.Request, _ UserIdenti
 		s.respondError(w, err)
 		return
 	}
-	before := int64(9223372036854775807)
+	before := int64(math.MaxInt64)
 	if raw := r.URL.Query().Get("before_revision"); raw != "" {
 		before, err = strconv.ParseInt(raw, 10, 64)
 		if err != nil || before < 1 {
@@ -258,16 +282,18 @@ func (s *Server) inspectApp(w http.ResponseWriter, r *http.Request, _ UserIdenti
 			return
 		}
 	}
-	name := r.PathValue("name")
-	a, err := s.appSummary(r.Context(), name)
+	result, err := s.registryAppHistory(r.Context(), r.PathValue("name"), before, limit)
+	s.respondRegistry(w, result, err)
+}
+
+func (s *Server) registryAppHistory(ctx context.Context, name string, before int64, limit int) (map[string]any, error) {
+	a, err := s.appSummary(ctx, name)
 	if err != nil {
-		s.respondError(w, err)
-		return
+		return nil, err
 	}
-	rows, err := s.db.QueryContext(r.Context(), `SELECT `+revisionSummaryColumns+revisionFrom+`WHERE r.app_name=$1 AND r.revision<$2 ORDER BY r.revision DESC LIMIT $3`, a.Name, before, limit+1)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+revisionSummaryColumns+revisionFrom+`WHERE r.app_name=$1 AND r.revision<$2 ORDER BY r.revision DESC LIMIT $3`, a.Name, before, limit+1)
 	if err != nil {
-		s.respondError(w, err)
-		return
+		return nil, err
 	}
 	defer rows.Close()
 	revisions := []RevisionSummary{}
@@ -282,26 +308,24 @@ func (s *Server) inspectApp(w http.ResponseWriter, r *http.Request, _ UserIdenti
 		err = rows.Err()
 	}
 	if err != nil {
-		s.respondError(w, err)
-		return
+		return nil, err
 	}
 	var next *int64
 	if len(revisions) > limit {
 		revisions = revisions[:limit]
 		next = &revisions[len(revisions)-1].Revision
 	}
-	respond(w, 200, map[string]any{"app": a, "revisions": revisions, "next_before_revision": next})
+	return map[string]any{"app": a, "revisions": revisions, "next_before_revision": next}, nil
 }
 func (s *Server) inspectAppRevision(w http.ResponseWriter, r *http.Request, _ UserIdentity) {
-	id, err := uuid.Parse(r.PathValue("revision_id"))
+	rev, err := s.registryRevision(r.Context(), r.PathValue("name"), r.PathValue("revision_id"))
+	s.respondRegistry(w, rev, err)
+}
+
+func (s *Server) registryRevision(ctx context.Context, name, revisionID string) (CatalogRevision, error) {
+	id, err := uuid.Parse(revisionID)
 	if err != nil {
-		s.respondError(w, problem(400, "invalid_revision_id", "Provide a revision UUID."))
-		return
+		return CatalogRevision{}, problem(400, "invalid_revision_id", "Provide a revision UUID.")
 	}
-	rev, err := loadRevision(r.Context(), s.db, r.PathValue("name"), id.String())
-	if err != nil {
-		s.respondError(w, err)
-		return
-	}
-	respond(w, 200, rev)
+	return loadRevision(ctx, s.db, name, id.String())
 }

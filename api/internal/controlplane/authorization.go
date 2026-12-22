@@ -225,35 +225,8 @@ func (s *Server) auditedMutation(action AdminAction, adminOnly bool, prepare fun
 			reject(AdminTarget{}, err)
 			return
 		}
-		tx, err := s.policyTx(r.Context())
+		change, err := s.applyAuditedMutation(r.Context(), user, action, adminOnly, apply)
 		if err != nil {
-			reject(AdminTarget{}, err)
-			return
-		}
-		defer tx.Rollback()
-		if adminOnly {
-			yes, err := hasAdmin(r.Context(), tx, user.ID)
-			if err == nil && !yes {
-				err = problem(403, "administrator_required", "Administrator access is required.")
-			}
-			if err != nil {
-				tx.Rollback()
-				reject(AdminTarget{}, err)
-				return
-			}
-		}
-		change, err := apply(r.Context(), tx, user)
-		if err == nil && (change.Status < 200 || change.Status > 299 || !validTarget(change.Target) || change.Target.Revision == "") {
-			err = errors.New("invalid administrative result")
-		}
-		if err == nil && change.Changed {
-			err = writeAudit(r.Context(), tx, "user", user.ID, action, change.Target, "success", "changed")
-		}
-		if err == nil {
-			err = tx.Commit()
-		}
-		if err != nil {
-			tx.Rollback()
 			reject(change.Target, err)
 			return
 		}
@@ -269,4 +242,32 @@ func (s *Server) auditedMutation(action AdminAction, adminOnly bool, prepare fun
 			respond(w, change.Status, change.Body)
 		}
 	}
+}
+
+func (s *Server) applyAuditedMutation(ctx context.Context, user UserIdentity, action AdminAction, adminOnly bool, apply AdminApply) (AdminChange, error) {
+	tx, err := s.policyTx(ctx)
+	if err != nil {
+		return AdminChange{}, err
+	}
+	defer tx.Rollback()
+	if adminOnly {
+		yes, err := hasAdmin(ctx, tx, user.ID)
+		if err == nil && !yes {
+			err = problem(403, "administrator_required", "Administrator access is required.")
+		}
+		if err != nil {
+			return AdminChange{}, err
+		}
+	}
+	change, err := apply(ctx, tx, user)
+	if err == nil && (change.Status < 200 || change.Status > 299 || !validTarget(change.Target) || change.Target.Revision == "") {
+		err = errors.New("invalid administrative result")
+	}
+	if err == nil && change.Changed {
+		err = writeAudit(ctx, tx, "user", user.ID, action, change.Target, "success", "changed")
+	}
+	if err == nil {
+		err = tx.Commit()
+	}
+	return change, err
 }

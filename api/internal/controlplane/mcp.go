@@ -235,12 +235,12 @@ type operatorPolicyInput struct {
 func (s *Server) mcpServer() *mcp.Server {
 	server := mcp.NewServer(&mcp.Implementation{Name: "livepeer-control-center", Version: "1.0.0"}, nil)
 
-	addOperatorTool(s, server, "list_orchestrators", "List your orchestrators.", true,
+	addUserTool(s, server, "list_orchestrators", "List your orchestrators.", true,
 		func(ctx context.Context, user string, _ struct{}) (any, error) {
 			list, err := s.userOrchestrators(ctx, user)
 			return map[string]any{"orchestrators": list}, err
 		})
-	addOperatorTool(s, server, "list_members", "List the members and their email addresses for an orchestrator.", true,
+	addUserTool(s, server, "list_members", "List the members and their email addresses for an orchestrator.", true,
 		func(ctx context.Context, user string, in operatorScope) (any, error) {
 			address, err := s.requireOrchestrator(ctx, user, in.OrchestratorAddress)
 			if err != nil {
@@ -249,7 +249,7 @@ func (s *Server) mcpServer() *mcp.Server {
 			members, err := s.orchestratorMembers(ctx, address)
 			return map[string]any{"members": members}, err
 		})
-	addOperatorTool(s, server, "list_machines", "List machines and their readiness for an orchestrator.", true,
+	addUserTool(s, server, "list_machines", "List machines and their readiness for an orchestrator.", true,
 		func(ctx context.Context, user string, in operatorScope) (any, error) {
 			address, err := s.requireOrchestrator(ctx, user, in.OrchestratorAddress)
 			if err != nil {
@@ -258,14 +258,14 @@ func (s *Server) mcpServer() *mcp.Server {
 			machines, err := s.observedMachineList(ctx, address, false)
 			return map[string]any{"machines": machines}, err
 		})
-	addOperatorTool(s, server, "get_machine_status", "Read rollout, readiness, tunnel, and discovery status for a machine.", true,
+	addUserTool(s, server, "get_machine_status", "Read rollout, readiness, tunnel, and discovery status for a machine.", true,
 		func(ctx context.Context, user string, in operatorMachineInput) (any, error) {
 			if !nodeIDPattern.MatchString(in.NodeID) {
 				return nil, problem(http.StatusNotFound, "machine_not_found", "Machine enrollment not found.")
 			}
 			return s.readMachineObservation(ctx, UserIdentity{ID: user}, in.NodeID, false)
 		})
-	addOperatorTool(s, server, "list_apps", "List available apps and their current policy and generation for an orchestrator.", true,
+	addUserTool(s, server, "list_apps", "List available apps and their current policy and generation for an orchestrator.", true,
 		func(ctx context.Context, user string, in operatorScope) (any, error) {
 			address, err := s.requireOrchestrator(ctx, user, in.OrchestratorAddress)
 			if err != nil {
@@ -274,7 +274,7 @@ func (s *Server) mcpServer() *mcp.Server {
 			apps, err := s.operatorAppCatalog(ctx, address, false)
 			return map[string]any{"apps": apps}, err
 		})
-	addOperatorTool(s, server, "set_app_policy", "Allow or deny an app for an orchestrator. Denial can stop the app on its machines.", false,
+	addUserTool(s, server, "set_app_policy", "Allow or deny an app for an orchestrator. Denial can stop the app on its machines.", false,
 		func(ctx context.Context, user string, in operatorPolicyInput) (any, error) {
 			address, err := protocol.OrchestratorAddress(in.OrchestratorAddress)
 			if err != nil {
@@ -287,6 +287,7 @@ func (s *Server) mcpServer() *mcp.Server {
 				Denied: in.Denied, Expected: in.ExpectedGeneration,
 			})
 		})
+	s.addPublisherTools(server)
 	if s.params.TelemetryEnabled {
 		server.AddReceivingMiddleware(s.mcpTelemetryTools)
 	}
@@ -294,7 +295,7 @@ func (s *Server) mcpServer() *mcp.Server {
 	return server
 }
 
-func addOperatorTool[In any](s *Server, server *mcp.Server, name, description string, readOnly bool, call func(context.Context, string, In) (any, error)) {
+func addUserTool[In any](s *Server, server *mcp.Server, name, description string, readOnly bool, call func(context.Context, string, In) (any, error)) {
 	mcp.AddTool(server, &mcp.Tool{
 		Name: name, Description: description,
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: readOnly, OpenWorldHint: new(false)},
@@ -310,8 +311,12 @@ func addOperatorTool[In any](s *Server, server *mcp.Server, name, description st
 		p := errorDetails(err)
 		var expected *apiProblem
 		if !errors.As(err, &expected) {
-			s.logLimited("operator MCP tool failed", "mcp.operator.tool", user, err)
+			s.logLimited("MCP tool failed", "mcp.tool", user, err)
 		}
-		return nil, nil, errors.New(p.reason + ": " + p.message)
+		message := p.reason + ": " + p.message
+		for _, field := range p.fields {
+			message += "\n" + field.Path + ": " + field.Message
+		}
+		return nil, nil, errors.New(message)
 	})
 }

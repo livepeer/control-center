@@ -36,7 +36,7 @@ test('a signed-in publisher creates a catalog and manages a qualified app', asyn
       created = true
       return route.fulfill({ status: 201, json: catalog })
     }
-    if (path === base) return route.fulfill({ json: { catalogs: created ? [catalog] : [], next_after_slug: null, creation_enabled: true } })
+    if (path === base) return route.fulfill({ json: { catalogs: created ? [catalog] : [], next_after_slug: null } })
     if (path === `${apps}/validate`) {
       expect(route.request().postDataJSON().source_toml).toBe(source)
       return route.fulfill({ json: { definition: revision.definition, digest: revision.digest } })
@@ -73,7 +73,7 @@ test('a paginated publisher selection survives token renewal', async ({ page }) 
     if (url.pathname === '/api/config') return route.fallback()
     if (url.pathname.endsWith('/catalogs')) {
       const second = url.searchParams.has('after_slug')
-      return route.fulfill({ json: { catalogs: [{ catalog_id: second ? revisionId : id, slug: second ? 'second' : 'first' }], next_after_slug: second ? null : 'first', creation_enabled: true } })
+      return route.fulfill({ json: { catalogs: [{ catalog_id: second ? revisionId : id, slug: second ? 'second' : 'first' }], next_after_slug: second ? null : 'first' } })
     }
     return route.fulfill({ json: { apps: [], next_after_name: null } })
   })
