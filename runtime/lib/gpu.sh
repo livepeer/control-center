@@ -142,18 +142,34 @@ nvidia_gpus() {
 }
 
 # nvidia_library_version prints the version of the x86-64 library that the
-# dynamic linker loads for a name such as libcuda.so.1.
+# dynamic linker loads for a name such as libcuda.so.1. ld.so takes the first
+# cache entry and, if its file is gone, searches only the default directories,
+# so this reads the first entry; NVIDIA installs none in glibc-hwcaps
+# directories, so their entries are left out. It returns 1 when there is none,
+# 2 when its file is gone and ldconfig needs to run, 3 when the file name
+# carries no version, and 4 when ldconfig -p fails.
 nvidia_library_version() {
-  local path name prefix="${1%.1}." version
-  # Read the whole listing: stopping early would fail ldconfig under pipefail.
-  path=$(ldconfig -p | awk -v name="$1" '$1 == name && /x86-64/ && !found {print $NF; found = 1}')
+  local listing path name prefix="${1%.1}." version
+  listing=$(ldconfig -p) || return 4
+  path=$(awk -v name="$1" '$1 == name && /x86-64/ && !/hwcap:/ {print $NF; exit}' <<< "$listing")
   [[ -n $path ]] || return 1
-  name=$(readlink -f -- "$path") || return 1
+  # readlink -f also resolves a link to a library that is gone.
+  name=$(readlink -f -- "$path") && [[ -f $name ]] || return 2
   name=${name##*/}
-  [[ $name == "$prefix"* ]] || return 1
+  [[ $name == "$prefix"* ]] || return 3
   version=${name#"$prefix"}
-  [[ $version =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || return 1
+  [[ $version =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || return 3
   printf '%s\n' "$version"
+}
+
+# library_problem stops on a linker cache problem that reinstalling the driver
+# would not fix.
+library_problem() {
+  case $2 in
+    2) die "the linker cache names a deleted file for $1; run ldconfig" ;;
+    3) die "cannot read the version of $1 from ldconfig -p; it should link to a file such as ${1%.1}.<driver version>; run ldconfig or reinstall the driver's libraries" ;;
+    4) die 'ldconfig -p failed; rebuild the linker cache with ldconfig' ;;
+  esac
 }
 
 # gvisor_supports_driver compares versions as runsc does, a missing patch
@@ -168,7 +184,7 @@ gvisor_supports_driver() {
 # check_gpu is the read-only GPU readiness check. Each failure says what to
 # fix; it never installs or loads anything.
 check_gpu() {
-  local sys dev tool address driver bound=0 version library found nodes=0 node branch supported
+  local sys dev tool address driver bound=0 version library found status nodes=0 node branch supported
   local -a gpus
   sys=$(gpu_sys)
   dev=$(gpu_dev)
@@ -203,14 +219,18 @@ check_gpu() {
   [[ $version =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || die "cannot read the NVIDIA driver version from $sys/module/nvidia/version"
   branch=${version%%.*}
   for library in libcuda.so.1 libnvidia-ml.so.1; do
-    found=$(nvidia_library_version "$library") ||
-      die "$library is missing; install the user-space libraries of NVIDIA driver $version"
+    status=0
+    found=$(nvidia_library_version "$library") || status=$?
+    library_problem "$library" "$status"
+    (( status == 0 )) || die "$library is missing; install the user-space libraries of NVIDIA driver $version"
     [[ $found == "$version" ]] ||
       die "$library is from NVIDIA driver $found, but the loaded kernel module is $version; reboot to load the installed driver"
   done
   # The video handler offers NVENC and NVDEC, which these libraries provide.
   for library in libnvidia-encode.so.1 libnvcuvid.so.1; do
-    found=$(nvidia_library_version "$library") || found=''
+    status=0
+    found=$(nvidia_library_version "$library") || status=$?
+    library_problem "$library" "$status"
     [[ $found == "$version" ]] && continue
     if [[ -n $found ]]; then found="is from driver $found but must match $version"; else found='is missing'; fi
     die "$library $found; install NVENC and NVDEC for driver $version (on Ubuntu, libnvidia-encode-$branch and libnvidia-decode-$branch, with -server for server drivers)"

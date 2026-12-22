@@ -1304,6 +1304,51 @@ dpkg-deb() { :; }
                 result = self.check(**host)
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertIn(message, result.stderr)
+        # ld.so takes the first cache entry and, if its file is gone, only the
+        # default directories, so a stale first entry calls for ldconfig even
+        # with a live entry after it, of this driver or another.
+        for library in ('libcuda.so.1', 'libnvidia-encode.so.1'):
+            for later in ('580.196.07', '570.124.06', None):
+                with self.subTest(library=library, later=later):
+                    host = self.host(libraries={**dict.fromkeys(self.LIBRARIES, '580.196.07'), library: later})
+                    (host / 'old').mkdir()
+                    listing = (host / 'ldconfig').read_text().splitlines()
+                    listing.insert(1, f'\t{library} (libc6,x86-64) => {host}/old/{library}')
+                    (host / 'ldconfig').write_text('\n'.join(listing) + '\n')
+                    result = self.shell(self.FAKE_HOST + 'GPU_REQUEST=1\ncheck_gpu', str(self.root / 'install'), str(host))
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn(f'the linker cache names a deleted file for {library}; run ldconfig', result.stderr)
+        # A library file without a version in its name, and an unreadable cache.
+        host = self.host()
+        (host / 'lib/libcuda.so.1').unlink()
+        (host / 'lib/libcuda.so.1').write_text('')
+        result = self.shell(self.FAKE_HOST + 'GPU_REQUEST=1\ncheck_gpu', str(self.root / 'install'), str(host))
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('cannot read the version of libcuda.so.1 from ldconfig -p; it should link to a file such as '
+                      'libcuda.so.<driver version>', result.stderr)
+        result = self.shell(self.FAKE_HOST + 'GPU_REQUEST=1\nldconfig() { return 1; }\ncheck_gpu',
+                            str(self.root / 'install'), str(self.host()))
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('ldconfig -p failed; rebuild the linker cache with ldconfig', result.stderr)
+        # After an upgrade without ldconfig: the cached link dangles, or its directory is gone.
+        for case in ('dangling link', 'directory gone'):
+            with self.subTest(case):
+                host = self.host()
+                if case == 'dangling link':
+                    (host / 'lib/libcuda.so.580.196.07').unlink()
+                else:
+                    listing = (host / 'ldconfig').read_text().replace(f'=> {host}/lib/libcuda.so.1', f'=> {host}/gone/libcuda.so.1')
+                    (host / 'ldconfig').write_text(listing)
+                result = self.shell(self.FAKE_HOST + 'GPU_REQUEST=1\ncheck_gpu', str(self.root / 'install'), str(host))
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn('the linker cache names a deleted file for libcuda.so.1; run ldconfig', result.stderr)
+        # glibc-hwcaps entries are not where NVIDIA installs; the base entry counts.
+        host = self.host()
+        listing = (host / 'ldconfig').read_text().splitlines()
+        listing.insert(1, f'\tlibcuda.so.1 (libc6,x86-64, hwcap: "x86-64-v3") => {host}/gone/libcuda.so.1')
+        (host / 'ldconfig').write_text('\n'.join(listing) + '\n')
+        result = self.shell(self.FAKE_HOST + 'GPU_REQUEST=1\ncheck_gpu', str(self.root / 'install'), str(host))
+        self.assertEqual(result.returncode, 0, result.stderr)
         result = self.check(bound=False)
         self.assertIn('warning: GPU 0000:00:03.0 uses no driver, not the NVIDIA driver', result.stderr)
         # An unsupported driver names the supported ones on its branch.
