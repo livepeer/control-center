@@ -1,0 +1,169 @@
+# NVIDIA k8s-device-plugin v0.20.2 in CDI mode, as validated for #207.
+# Rendered from the official chart (nvidia-device-plugin-0.20.2.tgz,
+# sha256 55d4644eee1e3bacc9ec75ce7fa7032b6c23cc38a6babfdc9f09d175efc98526) with
+#   helm template nvdp nvidia-device-plugin-0.20.2.tgz --namespace nvidia-device-plugin \
+#     --set deviceListStrategy=cdi-cri --set deviceIDStrategy=uuid --set nvidiaDriverRoot=/ \
+#     --set cdi.nvidiaHookPath=/usr/bin/nvidia-cdi-hook --set gfd.enabled=false --set nfd.enabled=false
+# then changed for Runtime: the MPS control daemon and the plugin's MPS
+# environment and mounts are removed (Runtime does not share GPUs), the plugin
+# container runs privileged under runc (it needs /dev/nvidia* for NVML), and the
+# image is pinned by digest. The kubelet keeps device-plugin sockets in
+# /var/lib/kubelet/device-plugins even though Runtime moves its root-dir.
+# Label the node nvidia.com/gpu.present=true to schedule it.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: nvidia-device-plugin
+---
+# Source: nvidia-device-plugin/templates/service-account.yml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: nvdp-nvidia-device-plugin-service-account
+  namespace: nvidia-device-plugin
+  labels:
+    helm.sh/chart: nvidia-device-plugin-0.20.2
+    app.kubernetes.io/name: nvidia-device-plugin
+    app.kubernetes.io/instance: nvdp
+    app.kubernetes.io/version: "0.20.2"
+    app.kubernetes.io/managed-by: Helm
+
+---
+# Source: nvidia-device-plugin/templates/role.yml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: nvdp-nvidia-device-plugin-role
+  labels:
+    helm.sh/chart: nvidia-device-plugin-0.20.2
+    app.kubernetes.io/name: nvidia-device-plugin
+    app.kubernetes.io/instance: nvdp
+    app.kubernetes.io/version: "0.20.2"
+    app.kubernetes.io/managed-by: Helm
+rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list", "watch"]
+
+---
+# Source: nvidia-device-plugin/templates/role-binding.yml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: nvdp-nvidia-device-plugin-role-binding
+  labels:
+    helm.sh/chart: nvidia-device-plugin-0.20.2
+    app.kubernetes.io/name: nvidia-device-plugin
+    app.kubernetes.io/instance: nvdp
+    app.kubernetes.io/version: "0.20.2"
+    app.kubernetes.io/managed-by: Helm
+subjects:
+  - kind: ServiceAccount
+    name: nvdp-nvidia-device-plugin-service-account
+    namespace: nvidia-device-plugin
+roleRef:
+  kind: ClusterRole
+  name: nvdp-nvidia-device-plugin-role
+  apiGroup: rbac.authorization.k8s.io
+
+---
+# Source: nvidia-device-plugin/templates/daemonset-device-plugin.yml
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: nvdp-nvidia-device-plugin
+  namespace: nvidia-device-plugin
+  labels:
+    helm.sh/chart: nvidia-device-plugin-0.20.2
+    app.kubernetes.io/name: nvidia-device-plugin
+    app.kubernetes.io/instance: nvdp
+    app.kubernetes.io/version: "0.20.2"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: nvidia-device-plugin
+      app.kubernetes.io/instance: nvdp
+  updateStrategy:
+    type: RollingUpdate
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: nvidia-device-plugin
+        app.kubernetes.io/instance: nvdp
+      annotations:
+        {}
+    spec:
+      priorityClassName: system-node-critical
+      securityContext:
+        {}
+      serviceAccountName: nvdp-nvidia-device-plugin-service-account
+      containers:
+      - image: nvcr.io/nvidia/k8s-device-plugin:v0.20.2@sha256:7673383d44a84bece724d9ca8feeadf4eee69cd46475fdff614cbbca6732d463
+        imagePullPolicy: IfNotPresent
+        name: nvidia-device-plugin-ctr
+        command: ["nvidia-device-plugin"]
+        env:
+          - name: DEVICE_LIST_STRATEGY
+            value: cdi-cri
+          - name: DEVICE_ID_STRATEGY
+            value: uuid
+          - name: NVIDIA_DRIVER_ROOT
+            value: /
+          - name: NVIDIA_CDI_HOOK_PATH
+            value: /usr/bin/nvidia-cdi-hook
+          - name: NVIDIA_VISIBLE_DEVICES
+            value: all
+          - name: NVIDIA_DRIVER_CAPABILITIES
+            value: compute,utility
+        securityContext:
+          privileged: true
+        volumeMounts:
+          - name: kubelet-device-plugins-dir
+            mountPath: /var/lib/kubelet/device-plugins
+          # We always mount the driver root at /driver-root in the container.
+          # This is required for CDI detection to work correctly.
+          - name: driver-root
+            mountPath: /driver-root
+            readOnly: true
+          - name: cdi-root
+            mountPath: /var/run/cdi
+      volumes:
+        - name: kubelet-device-plugins-dir
+          hostPath:
+            path: /var/lib/kubelet/device-plugins
+            type: Directory
+        - name: driver-root
+          hostPath:
+            path: /
+            type: Directory
+        - name: cdi-root
+          hostPath:
+            path: /var/run/cdi
+            type: DirectoryOrCreate
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - key: feature.node.kubernetes.io/pci-10de.present
+                operator: In
+                values:
+                - "true"
+            - matchExpressions:
+              - key: feature.node.kubernetes.io/cpu-model.vendor_id
+                operator: In
+                values:
+                - NVIDIA
+            - matchExpressions:
+              - key: nvidia.com/gpu.present
+                operator: In
+                values:
+                - "true"
+      tolerations:
+        - key: CriticalAddonsOnly
+          operator: Exists
+        - effect: NoSchedule
+          key: nvidia.com/gpu
+          operator: Exists
+
