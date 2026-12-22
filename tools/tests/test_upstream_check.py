@@ -72,6 +72,7 @@ patches:
 FIXTURE = {
     upstream_check.BOOTSTRAP: ('#!/usr/bin/env bash\nset -euo pipefail\n\n'
                                "K3S_VERSION='v1.37.2+k3s1'\nFLUX_VERSION='v2.10.0'\nGVISOR_VERSION='release-20261101.0'\n"
+                               "NVIDIA_TOOLKIT_VERSION='v1.20.3'\n"
                                "FLUX_COMPONENTS='source-controller,kustomize-controller'\n"),
     f'{upstream_check.FLUX_OVERLAY}/kustomization.yaml': FLUX_OVERLAY,
     upstream_check.K3S_UPGRADE_IMAGE: f'v1.37.2+k3s1 rancher/k3s-upgrade@{UPGRADE_DIGEST}\n',
@@ -180,6 +181,7 @@ class FakeUpstream:
             'fluxcd/flux2': [release('v2.11.0-rc.1', prerelease=True), release('v2.11.0', '2026-12-05'),
                              release('v2.10.9', '2026-12-04', draft=True), release('v2.10.1', '2026-11-20'), release(self.flux)],
             'google/gvisor': [release('release-20991231.0', '2099-12-31')],
+            'NVIDIA/nvidia-container-toolkit': [release('v1.20.3')],
             'cloudflare/cloudflared': [release('2026.10.7'), release('2026.9.0')],
             'rancher/system-upgrade-controller': [release('v0.21.0')],
             'traefik/traefik': [release('v3.7.21')],
@@ -230,7 +232,7 @@ class PinTests(unittest.TestCase):
     def test_the_repositorys_pins_can_be_read(self):
         # The one test of the repository itself: whatever its pins are, they read.
         pins = upstream_check.read_pins(ROOT)
-        self.assertTrue({'K3s', 'Flux', 'gVisor', 'cloudflared', 'System Upgrade Controller'}
+        self.assertTrue({'K3s', 'Flux', 'gVisor', 'NVIDIA Container Toolkit', 'cloudflared', 'System Upgrade Controller'}
                         <= {pin.component.name for pin in pins})
         for pin in pins:
             with self.subTest(pin=pin.label, path=pin.path):
@@ -247,6 +249,7 @@ class PinTests(unittest.TestCase):
                            'rancher/k3s-upgrade', 'v1.37.2-k3s1', UPGRADE_DIGEST),
                           ('Flux v2.10.0', upstream_check.BOOTSTRAP, 5, '', '', ''),
                           ('gVisor release-20261101.0', upstream_check.BOOTSTRAP, 6, '', '', ''),
+                          ('NVIDIA Container Toolkit v1.20.3', upstream_check.BOOTSTRAP, 7, '', '', ''),
                           ('cloudflared 2026.10.7', 'runtime/services/Dockerfile.tunnel', 2, '', '', ''),
                           ('cloudflared 2026.10.7', 'deploy/compose.yaml', 3,
                            'cloudflare/cloudflared', '2026.10.7', CLOUDFLARED_DIGEST),

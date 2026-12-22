@@ -504,7 +504,8 @@ python3 -c 'import os; assert "LIVEPEER_ENROLLMENT_TOKEN" not in os.environ; ass
     def test_pins_are_the_lines_that_upstream_check_reads(self):
         # Setting a pin again, as FLUX_COMPONENTS+=',helm-controller' would,
         # installs what tools/upstream-check.py does not check.
-        names = ('K3S_VERSION', 'FLUX_VERSION', 'FLUX_COMPONENTS', 'GVISOR_VERSION')
+        names = ('K3S_VERSION', 'FLUX_VERSION', 'FLUX_COMPONENTS', 'GVISOR_VERSION',
+                 'NVIDIA_TOOLKIT_VERSION', 'NVIDIA_TOOLKIT_SHA256')
         result = self.shell("printf '%s\\n' " + ' '.join(f'"${name}"' for name in names))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines(), [self.pinned(name) for name in names])
@@ -1004,6 +1005,8 @@ install_gvisor() {
   echo gvisor
 }
 install_flux() { echo flux; }
+install_nvidia_cdi_hook() { echo cdi-hook; }
+render_gpu_runtime() { echo gpu-runtime; }
 copy_templates() { :; }
 apply_flux() { echo controllers; }
 render_template() { :; }
@@ -1046,6 +1049,11 @@ upgrade_host_components "$root" "$fixture_node" v1.37.2+k3s1 "$image" "$repair_c
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('waiting for gVisor pods to drain', result.stderr)
         self.assertEqual(result.stdout, '')
+        for runtime_class in ('gvisor-gpu', 'gvisor-gpu-video'):
+            gpu_pod = json.dumps({'items': [{'spec': {'runtimeClassName': runtime_class}, 'status': {'phase': 'Running'}}]})
+            result = self.shell(task, str(self.root), node, image, gpu_pod, '', 'ready')
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('waiting for gVisor pods to drain', result.stderr)
         result = self.shell(task, str(self.root), node, image, '{"items":[]}', 'sandbox', 'ready')
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('waiting for host runsc tasks to stop', result.stderr)
@@ -1066,6 +1074,37 @@ upgrade_host_components "$root" "$fixture_node" v1.37.2+k3s1 "$image" "$repair_c
             'gvisor', 'flux', 'controllers', 'traefik', 'smoke', 'runtime', 'receipt',
         ])
         self.assertTrue(receipt.exists())
+
+        # GPU machines get this release's CDI hook and GPU handler settings,
+        # but only once a bootstrap run has added the handlers.
+        (self.root / 'state/gpu').write_text('1\n')
+        result = self.shell(task, str(self.root), node, image, '{"items":[]}', '', 'ready')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('cdi-hook', result.stdout)
+        config = self.root / 'k3s/agent/etc/containerd/config-v3.toml.tmpl'
+        config.parent.mkdir(parents=True)
+        config.write_text("[plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runsc-gpu]\n")
+        result = self.shell(task, str(self.root), node, image, '{"items":[]}', '', 'ready')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [
+            'gvisor', 'cdi-hook', 'gpu-runtime', 'flux', 'controllers', 'traefik', 'smoke', 'runtime', 'receipt',
+        ])
+        # An unreachable toolkit release keeps the installed hook and lets the update finish.
+        failing = task.replace('install_nvidia_cdi_hook() { echo cdi-hook; }',
+                               'install_nvidia_cdi_hook() { false; echo unreachable; }')
+        result = self.shell(failing, str(self.root), node, image, '{"items":[]}', '', 'ready')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [
+            'gvisor', 'gpu-runtime', 'flux', 'controllers', 'traefik', 'smoke', 'runtime', 'receipt',
+        ])
+        self.assertIn('warning: kept the installed nvidia-cdi-hook', result.stderr)
+        failing = task.replace('install_nvidia_cdi_hook() { echo cdi-hook; }',
+                               'install_nvidia_cdi_hook() { die "upstream checksum mismatch"; }')
+        result = self.shell(failing, str(self.root), node, image, '{"items":[]}', '', 'ready')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('warning: upstream checksum mismatch', result.stderr)
+        config.unlink()
+        (self.root / 'state/gpu').unlink()
 
         versions = {'flux_cli': 'v2.10.0', 'gvisor': 'release-fixture'}
         (receipt.parent / 'software.json').write_text(json.dumps(versions))
@@ -1170,6 +1209,416 @@ install_k3s
                                  str(record), str(PROJECT / 'lib/recovery.sh')], env=self.env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(record.read_text().strip(), 'v1.38.0+k3s1')
+
+
+class GPUTests(TempTest):
+    shell = ShellTests.shell
+    LIBRARIES = ('libcuda.so.1', 'libnvidia-ml.so.1', 'libnvidia-encode.so.1', 'libnvcuvid.so.1')
+    # Reads the fake host under $2; $1 is the installation.
+    FAKE_HOST = '''INSTALL_DIR="$1" HOST="$2"
+gpu_sys() { printf '%s' "$HOST/sys"; }
+gpu_dev() { printf '%s' "$HOST/dev"; }
+char_device() { [[ -e $1 ]]; }
+ldconfig() { cat "$HOST/ldconfig"; }
+dpkg-deb() { :; }
+'''
+
+    def host(self, version='580.196.07', libraries=None, gpu=True, bound=True, uvm=True,
+             nodes=('nvidiactl', 'nvidia-uvm', 'nvidia0'), virtual=False):
+        host = self.root / 'host'
+        shutil.rmtree(host, ignore_errors=True)
+        device = host / 'sys/bus/pci/devices/0000:00:03.0'
+        device.mkdir(parents=True)
+        (device / 'vendor').write_text('0x10de\n' if gpu else '0x1af4\n')
+        (device / 'class').write_text('0x030200\n')
+        if virtual:
+            (device / 'physfn').mkdir()
+        driver = host / 'sys/bus/pci/drivers/nvidia'
+        driver.mkdir(parents=True)
+        if bound:
+            (device / 'driver').symlink_to(driver)
+        if version:
+            (host / 'sys/module/nvidia').mkdir(parents=True)
+            (host / 'sys/module/nvidia/version').write_text(version + '\n')
+        if uvm:
+            (host / 'sys/module/nvidia_uvm').mkdir(parents=True)
+        (host / 'dev').mkdir()
+        for node in nodes:
+            (host / 'dev' / node).write_text('')
+        lib = host / 'lib'
+        lib.mkdir()
+        listing = ['8 libs found in cache `/etc/ld.so.cache\'']
+        for name, found in (libraries or dict.fromkeys(self.LIBRARIES, version)).items():
+            if found is None:
+                continue
+            (lib / (name[:-1] + found)).write_text('')
+            (lib / name).symlink_to(name[:-1] + found)
+            # A 32-bit build of another version comes first and is ignored.
+            listing.append(f'\t{name} (libc6) => /usr/lib32/{name[:-1]}1.0.0')
+            listing.append(f'\t{name} (libc6,x86-64) => {lib / name}')
+        (host / 'ldconfig').write_text('\n'.join(listing) + '\n')
+        return host
+
+    def check(self, **host):
+        return self.shell(self.FAKE_HOST + 'GPU_REQUEST=1\ncheck_gpu', str(self.root / 'install'), str(self.host(**host)))
+
+    def test_ready_host(self):
+        result = self.check()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('GPU ready: 1 NVIDIA GPU(s), driver 580.196.07, which gVisor release-', result.stderr)
+
+    def test_warns_about_nvidia_runtimes_outside_gvisor(self):
+        host = str(self.host())
+        result = self.shell(self.FAKE_HOST + 'GPU_REQUEST=1\ncheck_gpu', str(self.root / 'install'), host)
+        self.assertNotIn('nvidia-container-runtime', result.stderr)
+        for runtime in ('nvidia-container-runtime', 'nvidia-container-runtime.cdi', 'nvidia-container-runtime-experimental'):
+            result = self.shell(self.FAKE_HOST + f'GPU_REQUEST=1\n{runtime}() {{ :; }}\ncheck_gpu',
+                                str(self.root / 'install'), host)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(f'warning: {runtime} is installed, so K3s adds an nvidia handler', result.stderr)
+
+    def test_each_failure_says_what_to_fix(self):
+        matching = dict.fromkeys(self.LIBRARIES, '580.196.07')
+        for case, host, message in (
+            ('no GPU', {'gpu': False}, 'none is on the PCI bus'),
+            ('virtual function only', {'virtual': True}, 'none is on the PCI bus'),
+            ('module not loaded', {'version': None}, 'NVIDIA kernel module is not loaded; install the NVIDIA driver'),
+            ('not bound', {'bound': False}, 'no GPU uses the NVIDIA driver'),
+            ('libraries newer than the module', {'libraries': {**matching, 'libcuda.so.1': '580.200.01'}},
+             'libcuda.so.1 is from NVIDIA driver 580.200.01, but the loaded kernel module is 580.196.07; reboot'),
+            ('no NVML', {'libraries': {**matching, 'libnvidia-ml.so.1': None}},
+             'libnvidia-ml.so.1 is missing; install the user-space libraries of NVIDIA driver 580.196.07'),
+            ('no NVENC', {'libraries': {**matching, 'libnvidia-encode.so.1': None}},
+             'libnvidia-encode.so.1 is missing; install NVENC and NVDEC for driver 580.196.07 (on Ubuntu, '
+             'libnvidia-encode-580 and libnvidia-decode-580'),
+            ('old NVDEC', {'libraries': {**matching, 'libnvcuvid.so.1': '580.65.06'}},
+             'error: libnvcuvid.so.1 is from driver 580.65.06 but must match 580.196.07; install NVENC'),
+            ('unsupported driver', {'version': '580.196.06'},
+             'NVIDIA driver 580.196.06 is not supported by gVisor release-'),
+            ('no UVM', {'uvm': False}, 'nvidia-uvm kernel module is not loaded; run modprobe nvidia-uvm'),
+            ('no UVM node', {'nodes': ('nvidiactl', 'nvidia0')}, '/dev/nvidia-uvm is missing; run nvidia-modprobe -u -c 0'),
+            ('no GPU node', {'nodes': ('nvidiactl', 'nvidia-uvm', 'nvidia-modeset')},
+             'found 0 of 1 GPU device nodes'),
+        ):
+            with self.subTest(case):
+                result = self.check(**host)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(message, result.stderr)
+        result = self.check(bound=False)
+        self.assertIn('warning: GPU 0000:00:03.0 uses no driver, not the NVIDIA driver', result.stderr)
+        # An unsupported driver names the supported ones on its branch.
+        result = self.check(version='580.196.06')
+        self.assertRegex(result.stderr, r'\(branch 580: 580\.[0-9.]+(, 580\.[0-9.]+)*\)\n')
+        self.assertNotIn('535.', result.stderr)
+
+    def test_driver_versions_compare_as_runsc_does(self):
+        listing = self.root / 'gvisor/nvidia-drivers.json'
+        listing.parent.mkdir()
+        listing.write_text(json.dumps({'gvisor': 'release-fixture', 'nvidia_drivers': ['620.30', '580.65.06']}))
+        for version, supported in (('620.30', True), ('620.30.0', True), ('620.30.00', True), ('580.65.6', True),
+                                   ('580.65.07', False), ('580.65', False), ('620.3', False)):
+            with self.subTest(version):
+                result = self.shell('SCRIPT_DIR="$1"; gvisor_supports_driver "$2"', str(self.root), version)
+                self.assertEqual(result.returncode == 0, supported, result.stderr)
+
+    def test_flags_and_saved_choice(self):
+        result = self.shell('usage')
+        self.assertIn('--gpu', result.stdout)
+        self.assertIn('--no-gpu', result.stdout)
+        for args, request in ((['--gpu'], '1'), (['--no-gpu'], '0'), ([], ''), (['--gpu', '--no-gpu'], '0')):
+            result = self.shell('parse_args "$@"; printf %s "$GPU_REQUEST"', *args)
+            self.assertEqual(result.stdout, request, args)
+        installed = self.root / 'volumes/installed-software'
+        installed.mkdir(parents=True)
+        (self.root / 'state').mkdir()
+
+        def run(request, commands='apply_gpu_choice'):
+            result = self.shell(f'INSTALL_DIR="$1"; GPU_REQUEST="$2"\n{commands}', str(self.root), request)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result
+
+        def status():
+            # Not root here, so status reading goes on past the root check.
+            return self.shell('INSTALL_DIR="$1"; die() { :; }; managed_installation() { :; }; systemctl() { :; }; show_status',
+                              str(self.root)).stdout
+        self.assertNotEqual(self.shell('INSTALL_DIR="$1"; gpu_enabled', str(self.root)).returncode, 0)
+        self.assertIn('GPU support: off', status())
+        # The choice is saved when a run starts, so a rerun after a failure keeps it.
+        run('1')
+        self.assertEqual((self.root / 'state/gpu').read_text(), '1\n')
+        self.assertEqual((self.root / 'state/gpu').stat().st_mode & 0o777, 0o644)
+        self.assertIn('GPU support: on, but not offered to Control Center', status())
+        run('', 'gpu_enabled')
+        run('', 'apply_gpu_choice; record_host_features')
+        features = installed / 'host-features.json'
+        recorded = json.loads(features.read_text())
+        self.assertEqual(recorded['features'], {'telemetry': 1, 'gpu': 1})
+        self.assertIn('GPU support: on\n', status())
+        # A rerun whose GPU check failed keeps the choice but withdraws the feature.
+        run('', 'GPU_CHECK_FAILED=1; apply_gpu_choice; gpu_enabled')
+        self.assertEqual(json.loads(features.read_text()), {**recorded, 'features': {'telemetry': 1}})
+        run('', 'GPU_CHECK_FAILED=1; record_host_features')
+        self.assertEqual(json.loads(features.read_text())['features'], {'telemetry': 1})
+        self.assertIn('GPU support: on, but not offered', status())
+        run('', 'record_host_features')
+        recorded = json.loads(features.read_text())
+        self.assertEqual(recorded['features'], {'telemetry': 1, 'gpu': 1})
+        (self.root / 'state/gpu').write_text('')
+        self.assertIn('GPU support: off', status())
+        (self.root / 'state/gpu').write_text('1\n')
+        # Turning GPU support off forgets the choice and withdraws the feature at once.
+        run('0')
+        self.assertFalse((self.root / 'state/gpu').exists())
+        self.assertEqual(json.loads(features.read_text()), {**recorded, 'features': {'telemetry': 1}})
+        run('', 'apply_gpu_choice; ! gpu_enabled')
+        self.assertEqual(json.loads(features.read_text())['features'], {'telemetry': 1})
+
+    def test_credential_transitions_never_change_gpu_support(self):
+        installed = self.root / 'volumes/installed-software'
+        installed.mkdir(parents=True)
+        (self.root / 'state').mkdir()
+        (self.root / 'state/gpu').write_text('1\n')
+        features = installed / 'host-features.json'
+        recorded = {'recorded_at': '2026-12-22T00:00:00Z', 'features': {'telemetry': 1, 'gpu': 1}}
+        for failed in ('0', '1'):
+            features.write_text(json.dumps(recorded))
+            result = self.shell('''FAILED="$2"
+preflight() { GPU_CHECK_FAILED=$FAILED; }
+lock_installation() { :; }
+check_existing_installation() { :; }
+transition_credentials() { echo transition; }
+enroll_secrets() { :; }
+main --refresh-credentials --install-dir "$1"
+''', str(self.root), failed)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, 'transition\n')
+            self.assertEqual(json.loads(features.read_text()), recorded)
+            self.assertEqual((self.root / 'state/gpu').read_text(), '1\n')
+        # A saved choice whose first run failed before adding the handlers does
+        # not hold up a credential refresh: the GPU check only warns.
+        host = str(self.host(uvm=False))
+        result = self.shell(self.FAKE_HOST + 'CREDENTIAL_TRANSITION=refresh; ! gpu_turning_on; preflight_gpu',
+                            str(self.root), host)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('warning: the nvidia-uvm kernel module is not loaded', result.stderr)
+
+    def test_gpu_needs_more_free_disk(self):
+        base = '''INSTALL_DIR="$1/not-created"
+nproc() { echo 4; }
+awk() { if [[ "$*" == */proc/meminfo* ]]; then echo 8000000; else command awk "$@"; fi; }
+df() { printf 'Filesystem 1024-blocks Used Available Capacity Mounted-on\\n/dev/test 99999999 0 20971520 0 /\\n'; }
+'''
+        self.assertEqual(self.shell(base + 'check_resources', str(self.root)).returncode, 0)
+        result = self.shell(base + 'GPU_REQUEST=1; check_resources', str(self.root))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('at least 40 GiB free disk is required for GPU app images', result.stderr)
+        # A saved choice without the handlers, as after a failed first run, still needs the space.
+        (self.root / 'not-created/state').mkdir(parents=True)
+        (self.root / 'not-created/state/gpu').write_text('1\n')
+        self.assertNotEqual(self.shell(base + 'check_resources', str(self.root)).returncode, 0)
+        # Once the handlers are in place, app images fill the disk; later runs keep the usual minimum.
+        config = self.root / 'not-created/k3s/agent/etc/containerd/config-v3.toml.tmpl'
+        config.parent.mkdir(parents=True)
+        config.write_text("[plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runsc-gpu]\n")
+        for request in ('', '1'):
+            result = self.shell(base + f'GPU_REQUEST={request}; check_resources', str(self.root))
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_reruns_only_warn_about_gpu_problems(self):
+        install = self.root / 'install'
+        (install / 'state').mkdir(parents=True)
+        (install / 'state/gpu').write_text('1\n')
+        host = str(self.host(uvm=False))
+        # Until the handlers are in place, a saved choice is checked strictly.
+        result = self.shell(self.FAKE_HOST + 'preflight_gpu', str(install), host)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('error: the nvidia-uvm kernel module is not loaded', result.stderr)
+        self.assertIn('an earlier run turned GPU support on but did not finish; fix the error above, '
+                      'or rerun with --no-gpu', result.stderr)
+        config = install / 'k3s/agent/etc/containerd/config-v3.toml.tmpl'
+        config.parent.mkdir(parents=True)
+        config.write_text("[plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runsc-gpu]\n")
+        result = self.shell(self.FAKE_HOST + 'preflight_gpu; echo continued', str(install), host)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, 'continued\n')
+        self.assertIn('warning: the nvidia-uvm kernel module is not loaded', result.stderr)
+        self.assertIn('GPU apps cannot run on this host until the GPU check passes', result.stderr)
+        self.assertNotIn('error:', result.stderr)
+        result = self.shell(self.FAKE_HOST + 'preflight_gpu; gpu_enabled && ! gpu_offered', str(install), host)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # Asking for GPU support again checks strictly.
+        result = self.shell(self.FAKE_HOST + 'GPU_REQUEST=1; preflight_gpu; echo continued', str(install), host)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('error: the nvidia-uvm kernel module is not loaded', result.stderr)
+        result = self.shell(self.FAKE_HOST + 'preflight_gpu', str(install), str(self.host()))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('warning', result.stderr)
+
+    def test_no_gpu_waits_for_gpu_pods(self):
+        config = self.root / 'k3s/agent/etc/containerd/config-v3.toml.tmpl'
+        config.parent.mkdir(parents=True)
+        config.write_text(f'cni_conf_dir = "{self.root}/config/gvisor-cni"\n'
+                          "[plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runsc-gpu]\n")
+        pods = json.dumps({'items': [
+            {'metadata': {'namespace': 'livepeer-apps', 'name': 'gpu-app'},
+             'spec': {'runtimeClassName': 'gvisor-gpu-video'}, 'status': {'phase': 'Running'}},
+            {'metadata': {'namespace': 'livepeer-apps', 'name': 'done'},
+             'spec': {'runtimeClassName': 'gvisor-gpu'}, 'status': {'phase': 'Succeeded'}},
+            {'metadata': {'namespace': 'livepeer-apps', 'name': 'cpu-app'},
+             'spec': {'runtimeClassName': 'gvisor'}, 'status': {'phase': 'Running'}}]})
+        commands = '''INSTALL_DIR="$1"; GPU_REQUEST=0
+systemctl() { [[ "$*" == "is-active --quiet $UNIT" ]]; }
+kube() { [[ "$*" == 'get pods -A -o json' ]] && printf '%s' "$PODS"; }
+render_template() { echo rendered; exit 0; }
+write_host_configuration
+'''
+        self.env['PODS'] = pods
+        result = self.shell(commands, str(self.root))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('GPU Pods still run (livepeer-apps/gpu-app); stop their apps, then rerun with --no-gpu', result.stderr)
+        self.assertNotIn('rendered', result.stdout)
+        # Refused before it forgets the choice or withdraws the feature.
+        (self.root / 'state').mkdir()
+        (self.root / 'state/gpu').write_text('1\n')
+        features = self.root / 'volumes/installed-software/host-features.json'
+        features.parent.mkdir(parents=True)
+        features.write_text(json.dumps({'recorded_at': '2026-12-22T00:00:00Z', 'features': {'telemetry': 1, 'gpu': 1}}))
+        result = self.shell(commands.replace('write_host_configuration', 'apply_gpu_choice'), str(self.root))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('GPU Pods still run (livepeer-apps/gpu-app)', result.stderr)
+        self.assertEqual((self.root / 'state/gpu').read_text(), '1\n')
+        self.assertEqual(json.loads(features.read_text())['features'], {'telemetry': 1, 'gpu': 1})
+        self.env['PODS'] = json.dumps({'items': json.loads(pods)['items'][1:]})
+        result = self.shell(commands, str(self.root))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, 'rendered\n')
+        result = self.shell(commands.replace("printf '%s' \"$PODS\"", 'false'), str(self.root))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('cannot list Pods to check that no GPU Pods run', result.stderr)
+        # Without K3s running no Pod runs, so a host whose K3s fails can still turn GPUs off.
+        self.env['PODS'] = pods
+        result = self.shell(commands.replace('systemctl() { [[', 'systemctl() { ! [['), str(self.root))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, 'rendered\n')
+
+    def test_gpu_flags_do_not_combine_with_credential_transitions(self):
+        for transition in ('--refresh-credentials', '--reenroll'):
+            for flag in ('--gpu', '--no-gpu'):
+                result = self.shell('parse_args "$@"', transition, flag)
+                self.assertEqual(result.returncode, 1, (transition, flag))
+                self.assertIn('--gpu and --no-gpu apply to installation runs', result.stderr)
+
+    def test_host_updates_render_gpu_settings_without_a_configuration_url(self):
+        (self.root / 'config').mkdir()
+        result = self.shell('unset CONFIG_URL; INSTALL_DIR="$1"; NODE_ID=n; render_gpu_runtime', str(self.root))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.root / 'config/runsc-gpu.toml').exists())
+
+    def test_gpu_pods_keep_the_gvisor_network(self):
+        policy = (PROJECT / 'manifests/runtimeclass.yaml').read_text()
+        self.assertIn("object.spec.runtimeClassName in ['gvisor', 'gvisor-gpu', 'gvisor-gpu-video']", policy)
+        self.assertIn("!object.spec.hostNetwork", policy)
+
+    def test_hint_names_the_flag_only_for_gpu_hosts(self):
+        for gpu, request, hint in ((True, '', True), (False, '', False), (True, '0', False)):
+            result = self.shell(self.FAKE_HOST + f'GPU_REQUEST={request}; preflight_gpu', str(self.root / 'install'),
+                                str(self.host(gpu=gpu)))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual('rerun with --gpu' in result.stderr, hint, (gpu, request))
+
+    def test_handlers_follow_the_choice(self):
+        config = self.root / 'k3s/agent/etc/containerd/config-v3.toml.tmpl'
+        config.parent.mkdir(parents=True)
+        (self.root / 'config').mkdir()
+        render = 'INSTALL_DIR="$1"; GPU_REQUEST="$2"; NODE_ID=n; CONFIG_URL=u; render_containerd_config "$3"'
+        self.assertEqual(self.shell(render, str(self.root), '0', str(config)).returncode, 0)
+        base = config.read_text()
+        self.assertNotIn('runsc-gpu', base)
+        self.assertFalse((self.root / 'config/runsc-gpu.toml').exists())
+        result = self.shell(render, str(self.root), '1', str(config))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        template = config.read_text()
+        self.assertTrue(template.startswith(base))
+        for handler, capabilities in (('runsc-gpu', 'compute,utility'), ('runsc-gpu-video', 'compute,utility,video')):
+            self.assertIn(f'runtimes.{handler}]\n  runtime_type = "io.containerd.runsc.v1"\n'
+                          f'  cni_conf_dir = "{self.root}/config/gvisor-cni"\n', template)
+            self.assertIn(f'ConfigPath = "{self.root}/config/{handler}.toml"', template)
+            runsc = (self.root / f'config/{handler}.toml').read_text()
+            self.assertIn(f'binary_name = "{self.root}/bin/runsc"', runsc)
+            self.assertIn('nvproxy = "true"', runsc)
+            self.assertIn(f'nvproxy-allowed-driver-capabilities = "{capabilities}"\n', runsc)
+        self.assertEqual([p.name for p in config.parent.iterdir()], [config.name])
+        (self.root / 'bin').mkdir()
+        (self.root / 'bin/nvidia-cdi-hook').write_text('')
+        (self.root / 'download/nvidia-toolkit/v1.20.3').mkdir(parents=True)
+        (self.root / 'download/gvisor').mkdir()
+        self.assertEqual(self.shell('INSTALL_DIR="$1"; remove_gpu_runtime', str(self.root)).returncode, 0)
+        self.assertEqual(list((self.root / 'config').iterdir()), [])
+        self.assertFalse((self.root / 'bin/nvidia-cdi-hook').exists())
+        self.assertEqual([p.name for p in (self.root / 'download').iterdir()], ['gvisor'])
+
+    @unittest.skipUnless(shutil.which('dpkg-deb'), 'dpkg-deb builds the fixture packages')
+    def test_cdi_hook_comes_from_the_pinned_toolkit_release(self):
+        packages = self.root / 'release/release-v1.20.3-stable/packages/ubuntu18.04/amd64'
+        packages.mkdir(parents=True)
+        for package, hook in (('nvidia-container-toolkit-base', b'#!/bin/sh\necho hook\n'),
+                              ('nvidia-container-toolkit', b'#!/bin/sh\necho other\n')):
+            tree = self.root / package
+            (tree / 'DEBIAN').mkdir(parents=True)
+            (tree / 'DEBIAN/control').write_text(f'Package: {package}\nVersion: 1.20.3-1\nArchitecture: amd64\n'
+                                                 'Maintainer: Fixture <fixture@example.invalid>\nDescription: fixture\n')
+            (tree / 'usr/bin').mkdir(parents=True)
+            (tree / 'usr/bin/nvidia-cdi-hook').write_bytes(hook)
+            subprocess.run(['dpkg-deb', '--root-owner-group', '--build', str(tree),
+                            str(packages / f'{package}_1.20.3-1_amd64.deb')], check=True, capture_output=True)
+        archive = self.root / 'toolkit.tar.gz'
+        subprocess.run(['tar', '-czf', str(archive), '-C', str(self.root / 'release'), 'release-v1.20.3-stable'],
+                       check=True)
+        install = self.root / 'install'
+        (install / 'bin').mkdir(parents=True)
+        commands = '''INSTALL_DIR="$1"; NVIDIA_TOOLKIT_SHA256="$2"
+download() {
+  [[ $1 == https://github.com/NVIDIA/nvidia-container-toolkit/releases/download/v1.20.3/nvidia-container-toolkit_1.20.3_deb_amd64.tar.gz ]]
+  cp "$3" "$2"
+}
+install_nvidia_cdi_hook
+'''
+        commands = commands.replace('"$3"', '"$ARCHIVE"')
+        empty = self.root / 'empty.tar.gz'
+        subprocess.run(['tar', '-czf', str(empty), '-C', str(self.root), 'release/release-v1.20.3-stable/packages/ubuntu18.04'],
+                       check=True)
+        self.env['ARCHIVE'] = str(empty)
+        # An older release's cache goes once a newer hook is installed.
+        (install / 'download/nvidia-toolkit/v1.20.2').mkdir(parents=True)
+        (packages / 'nvidia-container-toolkit-base_1.20.3-1_amd64.deb').rename(self.root / 'aside.deb')
+        subprocess.run(['tar', '-czf', str(empty), '-C', str(self.root / 'release'), 'release-v1.20.3-stable'], check=True)
+        result = self.shell(commands, str(install), hashlib.sha256(empty.read_bytes()).hexdigest())
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('lacks an amd64 base package with nvidia-cdi-hook', result.stderr)
+        self.assertEqual(list((install / 'download/nvidia-toolkit/v1.20.3').glob('extract.*')), [])
+        (self.root / 'aside.deb').rename(packages / 'nvidia-container-toolkit-base_1.20.3-1_amd64.deb')
+        self.env['ARCHIVE'] = str(archive)
+        result = self.shell(commands, str(install), '0' * 64)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('upstream checksum mismatch', result.stderr)
+        self.assertFalse((install / 'bin/nvidia-cdi-hook').exists())
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        result = self.shell(commands, str(install), digest)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        hook = install / 'bin/nvidia-cdi-hook'
+        self.assertEqual(hook.read_bytes(), b'#!/bin/sh\necho hook\n')
+        self.assertEqual(hook.stat().st_mode & 0o777, 0o755)
+        cache = install / 'download/nvidia-toolkit/v1.20.3'
+        self.assertEqual([p.name for p in cache.parent.iterdir()], ['v1.20.3'])
+        self.assertEqual((cache / 'checksums.txt').read_text(), f'{digest}  nvidia-container-toolkit_1.20.3_deb_amd64.tar.gz\n')
+        self.assertEqual(list(cache.glob('extract.*')), [])
+
+    def test_host_updates_carry_every_script_and_gpu_setting(self):
+        sourced = set(re.findall(r'^source "\$SCRIPT_DIR/(lib/[a-z-]+\.sh)"$', SCRIPT.read_text(), re.M))
+        self.assertIn('lib/gpu.sh', sourced)
+        dockerfile = (PROJECT / 'Dockerfile').read_text()
+        listed = re.search(r'tar -cf /host-components\.tar -C runtime ((?:\\\n|[^\n])+)', dockerfile)[1].split()
+        self.assertLessEqual(sourced | {'config/runsc-gpu.toml', 'config/runsc-gpu-video.toml'}, set(listed))
 
 
 class FirewallTests(TempTest):

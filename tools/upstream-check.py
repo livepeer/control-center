@@ -376,6 +376,12 @@ COMPONENTS = (
               (Location(BOOTSTRAP, r"^GVISOR_VERSION='([^']+)'$"),), calendar=True,
               together=('runtime/gvisor/nvidia-drivers.json',),
               note='gVisor publishes no security advisories; only its release notes show security fixes.'),
+    # GPU machines run only its nvidia-cdi-hook, from the archive whose SHA-256
+    # NVIDIA_TOOLKIT_SHA256 pins beside the version.
+    Component('NVIDIA Container Toolkit', 'NVIDIA/nvidia-container-toolkit',
+              ('github.com/NVIDIA/nvidia-container-toolkit',),
+              (Location(BOOTSTRAP, r"^NVIDIA_TOOLKIT_VERSION='([^']+)'$"),),
+              note='Update NVIDIA_TOOLKIT_SHA256 with it; tools/nvidia-toolkit-pin.py checks the pair.'),
     Component('cloudflared', 'cloudflare/cloudflared', ('github.com/cloudflare/cloudflared',),
               (Location('runtime/services/Dockerfile.tunnel',
                         r'/cloudflare/cloudflared/releases/download/([^/\s]+)/cloudflared-linux-amd64'),

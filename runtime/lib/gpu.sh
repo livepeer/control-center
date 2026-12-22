@@ -1,0 +1,287 @@
+#!/usr/bin/env bash
+# NVIDIA GPU support. Sourced by bootstrap-livepeer.sh.
+#
+# Operators install and hold the NVIDIA driver. Runtime checks it and sets up
+# the sandbox: GPU apps run under gVisor's nvproxy, which accepts only the
+# driver versions listed for its release in gvisor/nvidia-drivers.json.
+
+# gpu_enabled reports whether this run sets up GPU support: --gpu or --no-gpu,
+# else the choice an earlier run saved.
+gpu_enabled() {
+  case ${GPU_REQUEST:-} in
+    1) return 0 ;;
+    0) return 1 ;;
+  esac
+  gpu_saved
+}
+
+gpu_saved() { [[ -f "$INSTALL_DIR/state/gpu" && "$(cat -- "$INSTALL_DIR/state/gpu")" == 1 ]]; }
+
+# gpu_handlers_present reports whether containerd already has the GPU handlers.
+gpu_handlers_present() {
+  local config="$INSTALL_DIR/k3s/agent/etc/containerd/config-v3.toml.tmpl"
+  [[ -f $config ]] && grep -Fq '.runtimes.runsc-gpu]' "$config"
+}
+
+# gpu_turning_on reports whether this run adds the GPU handlers, where the
+# stricter checks apply. Later runs of a GPU host, and credential refreshes and
+# re-enrollments, which never add them, only warn about GPU problems.
+gpu_turning_on() { [[ -z ${CREDENTIAL_TRANSITION:-} ]] && gpu_enabled && ! gpu_handlers_present; }
+
+# GPU_CHECK_FAILED is 1 when this run's GPU check only warned; the run then
+# withdraws the gpu host feature.
+GPU_CHECK_FAILED=0
+
+# preflight_gpu runs the GPU check, as a warning for a host that already
+# offers GPUs unless --gpu asks for it again.
+preflight_gpu() {
+  if [[ ${GPU_REQUEST:-} == 1 ]]; then
+    check_gpu
+  elif gpu_turning_on; then
+    # An earlier --gpu run saved the choice but stopped before adding the handlers.
+    if ! (die() { log "error: $*"; exit 1; }; check_gpu); then
+      die 'an earlier run turned GPU support on but did not finish; fix the error above, or rerun with --no-gpu'
+    fi
+  elif gpu_enabled; then
+    # A subshell, so that a failed check ends only the check.
+    if ! (die() { log "warning: $*"; exit 1; }; check_gpu); then
+      GPU_CHECK_FAILED=1
+      log 'warning: GPU apps cannot run on this host until the GPU check passes; fix the warning above, or rerun with --no-gpu'
+    fi
+  elif [[ -z ${GPU_REQUEST:-} ]]; then
+    gpu_hint
+  fi
+}
+
+# gpu_offered reports whether this run records the gpu host feature.
+gpu_offered() { gpu_enabled && (( ! GPU_CHECK_FAILED )); }
+
+# Tests replace these to read a fake host.
+gpu_sys() { printf '/sys'; }
+gpu_dev() { printf '/dev'; }
+char_device() { [[ -c $1 ]]; }
+
+# nvidia_gpus prints the PCI address of each NVIDIA display or 3D controller,
+# leaving out SR-IOV virtual functions, as Runtime's GPU report does.
+nvidia_gpus() {
+  local device vendor class
+  for device in "$(gpu_sys)"/bus/pci/devices/*; do
+    [[ -r $device/vendor && -r $device/class && ! -e $device/physfn ]] || continue
+    read -r vendor < "$device/vendor" || continue
+    read -r class < "$device/class" || continue
+    if [[ $vendor == 0x10de && ( $class == 0x0300* || $class == 0x0302* ) ]]; then
+      printf '%s\n' "${device##*/}"
+    fi
+  done
+}
+
+# nvidia_library_version prints the version of the x86-64 library that the
+# dynamic linker loads for a name such as libcuda.so.1.
+nvidia_library_version() {
+  local path name prefix="${1%.1}." version
+  # Read the whole listing: stopping early would fail ldconfig under pipefail.
+  path=$(ldconfig -p | awk -v name="$1" '$1 == name && /x86-64/ && !found {print $NF; found = 1}')
+  [[ -n $path ]] || return 1
+  name=$(readlink -f -- "$path") || return 1
+  name=${name##*/}
+  [[ $name == "$prefix"* ]] || return 1
+  version=${name#"$prefix"}
+  [[ $version =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || return 1
+  printf '%s\n' "$version"
+}
+
+# gvisor_supports_driver compares versions as runsc does, a missing patch
+# counting as 0.
+gvisor_supports_driver() {
+  jq -e --arg version "$1" '
+    def parts: split(".") | map(tonumber) | (. + [0])[0:3];
+    ($version | parts) as $want | any(.nvidia_drivers[]; parts == $want)
+  ' "$SCRIPT_DIR/gvisor/nvidia-drivers.json" >/dev/null
+}
+
+# check_gpu is the read-only GPU readiness check. Each failure says what to
+# fix; it never installs or loads anything.
+check_gpu() {
+  local sys dev tool address driver bound=0 version library found nodes=0 node branch supported
+  local -a gpus
+  sys=$(gpu_sys)
+  dev=$(gpu_dev)
+  for tool in dpkg-deb ldconfig; do
+    command -v "$tool" >/dev/null || die "missing command: $tool; GPU support needs it"
+  done
+  # K3s adds a containerd handler for each NVIDIA runtime it finds, and those
+  # run Pods outside gVisor. The app policy rejects them, but they need not exist.
+  for tool in nvidia-container-runtime nvidia-container-runtime.cdi nvidia-container-runtime-experimental \
+    /usr/local/nvidia/toolkit/nvidia-container-runtime /usr/local/nvidia/toolkit/nvidia-container-runtime.cdi \
+    /usr/local/nvidia/toolkit/nvidia-container-runtime-experimental; do
+    if command -v "$tool" >/dev/null; then
+      log "warning: $tool is installed, so K3s adds an nvidia handler that runs Pods outside gVisor; Runtime needs none of NVIDIA's container toolkit packages, so remove them"
+      break
+    fi
+  done
+  mapfile -t gpus < <(nvidia_gpus)
+  (( ${#gpus[@]} )) || die 'GPU support needs an NVIDIA GPU, and none is on the PCI bus'
+  [[ -r $sys/module/nvidia/version ]] ||
+    die 'the NVIDIA kernel module is not loaded; install the NVIDIA driver, then reboot or run modprobe nvidia'
+  for address in "${gpus[@]}"; do
+    driver=$(readlink -- "$sys/bus/pci/devices/$address/driver") || driver=''
+    driver=${driver##*/}
+    if [[ $driver == nvidia ]]; then
+      bound=$((bound + 1))
+    else
+      log "warning: GPU $address uses ${driver:-no} driver, not the NVIDIA driver, so apps cannot use it"
+    fi
+  done
+  (( bound )) || die 'no GPU uses the NVIDIA driver; unbind other drivers such as nouveau or vfio-pci and reboot'
+  read -r version < "$sys/module/nvidia/version" || version=''
+  [[ $version =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || die "cannot read the NVIDIA driver version from $sys/module/nvidia/version"
+  branch=${version%%.*}
+  for library in libcuda.so.1 libnvidia-ml.so.1; do
+    found=$(nvidia_library_version "$library") ||
+      die "$library is missing; install the user-space libraries of NVIDIA driver $version"
+    [[ $found == "$version" ]] ||
+      die "$library is from NVIDIA driver $found, but the loaded kernel module is $version; reboot to load the installed driver"
+  done
+  # The video handler offers NVENC and NVDEC, which these libraries provide.
+  for library in libnvidia-encode.so.1 libnvcuvid.so.1; do
+    found=$(nvidia_library_version "$library") || found=''
+    [[ $found == "$version" ]] && continue
+    if [[ -n $found ]]; then found="is from driver $found but must match $version"; else found='is missing'; fi
+    die "$library $found; install NVENC and NVDEC for driver $version (on Ubuntu, libnvidia-encode-$branch and libnvidia-decode-$branch, with -server for server drivers)"
+  done
+  jq -e --arg gvisor "$GVISOR_VERSION" '.gvisor == $gvisor' "$SCRIPT_DIR/gvisor/nvidia-drivers.json" >/dev/null ||
+    die "the bundled NVIDIA driver list is not for gVisor $GVISOR_VERSION; use a complete bootstrap release"
+  if ! gvisor_supports_driver "$version"; then
+    supported=$(jq -r --arg branch "$branch." '[.nvidia_drivers[] | select(startswith($branch))] | join(", ")' \
+      "$SCRIPT_DIR/gvisor/nvidia-drivers.json")
+    die "NVIDIA driver $version is not supported by gVisor $GVISOR_VERSION, which runs apps; install and hold a supported driver${supported:+ (branch $branch: $supported)}"
+  fi
+  [[ -d $sys/module/nvidia_uvm ]] ||
+    die 'the nvidia-uvm kernel module is not loaded; run modprobe nvidia-uvm and list it in /etc/modules-load.d so it loads at boot'
+  for node in nvidiactl nvidia-uvm; do
+    char_device "$dev/$node" || die "$dev/$node is missing; run nvidia-modprobe -u -c 0 as root to create the NVIDIA device nodes"
+  done
+  for node in "$dev"/nvidia[0-9]*; do
+    if [[ ${node##*/} =~ ^nvidia[0-9]+$ ]] && char_device "$node"; then nodes=$((nodes + 1)); fi
+  done
+  (( nodes >= bound )) ||
+    die "found $nodes of $bound GPU device nodes ($dev/nvidiaN); run nvidia-smi as root once to create them"
+  log "GPU ready: $bound NVIDIA GPU(s), driver $version, which gVisor $GVISOR_VERSION supports."
+}
+
+# gpu_hint points operators at --gpu when a host has a GPU it does not offer.
+gpu_hint() {
+  [[ -n $(nvidia_gpus) ]] || return 0
+  log 'This host has an NVIDIA GPU. To let apps use it, rerun with --gpu; see the GPU section of the Runtime README.'
+}
+
+# apply_gpu_choice runs before an installation run changes anything. It saves
+# --gpu or --no-gpu for reruns and host updates. Turning GPU support off, or a
+# failed GPU check, withdraws the gpu host feature at once, so Control Center
+# stops delivering GPU workloads; record_host_features adds it back after a
+# run that offers GPUs succeeds.
+apply_gpu_choice() {
+  if gpu_enabled; then
+    printf '1\n' | atomic_write "$INSTALL_DIR/state/gpu" 0644
+  else
+    # Refuse before forgetting anything, so a refused --no-gpu changes nothing.
+    if gpu_handlers_present; then require_no_gpu_pods; fi
+    rm -f -- "$INSTALL_DIR/state/gpu"
+  fi
+  gpu_offered || withdraw_gpu_feature
+}
+
+withdraw_gpu_feature() {
+  local record="$INSTALL_DIR/volumes/installed-software/host-features.json" updated
+  [[ -f $record ]] || return 0
+  updated=$(jq -ec 'select(.features.gpu != null) | del(.features.gpu)' "$record") || return 0
+  atomic_write "$record" 0644 <<< "$updated"
+}
+
+# gpu_status describes GPU support for --status.
+gpu_status() {
+  if ! gpu_saved; then
+    printf 'off'
+  elif jq -e '.features.gpu >= 1' "$INSTALL_DIR/volumes/installed-software/host-features.json" >/dev/null 2>&1; then
+    printf 'on'
+  else
+    printf 'on, but not offered to Control Center until an installation run passes the GPU check and finishes'
+  fi
+}
+
+# require_no_gpu_pods stops --no-gpu from removing the handlers under GPU Pods.
+# Without K3s running, no Pod runs, and a host that cannot start K3s can still
+# turn GPU support off.
+require_no_gpu_pods() {
+  local running
+  systemctl is-active --quiet "$UNIT" || return 0
+  running=$(kube get pods -A -o json | jq -r '[.items[] |
+    select(.spec.runtimeClassName | IN("gvisor-gpu", "gvisor-gpu-video")) |
+    select(.status.phase != "Failed" and .status.phase != "Succeeded") |
+    .metadata.namespace + "/" + .metadata.name] | join(", ")') ||
+    die 'cannot list Pods to check that no GPU Pods run; start K3s, then rerun with --no-gpu'
+  [[ -z $running ]] ||
+    die "GPU Pods still run ($running); stop their apps, then rerun with --no-gpu"
+}
+
+# The GPU handlers share runsc and the gVisor network with the gvisor class and
+# turn nvproxy on. runsc reads these files whenever a sandbox starts, so they
+# change without a K3s restart.
+render_gpu_runtime() {
+  # Host updates have no configuration URL, and these files do not use it.
+  CONFIG_URL='' render_template "$SCRIPT_DIR/config/runsc-gpu.toml" "$INSTALL_DIR/config/runsc-gpu.toml"
+  CONFIG_URL='' render_template "$SCRIPT_DIR/config/runsc-gpu-video.toml" "$INSTALL_DIR/config/runsc-gpu-video.toml"
+}
+
+remove_gpu_runtime() {
+  rm -f -- "$INSTALL_DIR/config/runsc-gpu.toml" "$INSTALL_DIR/config/runsc-gpu-video.toml" "$INSTALL_DIR/bin/nvidia-cdi-hook"
+  rm -rf -- "$INSTALL_DIR/download/nvidia-toolkit"
+}
+
+# install_nvidia_cdi_hook installs the hook that the device plugin's CDI specs
+# run when a GPU container starts. Only that binary is taken from NVIDIA's
+# toolkit release: installing the toolkit's packages would also make K3s add
+# an nvidia containerd handler outside gVisor.
+install_nvidia_cdi_hook() {
+  local release cache archive staged
+  archive="nvidia-container-toolkit_${NVIDIA_TOOLKIT_VERSION#v}_deb_amd64.tar.gz"
+  release="https://github.com/NVIDIA/nvidia-container-toolkit/releases/download/$NVIDIA_TOOLKIT_VERSION"
+  cache="$INSTALL_DIR/download/nvidia-toolkit/$NVIDIA_TOOLKIT_VERSION"
+  install -d -m 0700 "$INSTALL_DIR/download/nvidia-toolkit" "$cache"
+  printf '%s  %s\n' "$NVIDIA_TOOLKIT_SHA256" "$archive" | atomic_write "$cache/checksums.txt"
+  verified_asset "$release/$archive" "$cache/$archive" 256 "$cache/checksums.txt"
+  staged=$(mktemp -d "$cache/extract.XXXXXX")
+  if ! extract_cdi_hook "$cache/$archive" "$staged"; then
+    rm -rf -- "$staged"
+    die 'the NVIDIA container toolkit release lacks an amd64 base package with nvidia-cdi-hook'
+  fi
+  atomic_binary "$staged/usr/bin/nvidia-cdi-hook" "$INSTALL_DIR/bin/nvidia-cdi-hook"
+  rm -rf -- "$staged"
+  # Nothing runs from an older release's archive once the hook is replaced.
+  find "$INSTALL_DIR/download/nvidia-toolkit" -mindepth 1 -maxdepth 1 ! -name "$NVIDIA_TOOLKIT_VERSION" -exec rm -rf -- {} +
+}
+
+# update_gpu_runtime refreshes a GPU host's hook and handler settings during a
+# host update. A failed download keeps the installed hook, so GitHub being
+# unreachable does not hold up the gVisor and Flux updates.
+update_gpu_runtime() {
+  local status
+  gpu_enabled && gpu_handlers_present || return 0
+  set +e
+  (set -e; die() { log "warning: $*"; exit 1; }; install_nvidia_cdi_hook)
+  status=$?
+  set -e
+  (( status == 0 )) || log 'warning: kept the installed nvidia-cdi-hook; the next host update tries again'
+  render_gpu_runtime
+}
+
+# extract_cdi_hook extracts usr/bin/nvidia-cdi-hook from the release archive's
+# base package into a directory. Errors return, so the caller cleans up.
+extract_cdi_hook() {
+  local -a packages
+  tar -xzf "$1" -C "$2" --no-same-owner --wildcards '*/nvidia-container-toolkit-base_*_amd64.deb' || return 1
+  mapfile -t packages < <(find "$2" -type f -name 'nvidia-container-toolkit-base_*_amd64.deb')
+  (( ${#packages[@]} == 1 )) || return 1
+  dpkg-deb --fsys-tarfile "${packages[0]}" | tar -x -C "$2" --no-same-owner ./usr/bin/nvidia-cdi-hook || return 1
+  [[ -f $2/usr/bin/nvidia-cdi-hook && ! -L $2/usr/bin/nvidia-cdi-hook ]]
+}

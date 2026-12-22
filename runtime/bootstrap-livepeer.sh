@@ -12,11 +12,18 @@ FLUX_VERSION='v2.10.1'
 # The Flux controllers that apply_flux installs; tools/upstream-check.py reads this list.
 FLUX_COMPONENTS='source-controller,kustomize-controller'
 GVISOR_VERSION='release-20261207.2'
+# NVIDIA's container toolkit release that supplies the CDI hook on GPU machines.
+# Its checksum list names the archive under a directory, so the archive's
+# SHA-256 is pinned here instead.
+NVIDIA_TOOLKIT_VERSION='v1.20.3'
+NVIDIA_TOOLKIT_SHA256='59bd786c3d22f1ec03d8ce05c1f2df15022a547c27aaedee1e0aec93753aa690'
 INSTALL_DIR='/opt/livepeer'
 CHECK_ONLY=0
 STATUS_ONLY=0
 CREDENTIAL_TRANSITION=''
 UPGRADE_RUNTIME=0
+# 1 for --gpu, 0 for --no-gpu; empty keeps the choice an earlier run saved.
+GPU_REQUEST=''
 UNIT='livepeer-k3s.service'
 case "${BASH_SOURCE[0]}" in */*) SCRIPT_DIR=${BASH_SOURCE[0]%/*} ;; *) SCRIPT_DIR=. ;; esac
 SCRIPT_DIR=$(cd -- "$SCRIPT_DIR" && pwd -P)
@@ -28,13 +35,15 @@ source "$SCRIPT_DIR/lib/recovery.sh"
 source "$SCRIPT_DIR/lib/components.sh"
 # shellcheck source=lib/credentials.sh
 source "$SCRIPT_DIR/lib/credentials.sh"
+# shellcheck source=lib/gpu.sh
+source "$SCRIPT_DIR/lib/gpu.sh"
 
 log() { printf '%s\n' "$*" >&2; }
 die() { log "error: $*"; exit 1; }
 
 usage() {
   cat <<'EOF'
-Usage: bootstrap-livepeer.sh [--install-dir /opt/livepeer] [--check-only]
+Usage: bootstrap-livepeer.sh [--install-dir /opt/livepeer] [--check-only] [--gpu | --no-gpu]
 
 Enroll with the configured Livepeer API and install K3s, gVisor, Flux,
 system-upgrade-controller, and the offchain Livepeer Node orchestrator.
@@ -49,6 +58,8 @@ The API must be reachable from this host and its pods.
   --refresh-credentials  Refresh via a fresh enrollment token and HTTPS, preserving identity.
   --reenroll           Enroll a removed installation as a new lifetime; retain data.
   --upgrade-runtime    Switch to this release's Runtime image instead of the saved one.
+  --gpu               Let apps use this host's NVIDIA GPUs; reruns keep the choice.
+  --no-gpu            Stop offering GPUs to apps.
   -h, --help          Show this help without requiring root.
 
 Requires Debian/Ubuntu amd64, systemd, 2 CPUs, 4 GiB RAM,
@@ -67,10 +78,14 @@ parse_args() {
       --refresh-credentials) CREDENTIAL_TRANSITION=refresh; shift ;;
       --reenroll) CREDENTIAL_TRANSITION=reenroll; shift ;;
       --upgrade-runtime) UPGRADE_RUNTIME=1; shift ;;
+      --gpu) GPU_REQUEST=1; shift ;;
+      --no-gpu) GPU_REQUEST=0; shift ;;
       -h|--help) usage; exit 0 ;;
       *) die "unknown argument: $1" ;;
     esac
   done
+  [[ -z $CREDENTIAL_TRANSITION || -z $GPU_REQUEST ]] ||
+    die '--gpu and --no-gpu apply to installation runs; rerun without --refresh-credentials or --reenroll to change GPU support'
   [[ "$INSTALL_DIR" =~ ^/[a-zA-Z0-9_./-]+$ && "$INSTALL_DIR" != / ]] ||
     die 'installation directory must be an absolute path without spaces or shell metacharacters'
   command -v realpath >/dev/null || die 'missing command: realpath (coreutils)'
@@ -208,6 +223,7 @@ prepare_installation() {
   fi
   find "$INSTALL_DIR/credentials" -maxdepth 1 -type f -exec chmod 0600 {} +
   printf '1\n' | atomic_write "$INSTALL_DIR/state/enrolled"
+  apply_gpu_choice
 }
 
 stage_manifests() {
@@ -227,10 +243,11 @@ write_host_configuration() {
   if [[ -f "$containerd_config" ]] && ! grep -Fq "cni_conf_dir = \"$INSTALL_DIR/config/gvisor-cni\"" "$containerd_config"; then
     die 'The previous gVisor network layout cannot be resumed; recreate this installation first'
   fi
+  if ! gpu_enabled && gpu_handlers_present; then require_no_gpu_pods; fi
   install -d -m 0755 "$INSTALL_DIR/config/gvisor-cni"
   render_template "$SCRIPT_DIR/config/gvisor.conflist" "$INSTALL_DIR/config/gvisor-cni/10-gvisor.conflist"
   render_template "$SCRIPT_DIR/config/runsc.toml" "$INSTALL_DIR/config/runsc.toml"
-  render_template "$SCRIPT_DIR/config/containerd.tmpl" "$containerd_config"
+  render_containerd_config "$containerd_config"
   install -d -m 0755 "$INSTALL_DIR/k3s/server/manifests"
   render_template "$SCRIPT_DIR/config/traefik.yaml" "$INSTALL_DIR/k3s/server/manifests/livepeer-traefik-config.yaml"
   render_template "$SCRIPT_DIR/config/k3s.yaml" "$INSTALL_DIR/config/k3s.yaml"
@@ -265,14 +282,33 @@ write_host_configuration() {
   "$INSTALL_DIR/bin/livepeer-record-version" "$INSTALL_DIR/bin/k3s" "$INSTALL_DIR/state/k3s-version" "$INSTALL_DIR/lib/recovery.sh" "$INSTALL_DIR"
   mv "$INSTALL_DIR/state/host-config.new" "$INSTALL_DIR/state/host-config.sha256"
   rm -f -- "$INSTALL_DIR/state/k3s-restart-required"
+  # K3s has restarted without the GPU handlers, so nothing new reads these.
+  gpu_enabled || remove_gpu_runtime
+}
+
+# containerd reads its template only when K3s starts; a changed template
+# restarts K3s in write_host_configuration.
+render_containerd_config() {
+  if ! gpu_enabled; then
+    render_template "$SCRIPT_DIR/config/containerd.tmpl" "$1"
+    return
+  fi
+  local template
+  render_gpu_runtime
+  template=$(cat -- "$SCRIPT_DIR/config/containerd.tmpl" "$SCRIPT_DIR/config/containerd-gpu.tmpl")
+  render_template <(printf '%s\n' "$template") "$1"
 }
 
 # Host features name host-owned prerequisites that Control Center gates
-# workloads on: telemetry needs its management socket and http-source RBAC.
-# Record them only after the bootstrap that applied them has succeeded.
+# workloads on: telemetry needs its management socket and http-source RBAC, and
+# gpu needs the GPU runtime handlers and the CDI hook. Record them only after
+# the bootstrap that applied them has succeeded. apply_gpu_choice withdraws gpu
+# as soon as a run turns GPU support off or its GPU check fails.
 HOST_FEATURES='{"telemetry":1}'
 record_host_features() {
-  jq -nc --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson features "$HOST_FEATURES" \
+  local features=$HOST_FEATURES
+  if gpu_offered; then features=$(jq -c '. + {gpu: 1}' <<< "$features"); fi
+  jq -nc --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson features "$features" \
     '{recorded_at:$at,features:$features}' |
     atomic_write "$INSTALL_DIR/volumes/installed-software/host-features.json" 0644
 }
@@ -348,6 +384,7 @@ show_status() {
   if [[ -f "$INSTALL_DIR/state/k3s-version" ]]; then printf 'Verified K3s release: %s\n' "$(cat "$INSTALL_DIR/state/k3s-version")"; fi
   printf 'K3s service: '; systemctl is-active "$UNIT" || true
   printf 'Firewall service: '; systemctl is-active livepeer-firewall.service || true
+  printf 'GPU support: %s\n' "$(gpu_status)"
 }
 
 main() {

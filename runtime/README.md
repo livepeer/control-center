@@ -177,6 +177,65 @@ until cluster listeners are gone, then disable and stop it and remove only
 `table inet livepeer_bootstrap`.
 Retain the installation root until deciding how to handle data and backups.
 
+## GPU support
+
+The host administrator can prepare a host's NVIDIA GPUs for apps by turning GPU
+support on. Control Center does not assign GPU apps yet; see #206.
+
+Apps run in gVisor, whose GPU support accepts only the NVIDIA driver versions
+listed for its release in
+[`gvisor/nvidia-drivers.json`](gvisor/nvidia-drivers.json). Before turning it
+on, install a listed driver with its NVENC and NVDEC libraries. On Ubuntu, for
+example:
+
+```sh
+sudo ubuntu-drivers install --gpgpu nvidia:580-server
+sudo apt-get install -y nvidia-utils-580-server libnvidia-encode-580-server libnvidia-decode-580-server
+```
+
+Hold the driver's packages, including its kernel module packages, so that
+unattended upgrades do not change the driver: list them with
+`dpkg -l '*nvidia*'` and hold each with `apt-mark hold`.
+
+Reboot, then check the host with `--check-only --gpu`. Add `--gpu` to the
+enrollment command, or rerun bootstrap on an enrolled host with `--gpu`; a rerun
+needs no enrollment token. Reruns and host updates keep the choice. `--no-gpu`
+turns it off; stop GPU apps first, because it refuses to remove the GPU handlers
+while GPU Pods run. `--status` shows whether GPU support is on and offered to
+Control Center.
+
+```sh
+curl -fsSL https://controlcenter.livepeer.live/bootstrap.sh | sudo sh -s -- --gpu
+```
+
+The checks require:
+
+- the NVIDIA kernel module loaded, with GPUs using it and libraries
+  (`libcuda`, `libnvidia-ml`, `libnvidia-encode`, `libnvcuvid`) of the same
+  version, so a driver update takes effect only after a reboot;
+- that version on the gVisor list;
+- `nvidia-uvm` loaded, with `/dev/nvidiactl`, `/dev/nvidia-uvm` and a
+  `/dev/nvidiaN` node for each GPU;
+- 40 GiB of free disk for GPU app images when GPU support is turned on, and
+  `dpkg-deb`.
+
+Runtime needs none of NVIDIA's container toolkit packages. If
+`nvidia-container-runtime` is installed, K3s adds an `nvidia` handler that runs
+Pods outside gVisor, so the check warns about it.
+
+Once the GPU handlers are in place, a failed GPU check is a warning, so reruns
+and credential refreshes still work. An installation run then withdraws the
+`gpu` host feature until a later one passes the check.
+
+With GPU support on, bootstrap installs `bin/nvidia-cdi-hook` from NVIDIA's
+container toolkit release, checked against a pinned SHA-256. It adds two runsc
+handlers that share the gVisor network: `runsc-gpu` allows the `compute` and
+`utility` driver capabilities, and `runsc-gpu-video` adds `video` for NVENC and
+NVDEC. Adding or removing the handlers restarts K3s. Bootstrap then records the
+`gpu` host feature for Control Center; `--no-gpu` withdraws it first. Host
+updates refresh the hook and the handlers' runsc settings, but only bootstrap
+adds or removes the handlers.
+
 ## Updates and telemetry
 
 Control Center maintains enrolled hosts and delivers managed workload updates.

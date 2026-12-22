@@ -13,7 +13,7 @@ spec:
     resourceRules: [{apiGroups: [''], apiVersions: [v1], operations: [CREATE, UPDATE], resources: [pods]}]
   matchConditions:
   - name: gvisor
-    expression: "has(object.spec.runtimeClassName) && object.spec.runtimeClassName == 'gvisor'"
+    expression: "has(object.spec.runtimeClassName) && object.spec.runtimeClassName in ['gvisor', 'gvisor-gpu', 'gvisor-gpu-video']"
   validations:
   - expression: "!has(object.spec.hostNetwork) || !object.spec.hostNetwork"
     message: gVisor Pods must use their isolated network.
