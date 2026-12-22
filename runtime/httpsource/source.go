@@ -97,7 +97,7 @@ func (s *Source) Sync(ctx context.Context) error {
 	return err
 }
 func (s *Source) sync(ctx context.Context) error {
-	if d := s.published.Load(); s.CheckIn != nil && s.CheckIn.ConfigEnabled() && d != nil &&
+	if d := s.published.Load(); s.CheckIn != nil && s.CheckIn.Enabled() && d != nil &&
 		!d.Metadata.Terminal && d.ArchiveSHA256 != "" && d.AppError == "" && !s.deliveryFailure.Load() && s.installed(d.Metadata) {
 		if s.cachedPublication(d) {
 			changed, err := s.CheckIn.CheckConfig(ctx, d.ArchiveSHA256)
@@ -110,7 +110,7 @@ func (s *Source) sync(ctx context.Context) error {
 				return nil
 			case err != nil && ctx.Err() != nil:
 				return ctx.Err()
-			case err != nil && s.CheckIn.ConfigEnabled() && !recoverableConfigCheck(err):
+			case err != nil && s.CheckIn.Enabled() && !recoverableConfigCheck(err):
 				return err
 			}
 		}
@@ -233,11 +233,7 @@ func (s *Source) sync(ctx context.Context) error {
 	s.published.Store(d)
 	s.reporting.Store(d)
 	if s.CheckIn != nil {
-		mode := headers.Get(contract.CheckInHeader)
-		if m.Terminal {
-			mode = ""
-		}
-		s.CheckIn.SetMode(mode)
+		s.CheckIn.SetEnabled(!m.Terminal && headers.Get(contract.CheckInHeader) == contract.CheckInVersion)
 	}
 	s.gc(ctx, digest)
 	return nil
@@ -248,7 +244,7 @@ func recoverableConfigCheck(err error) bool {
 	case "control_timeout", "control_unavailable", "check_in_response":
 		return true
 	}
-	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, transport.ErrConfigCheckDisabled) ||
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, transport.ErrCheckInUnsupported) ||
 		transport.IsStatus(err, http.StatusNotFound)
 }
 

@@ -23,13 +23,13 @@ const (
 	connectorRenewal  = 6 * time.Second
 )
 
-var ErrConfigCheckDisabled = errors.New("config_check_disabled")
+var ErrCheckInUnsupported = errors.New("check_in_unsupported")
 
 type CheckIn struct {
 	control         Requester
 	wake            chan struct{}
 	mu              sync.Mutex
-	mode            string
+	enabled         bool
 	epoch           uint64
 	pending         map[string]checkInSample
 	latest          map[string]checkInSample
@@ -71,37 +71,35 @@ func NewCheckIn(control Requester) *CheckIn {
 	}
 }
 
-func (c *CheckIn) SetMode(mode string) {
+func (c *CheckIn) SetEnabled(enabled bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.setMode(mode)
+	c.setEnabled(enabled)
 }
 
-func (c *CheckIn) setMode(mode string) {
-	if mode != contract.CheckInReports && mode != contract.CheckInReportsAndConfig {
-		mode = ""
-	}
-	if c.mode == mode {
+func (c *CheckIn) setEnabled(enabled bool) {
+	if c.enabled == enabled {
 		return
 	}
-	c.mode = mode
-	if mode == "" {
-		c.epoch++
-		clear(c.pending)
-		clear(c.latest)
-		clear(c.retries)
-		c.connectorExpiry = time.Time{}
+	c.enabled = enabled
+	if enabled {
+		return
 	}
-	if mode != contract.CheckInReportsAndConfig && c.config != nil {
-		c.config.result <- configCheckResult{err: ErrConfigCheckDisabled}
+	c.epoch++
+	clear(c.pending)
+	clear(c.latest)
+	clear(c.retries)
+	c.connectorExpiry = time.Time{}
+	if c.config != nil {
+		c.config.result <- configCheckResult{err: ErrCheckInUnsupported}
 		c.config = nil
 	}
 }
 
-func (c *CheckIn) ConfigEnabled() bool {
+func (c *CheckIn) Enabled() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.mode == contract.CheckInReportsAndConfig
+	return c.enabled
 }
 
 func (c *CheckIn) signal() {
@@ -122,10 +120,7 @@ func (c *CheckIn) Reporter(component string, reports *Reports) Requester {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
-		c.mu.Lock()
-		enabled := c.mode != ""
-		c.mu.Unlock()
-		if !enabled {
+		if !c.Enabled() {
 			return reports.Request(ctx, endpoint, payload, limit)
 		}
 		raw, err := json.Marshal(payload)
@@ -146,7 +141,7 @@ func (c *CheckIn) Reporter(component string, reports *Reports) Requester {
 		delete(fields, "connector_expires_at")
 		sample.signature, _ = json.Marshal(fields)
 		c.mu.Lock()
-		if c.mode == "" {
+		if !c.enabled {
 			c.mu.Unlock()
 			return reports.Request(ctx, endpoint, payload, limit)
 		}
@@ -169,9 +164,9 @@ func (c *CheckIn) CheckConfig(ctx context.Context, sha string) (bool, error) {
 	defer cancel()
 	request := &checkInConfigRequest{sha: sha, due: time.Now().Add(checkInCoalesce), result: make(chan configCheckResult, 1)}
 	c.mu.Lock()
-	if c.mode != contract.CheckInReportsAndConfig {
+	if !c.enabled {
 		c.mu.Unlock()
-		return false, ErrConfigCheckDisabled
+		return false, ErrCheckInUnsupported
 	}
 	// The config worker is serial. Replacing an abandoned request also allows
 	// recovery if its local deadline expired while another check-in was active.
@@ -267,7 +262,11 @@ type checkInPrepared struct {
 
 func (c *CheckIn) exchange(ctx context.Context, reason string) {
 	c.mu.Lock()
-	mode, epoch := c.mode, c.epoch
+	if !c.enabled {
+		c.mu.Unlock()
+		return
+	}
+	epoch := c.epoch
 	config, expiry := c.config, c.connectorExpiry
 	c.config = nil
 	pending := make(map[string]checkInSample)
@@ -293,7 +292,7 @@ func (c *CheckIn) exchange(ctx context.Context, reason string) {
 		c.preparing[component] = true
 	}
 	c.mu.Unlock()
-	if mode == "" || len(pending) == 0 && config == nil {
+	if len(pending) == 0 && config == nil {
 		return
 	}
 
@@ -345,7 +344,7 @@ prepare:
 	if deadline, ok := requestCtx.Deadline(); ok {
 		request.BudgetMS = max(1, time.Until(deadline).Milliseconds())
 	}
-	response, status := c.send(requestCtx, request, mode, epoch)
+	response, status := c.send(requestCtx, request, epoch)
 	for _, item := range prepared {
 		raw := response.Runtime
 		if item.component == "connector" {
@@ -431,7 +430,6 @@ func (c *CheckIn) releaseReport(component string) {
 }
 
 type checkInResponse struct {
-	Mode      string          `json:"mode"`
 	Terminal  bool            `json:"terminal"`
 	Connector json.RawMessage `json:"connector"`
 	Runtime   json.RawMessage `json:"runtime"`
@@ -458,8 +456,8 @@ func decodeCheckInResult(raw json.RawMessage, fallback contract.CheckInResult) c
 func checkInConfigOutcome(raw json.RawMessage, fallback contract.CheckInResult) configCheckResult {
 	out := decodeCheckInResult(raw, fallback)
 	switch {
-	case out.Code == "config_check_disabled":
-		return configCheckResult{err: ErrConfigCheckDisabled}
+	case out.Code == ErrCheckInUnsupported.Error():
+		return configCheckResult{err: ErrCheckInUnsupported}
 	case out.HTTPStatus != http.StatusOK:
 		return configCheckResult{err: &HTTPError{Status: out.HTTPStatus, Code: out.Code}}
 	default:
@@ -473,17 +471,17 @@ func checkInConfigOutcome(raw json.RawMessage, fallback contract.CheckInResult) 
 	}
 }
 
-func (c *CheckIn) send(ctx context.Context, request contract.CheckInRequest, mode string, epoch uint64) (checkInResponse, contract.CheckInResult) {
+func (c *CheckIn) send(ctx context.Context, request contract.CheckInRequest, epoch uint64) (checkInResponse, contract.CheckInResult) {
 	var response checkInResponse
 	status := contract.CheckInResult{HTTPStatus: 503, Code: "check_in_response"}
 	if len(request.Connector) == 0 && len(request.Runtime) == 0 && len(request.Config) == 0 {
 		return response, status
 	}
-	setMode := func(value string) {
+	disable := func() {
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		if c.mode == mode && c.epoch == epoch {
-			c.setMode(value)
+		if c.epoch == epoch {
+			c.setEnabled(false)
 		}
 	}
 	raw, _, err := c.control.Request(ctx, "check-in", request, 16384)
@@ -492,23 +490,21 @@ func (c *CheckIn) send(ctx context.Context, request contract.CheckInRequest, mod
 		var remote *HTTPError
 		if errors.As(err, &remote) {
 			status.HTTPStatus, status.Code, status.RetryAfter = remote.Status, remote.Code, remote.RetryAfter
-			if remote.Status == 404 && (remote.Code == "" || remote.Code == "check_in_disabled") {
-				setMode("")
-				status.HTTPStatus, status.Code = 503, "check_in_unsupported"
+			if remote.Status == 404 && remote.Code == "" {
+				disable()
+				status.HTTPStatus, status.Code = 503, ErrCheckInUnsupported.Error()
 			} else if status.Code == "" {
 				status.Code = "upstream_http_error"
 			}
 		} else if err.Error() != "control_response_size" {
 			status.Code = ReportErrorCode(err)
 		}
-	case Decode(raw, &response) != nil || (response.Mode != contract.CheckInReports && response.Mode != contract.CheckInReportsAndConfig):
+	case Decode(raw, &response) != nil:
 		response = checkInResponse{}
 	case response.Terminal:
-		setMode("")
+		disable()
 		response = checkInResponse{}
 		status.HTTPStatus, status.Code = 409, "enrollment_changed"
-	default:
-		setMode(response.Mode)
 	}
 	return response, status
 }

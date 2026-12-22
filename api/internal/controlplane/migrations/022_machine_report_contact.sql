@@ -2,16 +2,6 @@
 ALTER TABLE lpcc.machines ADD COLUMN last_config_check_at timestamptz;
 ALTER TABLE lpcc.machine_reports ADD COLUMN last_contact_at timestamptz;
 
-CREATE OR REPLACE FUNCTION lpcc.record_machine_contact(machine_node text)
-RETURNS void LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path=pg_catalog,lpcc AS $$
-BEGIN
- UPDATE lpcc.machines m SET last_status_at=GREATEST(m.last_status_at,clock_timestamp())
- FROM (SELECT node_id FROM lpcc.machines WHERE node_id=machine_node FOR NO KEY UPDATE NOWAIT) contact
- WHERE m.node_id=contact.node_id;
-EXCEPTION WHEN lock_not_available THEN
- RAISE lock_not_available USING MESSAGE=SQLERRM,HINT='recording machine contact';
-END $$;
-
 -- Keep the same signature for schema-020 writers. Contact and observation
 -- commit together, and switching credentials never carries forward contact.
 CREATE OR REPLACE FUNCTION lpcc.write_machine_report(
@@ -62,9 +52,9 @@ EXCEPTION WHEN lock_not_available THEN
  RAISE lock_not_available USING MESSAGE=SQLERRM,HINT='recording report contact';
 END $$;
 
-CREATE FUNCTION lpcc.record_active_machine_report(
+CREATE FUNCTION lpcc.record_active_machine_report_contact(
  machine_node text, report_component text, generation_number bigint, version bigint,
- expected jsonb, payload jsonb, freshness_only boolean, legacy_contact boolean
+ expected jsonb, payload jsonb, freshness_only boolean
 ) RETURNS text LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path=pg_catalog,lpcc AS $$
 DECLARE current_report jsonb; component_busy boolean;
 BEGIN
@@ -87,10 +77,7 @@ BEGIN
   EXCEPTION WHEN lock_not_available THEN
    RAISE lock_not_available USING MESSAGE=SQLERRM,HINT='writing machine report';
   END;
- END IF;
- IF legacy_contact THEN
-  PERFORM lpcc.record_machine_contact(machine_node);
- ELSIF payload IS NULL AND NOT lpcc.touch_machine_report_contact(machine_node,report_component,version) THEN
+ ELSIF NOT lpcc.touch_machine_report_contact(machine_node,report_component,version) THEN
   RETURN 'stale';
  END IF;
  RETURN 'accepted';
@@ -98,7 +85,7 @@ END $$;
 
 DO $$ DECLARE report_owner text; browser_role text; signatures text := '
  lpcc.touch_machine_report_contact(text,text,bigint),
- lpcc.record_active_machine_report(text,text,bigint,bigint,jsonb,jsonb,boolean,boolean)';
+ lpcc.record_active_machine_report_contact(text,text,bigint,bigint,jsonb,jsonb,boolean)';
 BEGIN
  EXECUTE 'REVOKE ALL ON FUNCTION ' || signatures || ' FROM PUBLIC';
  SELECT pg_get_userbyid(relowner) INTO report_owner FROM pg_class WHERE oid='lpcc.machine_reports'::regclass;
@@ -123,13 +110,6 @@ WHERE m.last_config_check_at IS NOT NULL OR EXISTS (
  SELECT FROM lpcc.machine_reports r WHERE r.node_id=m.node_id AND r.credential_version=m.credential_version
  AND r.last_contact_at IS NOT NULL
 );
-
-CREATE OR REPLACE FUNCTION lpcc.record_machine_contact(machine_node text)
-RETURNS void LANGUAGE sql VOLATILE SECURITY INVOKER SET search_path=pg_catalog,lpcc AS $$
- UPDATE lpcc.machines m SET last_status_at=GREATEST(m.last_status_at,clock_timestamp())
- FROM (SELECT node_id FROM lpcc.machines WHERE node_id=machine_node FOR NO KEY UPDATE NOWAIT) contact
- WHERE m.node_id=contact.node_id
-$$;
 
 CREATE OR REPLACE FUNCTION lpcc.write_machine_report(
  machine_node text, report_component text, generation_number bigint, version bigint, terminal boolean,
@@ -163,7 +143,7 @@ BEGIN
  RETURN FOUND;
 END $$;
 
-DROP FUNCTION lpcc.record_active_machine_report(text,text,bigint,bigint,jsonb,jsonb,boolean,boolean);
+DROP FUNCTION lpcc.record_active_machine_report_contact(text,text,bigint,bigint,jsonb,jsonb,boolean);
 DROP FUNCTION lpcc.touch_machine_report_contact(text,text,bigint);
 ALTER TABLE lpcc.machine_reports DROP COLUMN last_contact_at;
 ALTER TABLE lpcc.machines DROP COLUMN last_config_check_at;

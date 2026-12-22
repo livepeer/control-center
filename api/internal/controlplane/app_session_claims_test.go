@@ -190,7 +190,7 @@ func TestAppSessionClaimsPrivileges(t *testing.T) {
 			"lpcc.record_machine_contact(text)",
 			"lpcc.write_machine_report(text,text,bigint,bigint,boolean,jsonb,boolean)",
 			"lpcc.record_active_machine_report(text,text,bigint,bigint,jsonb,jsonb,boolean)",
-			"lpcc.record_active_machine_report(text,text,bigint,bigint,jsonb,jsonb,boolean,boolean)",
+			"lpcc.record_active_machine_report_contact(text,text,bigint,bigint,jsonb,jsonb,boolean)",
 			"lpcc.touch_machine_report_contact(text,text,bigint)",
 		} {
 			var executable bool

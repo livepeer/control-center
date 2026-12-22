@@ -280,18 +280,18 @@ func TestCacheRetainsPeerAppliedAndAttemptedInputs(t *testing.T) {
 }
 
 type sourceFixture struct {
-	source       *Source
-	kube         *fakeKube
-	mu           sync.Mutex
-	data         []byte
-	status       int
-	meta         contract.Metadata
-	reports      []map[string]any
-	cleanupReady bool
-	checkInMode  string
-	checkInReply string
-	fetches      int
-	configChecks int
+	source         *Source
+	kube           *fakeKube
+	mu             sync.Mutex
+	data           []byte
+	status         int
+	meta           contract.Metadata
+	reports        []map[string]any
+	cleanupReady   bool
+	checkInVersion string
+	checkInReply   string
+	fetches        int
+	configChecks   int
 }
 
 func newFixture(t *testing.T) *sourceFixture {
@@ -307,7 +307,7 @@ func newFixture(t *testing.T) *sourceFixture {
 		if r.Method == "GET" {
 			f.fetches++
 			w.Header().Set("ETag", `"`+strings.TrimPrefix(artifact.Digest(f.data), "sha256:")+`"`)
-			w.Header().Set(contract.CheckInHeader, f.checkInMode)
+			w.Header().Set(contract.CheckInHeader, f.checkInVersion)
 			if f.cleanupReady {
 				w.Header().Set("X-Livepeer-App-Cleanup-Ready", "true")
 			}
@@ -332,7 +332,6 @@ func newFixture(t *testing.T) *sourceFixture {
 				return
 			}
 			json.NewEncoder(w).Encode(contract.CheckInResponse{
-				Mode: f.checkInMode,
 				Config: &contract.CheckInConfigResult{
 					CheckInResult: contract.CheckInResult{HTTPStatus: 200},
 					Changed:       in.Config.PublishedSHA256 != strings.TrimPrefix(artifact.Digest(f.data), "sha256:"),
@@ -377,7 +376,7 @@ func TestConfigDigestCheckRepairsLocalPublicationAndFetchesChanges(t *testing.T)
 	files := map[string][]byte{"kustomization.yaml": []byte("resources: []\n")}
 	maps.Copy(files, apps.Files)
 	f.set(t, files, meta)
-	f.checkInMode = contract.CheckInReportsAndConfig
+	f.checkInVersion = contract.CheckInVersion
 	f.source.CheckIn = transport.NewCheckIn(f.source.Control)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -436,7 +435,7 @@ func TestConfigDigestCheckRepairsLocalPublicationAndFetchesChanges(t *testing.T)
 		t.Fatal("changed bundle was not published")
 	}
 	f.mu.Lock()
-	f.checkInReply = `{"mode":"reports_and_config","config":{"http_status":503,"code":"database_unavailable"}}`
+	f.checkInReply = `{"config":{"http_status":503,"code":"database_unavailable"}}`
 	f.mu.Unlock()
 	if err := f.source.Sync(ctx); transport.ErrorCode(err) != "database_unavailable" {
 		t.Fatalf("explicit API refusal was lost: %v", err)

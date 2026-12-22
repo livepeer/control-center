@@ -505,8 +505,8 @@ func (s *Server) configuration(w *machineExchangeWriter, r *http.Request) {
 	}
 	w.Header().Set("X-Livepeer-Credential-Version", strconv.FormatInt(m.CredentialVersion, 10))
 	w.Header().Set("X-Livepeer-Terminal", strconv.FormatBool(m.Terminal))
-	if mode := s.checkInMode(m.NodeID); !m.Terminal && mode != "" {
-		w.Header().Set(contract.CheckInHeader, mode)
+	if !m.Terminal {
+		w.Header().Set(contract.CheckInHeader, contract.CheckInVersion)
 	}
 	w.WriteHeader(200)
 	w.Write(data)

@@ -111,14 +111,12 @@ For test suites, see [checks](development.md#run-checks-and-ci) and [end-to-end 
 
 ## Machine check-in rollout
 
-1. Deploy the API everywhere with `ReportRowContact = false` and `MachineCheckIn = "off"`. Record a baseline in `control_machine_exchange_total`. The labels `lock_step="machine_contact",sqlstate="55P03"` identify the legacy contact lock failure.
-2. After all retirement readers support report contact, set `ReportRowContact = true` everywhere. An exact retry updates only the contact timestamp.
-3. Canary `MachineCheckIn = "reports"` with `MachineCheckInNodes = ["<node-id>"]`. Compare total POSTs from `operation="status"` and `operation="check_in"`. Expect about five scheduled check-ins per minute on settled machines. Break down sends by `reason` and batch item results by `operation="check_in_report"`. Check connector readiness gaps, latency, and rollout and drain completion.
-4. After testing batching, lost responses and cache repair, canary `MachineCheckIn = "reports_and_config"`. Compare `operation="config_get"` and `operation="config_check"`. GET serves changed bundles, terminal cleanup and repair. An empty `MachineCheckInNodes` enables all nodes.
+1. Stop the old API before deploying the new API. Startup applies migration 022. The new API records status contact in report rows and uses it for graceful retirement.
+2. Deploy the compatible Runtime. Its first config GET discovers check-in support. GET also serves changed bundles, terminal cleanup and repair.
+3. Compare POSTs from `operation="status"` and `operation="check_in"`. Expect about five scheduled check-ins per minute on settled machines. Use `reason` for send counts and `operation="check_in_report"` for item results. Compare `operation="config_get"` with `operation="config_check"` and check connector readiness gaps, latency, and rollout and drain completion.
 
-For rollback, set `MachineCheckIn = "off"` everywhere, then set
-`ReportRowContact = false` to restore legacy status writes. Before starting an
-API binary that predates migration 022, drain API requests and workers. Run
+For rollback to an API binary that predates migration 022, stop the new API before
+downgrading the database. Run
 `controlcenter migrate status` with the newer binary and database configuration.
 If 022 is the latest applied migration, run `controlcenter migrate down` to
 merge contact into the legacy timestamp. Verify the migration status before

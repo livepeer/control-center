@@ -45,10 +45,10 @@ func TestMachineReportRoundTrips(t *testing.T) {
 		report.Sequence++
 		report.ConfigDigest = meta.ConfigDigest
 		report.Onchain = &onchain.Observation{Mode: "offchain", Generation: meta.Onchain.Generation, PodUID: "pod", Applied: true, Handoff: "unverified"}
-		check("runtime applied offchain", report, 200, 2, 10)
+		check("runtime applied offchain", report, 200, 2, 9)
 		report.Sequence++
 		report.ClockUncertain = true
-		check("runtime applied offchain without fresh evidence", report, 200, 2, 9)
+		check("runtime applied offchain without fresh evidence", report, 200, 2, 8)
 
 		report = observationReport(meta, assignment)
 		check("runner", report, 200, 3, 0)
@@ -63,16 +63,16 @@ func TestMachineReportRoundTrips(t *testing.T) {
 		report := onchainAdmissionReport(onchainMetadata(t, s, node), issueReportGrant(t, s, c, "a"))
 		check := countMachineReportTrips(t, s, c)
 		report.Onchain.Ready = false
-		check("unready", report, 200, 1, 11)
+		check("unready", report, 200, 1, 10)
 		report.Sequence++
 		report.Onchain.Ready = true
-		check("first ready", report, 200, 1, 13)
+		check("first ready", report, 200, 1, 12)
 		check("exact retry", report, 200, 1, 6)
 		report.Sequence++
-		check("already ready", report, 200, 1, 12)
+		check("already ready", report, 200, 1, 11)
 		report.Sequence++
 		report.ClockUncertain = true
-		check("without fresh evidence", report, 200, 1, 10)
+		check("without fresh evidence", report, 200, 1, 9)
 	})
 
 	t.Run("terminal", func(t *testing.T) {

@@ -12,26 +12,12 @@ import (
 	"github.com/livepeer/control-center/runtime/contract"
 )
 
-func enableReportRowContact(s *Server) {
-	s.params.ReportRowContact = true
-	s.configs = s.newConfigurationManager()
-}
-
 func TestReportRowContactCommitsAlongsideConfigFetch(t *testing.T) {
 	s, c, connector := connectorMachineReport(t)
 	node := connector.NodeID
 	path := "/v1/nodes/" + node + "/status"
 	gate := holdReportLock(t, s, `UPDATE lpcc.machines SET last_config_fetch_at=now() WHERE node_id=$1`, node)
 
-	// The legacy mode remains available for the reader-first rollout.
-	legacy := request(t, s, http.MethodPost, path, c["token"], connector)
-	requireReportBusy(t, legacy)
-	metrics := request(t, s, http.MethodGet, "/metrics", "", nil)
-	if !strings.Contains(metrics.Body.String(), `component="connector",status="503",lock_step="machine_contact",sqlstate="55P03",reason=""} 1`) {
-		t.Fatalf("legacy lock contention missing from metrics: %s", metrics.Body.String())
-	}
-
-	enableReportRowContact(s)
 	runtime := connector
 	runtime.Component = "runtime"
 	got := make(chan *httptest.ResponseRecorder, 2)
@@ -56,7 +42,6 @@ func TestReportRowContactCommitsAlongsideConfigFetch(t *testing.T) {
 
 func TestReportRowContactRetirementAndCredentialFence(t *testing.T) {
 	s, c, connector := connectorMachineReport(t)
-	enableReportRowContact(s)
 	path := "/v1/nodes/" + connector.NodeID + "/status"
 	requireStatus(t, request(t, s, http.MethodPost, path, c["token"], connector), 200)
 
@@ -84,7 +69,6 @@ func TestReportRowContactRetirementAndCredentialFence(t *testing.T) {
 
 func TestReportRowContactDowngradePreservesCurrentContact(t *testing.T) {
 	s, c, connector := connectorMachineReport(t)
-	enableReportRowContact(s)
 	path := "/v1/nodes/" + connector.NodeID + "/status"
 	requireStatus(t, request(t, s, http.MethodPost, path, c["token"], connector), 200)
 	var contact, legacy time.Time
@@ -106,8 +90,6 @@ func readCheckInResponse(t *testing.T, w *httptest.ResponseRecorder) contract.Ch
 
 func TestMachineCheckInPartialResultsAndConfigContact(t *testing.T) {
 	s, c, connector := connectorMachineReport(t)
-	enableReportRowContact(s)
-	s.params.MachineCheckIn = contract.CheckInReportsAndConfig
 	node := connector.NodeID
 	path := "/v1/nodes/" + node
 	var sha string
@@ -138,7 +120,7 @@ func TestMachineCheckInPartialResultsAndConfigContact(t *testing.T) {
 	if result.Runtime == nil || result.Runtime.HTTPStatus != 200 || result.Config == nil || !result.Config.Changed {
 		t.Fatalf("config change or runtime retry was lost: %s", w.Body.String())
 	}
-	if w := request(t, s, http.MethodGet, path+"/config", c["token"], nil); w.Header().Get(contract.CheckInHeader) != contract.CheckInReportsAndConfig {
+	if w := request(t, s, http.MethodGet, path+"/config", c["token"], nil); w.Header().Get(contract.CheckInHeader) != contract.CheckInVersion {
 		t.Fatalf("GET did not advertise check-ins: %v", w.Header())
 	}
 	requireNoError(t, s.RetireMachine(t.Context(), node))
@@ -151,8 +133,6 @@ func TestMachineCheckInPartialResultsAndConfigContact(t *testing.T) {
 
 func TestMachineCheckInConfigValidationAndReportClockAreIndependent(t *testing.T) {
 	s, c, report := connectorMachineReport(t)
-	enableReportRowContact(s)
-	s.params.MachineCheckIn = contract.CheckInReportsAndConfig
 	path := "/v1/nodes/" + report.NodeID + "/check-in"
 	report.ObservedAt = time.Now().Add(3 * time.Second)
 	input := map[string]any{
@@ -184,8 +164,6 @@ func TestMachineCheckInConfigValidationAndReportClockAreIndependent(t *testing.T
 
 func TestMachineCheckInTimesOutOnchainGrantWithoutLosingSiblingItems(t *testing.T) {
 	s, _, c := onchainMachine(t)
-	enableReportRowContact(s)
-	s.params.MachineCheckIn = contract.CheckInReportsAndConfig
 	node := c["node_id"]
 	grant := issueReportGrant(t, s, c, "a")
 	runtime := onchainAdmissionReport(onchainMetadata(t, s, node), grant)
@@ -222,7 +200,6 @@ func TestReportRowContactLetsAppliedOnchainReportCommitWhileConfigFetchHoldsRow(
 	s, _, c := onchainMachine(t)
 	node := c["node_id"]
 	report := onchainAdmissionReport(onchainMetadata(t, s, node), issueReportGrant(t, s, c, "a"))
-	enableReportRowContact(s)
 	gate := holdReportLock(t, s, `UPDATE lpcc.machines SET last_config_fetch_at=now() WHERE node_id=$1`, node)
 	done := make(chan *httptest.ResponseRecorder, 1)
 	go func() { done <- request(t, s, http.MethodPost, "/v1/nodes/"+node+"/status", c["token"], report) }()
@@ -236,7 +213,6 @@ func TestReportRowContactLetsAppliedOnchainReportCommitWhileConfigFetchHoldsRow(
 
 func TestGracefulRetirementSeesReportContactCommittedWhileWaiting(t *testing.T) {
 	s, c, connector := connectorMachineReport(t)
-	enableReportRowContact(s)
 	node := connector.NodeID
 	requireStatus(t, request(t, s, http.MethodPost, "/v1/nodes/"+node+"/status", c["token"], connector), 200)
 	execSQL(t, s.db, `UPDATE lpcc.machine_reports SET last_contact_at=now()-interval '3 minutes' WHERE node_id=$1`, node)
@@ -257,7 +233,6 @@ func TestGracefulRetirementSeesReportContactCommittedWhileWaiting(t *testing.T) 
 
 func TestLegacyReportWriterReplacesContactWhenCredentialChanges(t *testing.T) {
 	s, c, connector := connectorMachineReport(t)
-	enableReportRowContact(s)
 	node := connector.NodeID
 	path := "/v1/nodes/" + node + "/status"
 	requireStatus(t, request(t, s, http.MethodPost, path, c["token"], connector), 200)

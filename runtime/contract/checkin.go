@@ -6,9 +6,8 @@ import (
 )
 
 const (
-	CheckInHeader           = "X-Livepeer-Check-In"
-	CheckInReports          = "reports"
-	CheckInReportsAndConfig = "reports_and_config"
+	CheckInHeader  = "X-Livepeer-Check-In"
+	CheckInVersion = "1"
 )
 
 type CheckInRequest struct {
@@ -25,7 +24,6 @@ type CheckInConfig struct {
 }
 
 type CheckInResponse struct {
-	Mode      string               `json:"mode"`
 	Terminal  bool                 `json:"terminal,omitempty"`
 	Connector *CheckInResult       `json:"connector,omitempty"`
 	Runtime   *CheckInResult       `json:"runtime,omitempty"`

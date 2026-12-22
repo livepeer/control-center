@@ -11,7 +11,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -135,19 +134,6 @@ func reportUnavailable() contract.CheckInResult {
 	return contract.CheckInResult{HTTPStatus: 503, Error: "database temporarily unavailable", Code: "database_unavailable"}
 }
 
-func (s *Server) checkInMode(node string) string {
-	if node != "" && len(s.params.MachineCheckInNodes) != 0 && !slices.Contains(s.params.MachineCheckInNodes, node) {
-		return ""
-	}
-	if s.params.ReportRowContact {
-		switch s.params.MachineCheckIn {
-		case contract.CheckInReports, contract.CheckInReportsAndConfig:
-			return s.params.MachineCheckIn
-		}
-	}
-	return ""
-}
-
 func (s *Server) machineCheckIn(w *machineExchangeWriter, r *http.Request) {
 	started := time.Now()
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
@@ -156,11 +142,6 @@ func (s *Server) machineCheckIn(w *machineExchangeWriter, r *http.Request) {
 	if deadline, ok := ctx.Deadline(); ok {
 		_ = http.NewResponseController(w).SetReadDeadline(deadline)
 		defer http.NewResponseController(w).SetReadDeadline(time.Time{})
-	}
-	mode := s.checkInMode("")
-	if mode == "" {
-		s.respondError(w, problem(404, "check_in_disabled", "Machine check-in is unavailable."))
-		return
 	}
 	var input contract.CheckInRequest
 	var inputErr error
@@ -196,15 +177,11 @@ func (s *Server) machineCheckIn(w *machineExchangeWriter, r *http.Request) {
 		s.respondError(w, inputErr)
 		return
 	}
-	if s.checkInMode(m.NodeID) == "" {
-		s.respondError(w, problem(404, "check_in_disabled", "Machine check-in is unavailable."))
-		return
-	}
 	switch input.Reason {
 	case "scheduled", "transition", "retry", "connector_expiry", "config":
 		w.result.reason = input.Reason
 	}
-	response := contract.CheckInResponse{Mode: mode, Terminal: m.Terminal}
+	response := contract.CheckInResponse{Terminal: m.Terminal}
 	if m.Terminal {
 		respond(w, 200, response)
 		return
@@ -239,7 +216,7 @@ func (s *Server) machineCheckIn(w *machineExchangeWriter, r *http.Request) {
 	report(input.Runtime, runtime, runtimeOK, &response.Runtime)
 	if len(input.Config) != 0 {
 		work.Go(func() {
-			result := s.checkMachineConfig(ctx, m, mode, input.Config)
+			result := s.checkMachineConfig(ctx, m, input.Config)
 			response.Config = &result
 		})
 	}
@@ -256,7 +233,7 @@ func decodeCheckInReport(raw json.RawMessage, component string) (machineconfig.R
 	return report, err == nil && report.Component == component && !report.Drained
 }
 
-func (s *Server) checkMachineConfig(ctx context.Context, m Machine, mode string, raw json.RawMessage) (out contract.CheckInConfigResult) {
+func (s *Server) checkMachineConfig(ctx context.Context, m Machine, raw json.RawMessage) (out contract.CheckInConfigResult) {
 	metric := machineExchangeResult{operation: "config_check"}
 	defer func() {
 		metric.status = out.HTTPStatus
@@ -264,8 +241,6 @@ func (s *Server) checkMachineConfig(ctx context.Context, m Machine, mode string,
 	}()
 	var in contract.CheckInConfig
 	switch {
-	case mode != contract.CheckInReportsAndConfig:
-		out.CheckInResult = contract.CheckInResult{HTTPStatus: 404, Error: "config checks are disabled", Code: "config_check_disabled"}
 	case len(raw) > 1024 || jsonv2.Unmarshal(raw, &in, jsonv2.RejectUnknownMembers(true), jsontext.AllowDuplicateNames(false)) != nil:
 		out.CheckInResult = contract.CheckInResult{HTTPStatus: 400, Error: "invalid configuration check", Code: "invalid_config_check"}
 	case !fingerprintPattern.MatchString(in.PublishedSHA256):

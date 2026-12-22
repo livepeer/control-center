@@ -22,7 +22,6 @@ type Config struct {
 	Connector         ConnectorConfig
 	DrainTimeout      *time.Duration
 	StatusTTL         time.Duration
-	ReportRowContact  bool
 	RuntimeImage      string
 	RuntimeDigest     string
 	NodeDrainTimeout  *time.Duration

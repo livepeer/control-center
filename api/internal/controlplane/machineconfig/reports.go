@@ -52,28 +52,10 @@ type ReportResult struct {
 	DrainIgnored string
 }
 
-// RecordContact counts accepted reports without making old observations fresh.
-// The caller holds an enrollment fence and commits only accepted reports.
+// RecordContact records an accepted app receipt under the enrollment fence.
 func RecordContact(ctx context.Context, tx *sql.Tx, node string) error {
 	_, err := tx.ExecContext(ctx, `SELECT lpcc.record_machine_contact($1)`, node)
 	return err
-}
-
-func (s *Manager) commitReport(ctx context.Context, tx *sql.Tx, m Machine, component string, exact bool) error {
-	if !m.Terminal && !s.config.ReportRowContact {
-		if err := RecordContact(ctx, tx, m.NodeID); err != nil {
-			return reportDBError(err, "machine_contact")
-		}
-	} else if !m.Terminal && exact {
-		var touched bool
-		if err := tx.QueryRowContext(ctx, `SELECT lpcc.touch_machine_report_contact($1,$2,$3)`, m.NodeID, component, m.CredentialVersion).Scan(&touched); err != nil {
-			return reportDBError(err, "report_contact")
-		}
-		if !touched {
-			return rejected("enrollment_changed")
-		}
-	}
-	return tx.Commit()
 }
 
 type ReportLockError struct {
@@ -102,8 +84,6 @@ func reportDBError(err error, step string) error {
 			step = "report_read"
 		case "writing machine report":
 			step = "report_write"
-		case "recording machine contact":
-			step = "machine_contact"
 		case "recording report contact":
 			step = "report_contact"
 		}
@@ -160,8 +140,8 @@ func (s *Manager) recordActiveReport(ctx context.Context, m Machine, state State
 		return ReportResult{}, err
 	}
 	var result string
-	err = s.store.DB.QueryRowContext(ctx, `SELECT lpcc.record_active_machine_report($1,$2,$3,$4,$5,$6,$7,$8)`,
-		m.NodeID, report.Component, report.Generation, m.CredentialVersion, string(previousJSON), payload, freshnessOnly, !s.config.ReportRowContact).Scan(&result)
+	err = s.store.DB.QueryRowContext(ctx, `SELECT lpcc.record_active_machine_report_contact($1,$2,$3,$4,$5,$6,$7)`,
+		m.NodeID, report.Component, report.Generation, m.CredentialVersion, string(previousJSON), payload, freshnessOnly).Scan(&result)
 	if err != nil {
 		return ReportResult{}, reportDBError(err, "enrollment_fence")
 	}
@@ -255,7 +235,16 @@ func (s *Manager) recordReportTransaction(ctx context.Context, m Machine, state 
 		return ReportResult{}, err
 	}
 	if payload == nil {
-		return result, s.commitReport(ctx, tx, m, report.Component, true)
+		if !m.Terminal {
+			var touched bool
+			if err := tx.QueryRowContext(ctx, `SELECT lpcc.touch_machine_report_contact($1,$2,$3)`, m.NodeID, report.Component, m.CredentialVersion).Scan(&touched); err != nil {
+				return ReportResult{}, reportDBError(err, "report_contact")
+			}
+			if !touched {
+				return ReportResult{}, rejected("enrollment_changed")
+			}
+		}
+		return result, tx.Commit()
 	}
 	var written bool
 	err = tx.QueryRowContext(ctx, `SELECT lpcc.write_machine_report($1,$2,$3,$4,$5,$6,$7)`,
@@ -272,7 +261,7 @@ func (s *Manager) recordReportTransaction(ctx context.Context, m Machine, state 
 	if err = s.acceptOnchainReport(ctx, tx, m, report, onchain); err != nil {
 		return ReportResult{}, reportDBError(err, "onchain_accept")
 	}
-	if err = s.commitReport(ctx, tx, m, report.Component, false); err != nil {
+	if err = tx.Commit(); err != nil {
 		return ReportResult{}, err
 	}
 	if !m.Terminal {

@@ -24,17 +24,17 @@ func TestCheckInRetriesOneSequencedReportAndPreservesOrderingRefusal(t *testing.
 			requests = append(requests, payload.(contract.CheckInRequest))
 			switch len(requests) {
 			case 1:
-				return []byte(`{"mode":"reports_and_config","connector":{"http_status":200},"runtime":{"http_status":503,"code":"report_busy"},"config":{"http_status":[]}}`), nil, nil
+				return []byte(`{"connector":{"http_status":200},"runtime":{"http_status":503,"code":"report_busy"},"config":{"http_status":[]}}`), nil, nil
 			case 2:
 				<-ctx.Done()
-				return []byte(`{"mode":"reports_and_config","runtime":{"http_status":412,"code":{}}}`), nil, nil
+				return []byte(`{"runtime":{"http_status":412,"code":{}}}`), nil, nil
 			default:
 				t.Fatal("blocked sequence was sent again")
 				return nil, nil, nil
 			}
 		})
 		checkIn := NewCheckIn(upstream)
-		checkIn.SetMode(contract.CheckInReports)
+		checkIn.SetEnabled(true)
 		connector := checkIn.Reporter("connector", &Reports{Client: upstream, Directory: dir})
 		runtime := checkIn.Reporter("runtime", &Reports{Client: upstream, Directory: dir})
 		sample := func(component string) map[string]any {
@@ -92,10 +92,10 @@ func TestCheckInConnectorRenewalAllowsRetryBeforeExpiry(t *testing.T) {
 			if !time.Now().Before(expires) {
 				t.Error("connector renewal missed the existing proof expiry")
 			}
-			return []byte(`{"mode":"reports_and_config","connector":{"http_status":200},"config":{"http_status":200}}`), nil, nil
+			return []byte(`{"connector":{"http_status":200},"config":{"http_status":200}}`), nil, nil
 		})
 		checkIn := NewCheckIn(upstream)
-		checkIn.SetMode(contract.CheckInReportsAndConfig)
+		checkIn.SetEnabled(true)
 		checkIn.connectorExpiry = expires
 		checkIn.latest["connector"] = checkInSample{signature: []byte(`{"component":"connector","credential_version":1,"node_id":"machine"}`)}
 		reporter := checkIn.Reporter("connector", &Reports{Client: upstream, Directory: dir})
@@ -128,10 +128,10 @@ func TestCheckInConnectorRenewalAllowsRetryBeforeExpiry(t *testing.T) {
 
 func TestCheckInConnectorRecoveryWaitsForTransitionCoalescing(t *testing.T) {
 	upstream := requestFunc(func(_ context.Context, _ string, _ any, _ int64) ([]byte, http.Header, error) {
-		return []byte(`{"mode":"reports","connector":{"http_status":200}}`), nil, nil
+		return []byte(`{"connector":{"http_status":200}}`), nil, nil
 	})
 	c := NewCheckIn(upstream)
-	c.SetMode(contract.CheckInReports)
+	c.SetEnabled(true)
 	reporter := c.Reporter("connector", &Reports{Client: upstream, Directory: t.TempDir()})
 	sample := map[string]any{"node_id": "machine", "credential_version": 1, "component": "connector",
 		"ready": false, "connector_observed_at": time.Time{}, "connector_expires_at": time.Time{}.Add(30 * time.Second)}
@@ -169,10 +169,10 @@ func TestCheckInSendsReadyComponentWhileAnotherPrepares(t *testing.T) {
 	var sent contract.CheckInRequest
 	upstream := requestFunc(func(_ context.Context, _ string, payload any, _ int64) ([]byte, http.Header, error) {
 		sent = payload.(contract.CheckInRequest)
-		return []byte(`{"mode":"reports","connector":{"http_status":200}}`), nil, nil
+		return []byte(`{"connector":{"http_status":200}}`), nil, nil
 	})
 	c := NewCheckIn(upstream)
-	c.SetMode(contract.CheckInReports)
+	c.SetEnabled(true)
 	slow := &Reports{Client: upstream, Directory: dir}
 	slow.mu.Lock()
 	defer slow.mu.Unlock()
@@ -196,12 +196,12 @@ func TestCheckInUnsupportedUsesLegacyOnNextSend(t *testing.T) {
 	upstream := requestFunc(func(_ context.Context, endpoint string, _ any, _ int64) ([]byte, http.Header, error) {
 		calls = append(calls, endpoint)
 		if endpoint == "check-in" {
-			return nil, nil, &HTTPError{Status: 404, Code: "check_in_disabled"}
+			return nil, nil, &HTTPError{Status: 404}
 		}
 		return nil, nil, nil
 	})
 	checkIn := NewCheckIn(upstream)
-	checkIn.SetMode(contract.CheckInReportsAndConfig)
+	checkIn.SetEnabled(true)
 	reporter := checkIn.Reporter("runtime", &Reports{Client: upstream, Directory: t.TempDir()})
 	sample := map[string]any{"node_id": "machine", "credential_version": 1, "component": "runtime"}
 	if _, _, err := reporter.Request(t.Context(), "status", sample, 1024); err != nil {
@@ -211,7 +211,7 @@ func TestCheckInUnsupportedUsesLegacyOnNextSend(t *testing.T) {
 	if !slices.Equal(calls, []string{"check-in"}) {
 		t.Fatalf("failed batch immediately resent through legacy routes: %v", calls)
 	}
-	if _, err := checkIn.CheckConfig(t.Context(), "old"); !errors.Is(err, ErrConfigCheckDisabled) {
+	if _, err := checkIn.CheckConfig(t.Context(), "old"); !errors.Is(err, ErrCheckInUnsupported) {
 		t.Fatalf("config checks stayed enabled: %v", err)
 	}
 	if _, _, err := reporter.Request(t.Context(), "status", sample, 1024); err != nil {
@@ -229,7 +229,7 @@ func TestCheckInQuietMachineSendsFiveBatchesInAMinute(t *testing.T) {
 		upstream := requestFunc(func(_ context.Context, _ string, payload any, _ int64) ([]byte, http.Header, error) {
 			in := payload.(contract.CheckInRequest)
 			sent++
-			response := contract.CheckInResponse{Mode: contract.CheckInReports}
+			response := contract.CheckInResponse{}
 			if len(in.Connector) != 0 {
 				response.Connector = &contract.CheckInResult{HTTPStatus: 200}
 			}
@@ -241,7 +241,7 @@ func TestCheckInQuietMachineSendsFiveBatchesInAMinute(t *testing.T) {
 			return raw, nil, err
 		})
 		checkIn := NewCheckIn(upstream)
-		checkIn.SetMode(contract.CheckInReports)
+		checkIn.SetEnabled(true)
 		connector := checkIn.Reporter("connector", &Reports{Client: upstream, Directory: dir})
 		runtime := checkIn.Reporter("runtime", &Reports{Client: upstream, Directory: dir})
 		ctx, cancel := context.WithCancel(t.Context())
