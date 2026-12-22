@@ -98,6 +98,37 @@ test('machine apps assign, scale and replace only after cleanup', async ({ page 
   await expect.poll(() => state.assignments[1].desired).toBe('absent')
 })
 
+test('replacement requires the same qualified catalog app', async ({ page }) => {
+  const state = await setup(page)
+  const scoped = (id: string, number: number, slug: string) => {
+    const value = revision(id, number)
+    return { ...value, name: 'music', catalog_path: `${slug}/music`, definition: { ...value.definition, name: 'music' } }
+  }
+  const source = scoped(r1, 1, 'acme')
+  const target = scoped(r2, 2, 'acme')
+  const other = scoped('cccccccc-cccc-4ccc-8ccc-cccccccccccc', 1, 'other')
+  const catalogs = [target, other]
+  const summarize = ({ definition: _, ...item }: typeof target) => item
+  state.assignments.push({ ...assignment(r1, 1), app_name: source.catalog_path, revision: source })
+  await page.route('**/api/admin/apps**', route => {
+    const path = decodeURIComponent(new URL(route.request().url()).pathname)
+    if (path === '/api/admin/apps') return route.fulfill({ json: { apps: catalogs.map(head => ({ name: head.catalog_path, head: summarize(head) })), next_after_name: null } })
+    const head = catalogs.find(item => path.startsWith(`/api/admin/apps/${item.catalog_path}`))
+    if (!head) return route.fallback()
+    return route.fulfill({ json: path.endsWith(head.revision_id) ? head : { revisions: [summarize(head)], next_before_revision: null } })
+  })
+  await page.getByRole('button', { name: 'Refresh assignments' }).click()
+  const select = page.getByLabel('Catalog app for machine')
+  const replace = page.getByRole('button', { name: 'Replace revision 1', exact: true })
+  await select.selectOption('other/music')
+  await expect(page.getByRole('button', { name: 'Assign selected revision' })).toBeEnabled()
+  await expect(replace).toBeDisabled()
+  await select.selectOption('acme/music')
+  await expect(replace).toBeEnabled()
+  await replace.click()
+  await expect.poll(() => state.posts[0]).toMatchObject({ method: 'POST', path: `${base}/${r1}/replace`, body: { target: { revision_id: r2 } } })
+})
+
 test('assignment errors show field details and clear them on retry', async ({ page }) => {
   await setup(page)
   const fields = [
