@@ -18,12 +18,14 @@ import (
 	"github.com/livepeer/control-center/api/internal/controlplane/machineconfig"
 	"github.com/livepeer/control-center/api/internal/controlplane/tunnel"
 	"github.com/livepeer/control-center/runtime/contract"
+	"github.com/livepeer/control-center/runtime/gvisor"
 	"github.com/livepeer/control-center/runtime/onchain"
 )
 
 type componentObservation struct {
 	Software            []contract.SoftwareIdentity `json:"software,omitempty"`
 	GPUs                *contract.GPUs              `json:"gpus,omitempty"`
+	GPUSandbox          *gpuSandbox                 `json:"gpu_sandbox,omitempty"`
 	IngressReady        bool                        `json:"ingress_ready"`
 	IngressConfigDigest string                      `json:"ingress_config_digest,omitempty"`
 
@@ -76,6 +78,16 @@ type observedAssignment struct {
 	} `json:"health"`
 	Mode          string   `json:"-"`
 	DiscoveryApps []string `json:"-"`
+}
+
+// gpuSandbox says whether the gVisor release this Control Center installs can
+// give sandboxes access to the machine's NVIDIA driver; nvproxy accepts only
+// listed driver versions. Installed is the release the machine reported, which
+// differs until the machine is updated and was not checked.
+type gpuSandbox struct {
+	GVisor          string `json:"gvisor"`
+	DriverSupported bool   `json:"driver_supported"`
+	Installed       string `json:"installed,omitempty"`
 }
 
 type tunnelObservation struct {
@@ -344,6 +356,14 @@ func (s *Server) composeMachineObservation(m Machine, facts machineObservationFa
 		}
 		c := componentObservation{Component: name, Generation: report.Generation, ObservedAt: report.ObservedAt, ReceivedAt: &row.ReceivedAt, ExpiresAt: expires, Fresh: expires != nil && now.Before(*expires), Current: report.Generation == record.Generation, Ready: report.Ready, Reason: safeObservationReason(report.Reason), ClockUncertain: report.ClockUncertain, BundleSHA256: report.BundleSHA256, ConfigDigest: report.ConfigDigest, DeliveryReason: safeObservationReason(report.DeliveryReason)}
 		c.Software, c.GPUs, c.K3sVersion = report.Software, report.GPUs, report.K3sVersion
+		if g := report.GPUs; g != nil && g.DriverVersion != "" {
+			c.GPUSandbox = &gpuSandbox{GVisor: gvisor.Version(), DriverSupported: gvisor.SupportsNVIDIADriver(g.DriverVersion)}
+			for _, s := range report.Software {
+				if s.Component == "gvisor" && s.Scope == "installed" {
+					c.GPUSandbox.Installed = s.Version
+				}
+			}
+		}
 		c.IngressReady, c.IngressConfigDigest = report.IngressReady, report.IngressConfigDigest
 		c.Onchain = report.Onchain
 		if c.Onchain != nil {

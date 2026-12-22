@@ -374,6 +374,7 @@ COMPONENTS = (
               (Location(BOOTSTRAP, r"^FLUX_VERSION='([^']+)'$"),)),
     Component('gVisor', 'google/gvisor', ('gvisor.dev/gvisor',),
               (Location(BOOTSTRAP, r"^GVISOR_VERSION='([^']+)'$"),), calendar=True,
+              together=('runtime/gvisor/nvidia-drivers.json',),
               note='gVisor publishes no security advisories; only its release notes show security fixes.'),
     Component('cloudflared', 'cloudflare/cloudflared', ('github.com/cloudflare/cloudflared',),
               (Location('runtime/services/Dockerfile.tunnel',
