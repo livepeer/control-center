@@ -85,8 +85,6 @@ Publishing a definition that matches an active revision returns that revision, i
 2. Select **Create app** in your catalog and provide TOML with one or more `[[apps]]`. Use a local workload key for the top-level `name`. For example, `music` in catalog `acme` has the catalog path `acme/music`, and a public entry named `visualizer` or `Acme/Visualizer` becomes `acme/visualizer`. Another catalog's prefix or names that collide after normalization invalidate the definition.
 3. Validate and publish the definition. Only the catalog owner can publish or retire its revisions. An administrator assigns a revision and replica count to serve it. Discovery matches public app names case-insensitively and can return multiple registered endpoints with the same name.
 
-Existing apps start unowned. Administrators continue to manage their revisions using their existing workload keys and TOML definitions. The migration reserves existing public prefixes, including while older API instances are running. Publisher catalog creation defaults to off. After upgrading all API instances, verify that an administrator can publish a revision for an existing app, then set `PublisherCatalogsEnabled = true` or `PUBLISHER_CATALOGS_ENABLED=true`.
-
 ### Catalog API
 
 Routes under `/api/admin/apps` require administrator authorization.
