@@ -307,10 +307,19 @@ render_containerd_config() {
 HOST_FEATURES='{"telemetry":1}'
 record_host_features() {
   local features=$HOST_FEATURES
-  if gpu_offered; then features=$(jq -c '. + {gpu: 1}' <<< "$features"); fi
+  # GPUs are offered in the features before gpu.json and withdrawn in gpu.json
+  # first, so Runtime never reports gpu.json ahead of the features.
+  if gpu_offered; then
+    features=$(jq -c '. + {gpu: 1}' <<< "$features")
+  elif gpu_saved; then
+    record_gpu_support withdrawn "$GPU_WITHDRAW_REASON"
+  else
+    record_gpu_support off
+  fi
   jq -nc --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson features "$features" \
     '{recorded_at:$at,features:$features}' |
     atomic_write "$INSTALL_DIR/volumes/installed-software/host-features.json" 0644
+  if gpu_offered; then record_gpu_support offered; fi
 }
 
 kube() { "$INSTALL_DIR/bin/k3s" kubectl --kubeconfig "$INSTALL_DIR/config/kubeconfig.yaml" --request-timeout=30s "$@"; }

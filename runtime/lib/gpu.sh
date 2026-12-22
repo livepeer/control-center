@@ -34,6 +34,8 @@ GPU_CHECK_FAILED=0
 # GPU_STRICT is 1 when this run checks GPUs strictly: a failed GPU smoke test
 # then stops it too.
 GPU_STRICT=0
+# GPU_WITHDRAW_REASON says why a run that only warned does not offer GPUs.
+GPU_WITHDRAW_REASON=check_failed
 
 # preflight_gpu runs the GPU check, as a warning for a host that already
 # offers GPUs unless --gpu asks for it again.
@@ -59,7 +61,7 @@ preflight_gpu() {
       log 'warning: GPU apps cannot run on this host until the GPU check passes; fix the warning above, or rerun with --no-gpu'
     elif gpu_smoke_failed_last; then
       # Only --gpu tries again, so that reruns do not offer a broken host.
-      GPU_CHECK_FAILED=1
+      GPU_CHECK_FAILED=1 GPU_WITHDRAW_REASON=smoke_failed
       log "warning: the last GPU smoke test failed (see $INSTALL_DIR/logs/gpu-smoke.log), so this host does not offer GPUs; fix the cause, then rerun with --gpu"
     fi
   elif [[ -z ${GPU_REQUEST:-} ]]; then
@@ -96,21 +98,27 @@ withdraw_gpu_feature_or_warn() {
   managed_installation || exit 0
   log 'The GPU check failed; withdrawing the gpu host feature.'
   lock_installation 120
-  check_host_paths volumes volumes/installed-software volumes/installed-software/host-features.json
+  check_host_paths volumes volumes/installed-software volumes/installed-software/host-features.json \
+    volumes/installed-software/gpu.json
   withdraw_gpu_feature
 }
 
 # run_checked runs a function in a subshell with errexit on, stores its exit
 # status in the variable named by $1, and keeps the caller's errexit setting.
+# The caller's ERR trap, such as bootstrap's diagnostics, is suspended
+# meanwhile: a failure here is the caller's to handle.
 run_checked() {
   local -n result=$1
-  local errexit=0
+  local errexit=0 errtrap
   [[ $- == *e* ]] && errexit=1
+  errtrap=$(trap -p ERR)
+  trap - ERR
   set +e
   (set -e; "${@:2}")
   # shellcheck disable=SC2034 # result names the caller's variable.
   result=$?
   if (( errexit )); then set -e; fi
+  if [[ -n $errtrap ]]; then eval "$errtrap"; fi
 }
 
 # gpu_sandboxes prints the PID of each running gVisor sandbox with nvproxy on
@@ -287,14 +295,53 @@ apply_gpu_choice() {
     if gpu_handlers_present; then require_no_gpu_pods; fi
     rm -f -- "$INSTALL_DIR/state/gpu"
   fi
-  gpu_offered || withdraw_gpu_feature
+  gpu_offered || withdraw_gpu_feature "$GPU_WITHDRAW_REASON"
 }
 
+# withdraw_gpu_feature stops offering GPUs, and records why: GPU support is
+# off, or the reason given (check_failed by default) for a host whose saved
+# choice is on. The reason is written first, so that a report between the two
+# writes never shows GPUs offered without the feature.
 withdraw_gpu_feature() {
   local record="$INSTALL_DIR/volumes/installed-software/host-features.json" updated
-  [[ -f $record ]] || return 0
-  updated=$(jq -ec 'select(.features.gpu != null) | del(.features.gpu)' "$record") || return 0
-  atomic_write "$record" 0644 <<< "$updated"
+  if gpu_saved; then record_gpu_support withdrawn "${1:-check_failed}"; else record_gpu_support off; fi
+  if [[ -f $record ]] && updated=$(jq -ec 'select(.features.gpu != null) | del(.features.gpu)' "$record"); then
+    atomic_write "$record" 0644 <<< "$updated"
+  fi
+}
+
+# record_gpu_support writes installed-software/gpu.json, which Runtime reports
+# to Control Center: GPU support off, offered or withdrawn and why, and the
+# last GPU smoke test's outcome with its time, which stays until a new test
+# replaces it. A run before the directory exists has nothing to report yet.
+# Only the status page depends on it, so a failed write only warns.
+record_gpu_support() {
+  local dir="$INSTALL_DIR/volumes/installed-software" smoke='' at='' _ record status
+  [[ -d $dir ]] || return 0
+  if [[ -f "$INSTALL_DIR/logs/gpu-smoke.log" ]]; then
+    read -r smoke at _ < "$INSTALL_DIR/logs/gpu-smoke.log" || true
+    at=${at%:}
+    if [[ ! $smoke =~ ^(passed|skipped|failed)$ || ! $at =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
+      smoke='' at=''
+    fi
+  fi
+  record=$(jq -nc --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg state "$1" --arg reason "${2:-}" --arg smoke "$smoke" --arg smoke_at "$at" '
+    {recorded_at: $at, state: $state} + (if $reason == "" then {} else {reason: $reason} end) +
+    (if $smoke == "" then {} else {smoke: $smoke, smoke_at: $smoke_at} end)') || record=''
+  status=1
+  # run_checked keeps errexit on inside atomic_write, so a failed step never
+  # moves a partial file into place.
+  if [[ -n $record ]]; then run_checked status atomic_write "$dir/gpu.json" 0644 <<< "$record"; fi
+  if (( status != 0 )); then
+    rm -f -- "$dir"/gpu.json.tmp.* || true
+    # The old record may still say offered after a withdrawal; without it, the
+    # status page falls back to what an older bootstrap shows. A new record
+    # already in place, when only the final sync failed, stays.
+    if [[ -z $record || $(cat -- "$dir/gpu.json" 2>/dev/null || true) != "$record" ]]; then
+      rm -f -- "$dir/gpu.json" || true
+    fi
+    log 'warning: could not record the GPU support for Control Center'
+  fi
 }
 
 # gpu_status describes GPU support for --status.
@@ -597,12 +644,14 @@ gpu_smoke_pod() {
   grep -Eq '^GPU [0-9]+: ' <<< "$output"
 }
 
-# gpu_smoke_record writes the outcome with its time and reason, then details.
+# gpu_smoke_record writes the outcome with its time and reason, then details,
+# and reports it with the GPU support; a failure withdraws GPU support next.
 gpu_smoke_record() {
   {
     printf '%s %s%s\n' "$1" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${2:+: $2}"
     if [[ -n ${3:-} ]]; then printf '%s\n' "$3"; fi
   } | atomic_write "$INSTALL_DIR/logs/gpu-smoke.log"
+  [[ $1 == failed ]] || record_gpu_support offered
 }
 
 # gpu_smoke_skipped records a smoke test that could not run, with a warning,
@@ -617,7 +666,7 @@ gpu_smoke_skipped() {
 # stops; others warn.
 gpu_smoke_failed() {
   gpu_smoke_record failed "$1" "${2:-}"
-  withdraw_gpu_feature
+  withdraw_gpu_feature smoke_failed
   (( ! GPU_STRICT )) ||
     die "the GPU smoke test failed: $1; see $INSTALL_DIR/logs/gpu-smoke.log, fix the cause, then rerun with --gpu"
   log "warning: the GPU smoke test failed: $1; see $INSTALL_DIR/logs/gpu-smoke.log"

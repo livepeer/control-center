@@ -267,7 +267,7 @@ func httpSource(ctx context.Context, args []string) error {
 	store := artifact.Store{Directory: *directory}
 	checkIn := transport.NewCheckIn(control)
 	ordered := &transport.Reports{Client: control, Directory: filepath.Join(*directory, "reports")}
-	source := httpsource.Source{Reporter: checkIn.Reporter("runtime", ordered), Control: control, CheckIn: checkIn, Kube: kube, Store: store, ArtifactURL: *artifactURL, IdentityFile: *identity, InstalledSoftwareFile: "/installed-software/software.json", HostFeaturesFile: "/installed-software/host-features.json", NodeName: os.Getenv("NODE_NAME")}
+	source := httpsource.Source{Reporter: checkIn.Reporter("runtime", ordered), Control: control, CheckIn: checkIn, Kube: kube, Store: store, ArtifactURL: *artifactURL, IdentityFile: *identity, InstalledSoftwareFile: "/installed-software/software.json", HostFeaturesFile: "/installed-software/host-features.json", GPUSupportFile: "/installed-software/gpu.json", NodeName: os.Getenv("NODE_NAME")}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	socketErrors := make(chan error, 1)

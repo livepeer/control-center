@@ -125,27 +125,46 @@ func (l *Lease) Finish(ctx context.Context, failed bool, delay, jitter time.Dura
  WHERE node_id=$1 AND lease_id=$2`, l.Machine.NodeID, l.ID, failed, delay.Seconds(), jitter.Seconds(), l.Revision, retryAt)
 }
 
-// LatestSoftware returns the software in the machine's runtime report from the
-// current or an earlier credential. Host features stay with the host across
-// credential refreshes, which cannot change them, so until the new credential
-// reports, the last report still describes them. The current credential's
-// report counts too, since it can arrive after Report found none.
-// Re-enrollment creates a new machine.
-func (s Store) LatestSoftware(ctx context.Context, m Machine) ([]contract.SoftwareIdentity, error) {
-	var raw []byte
-	err := s.DB.QueryRowContext(ctx, `SELECT COALESCE((report || COALESCE(observation,'{}'::jsonb))->'software','[]'::jsonb) FROM lpcc.machine_reports WHERE node_id=$1 AND component='runtime' AND credential_version<=$2`, m.NodeID, m.CredentialVersion).Scan(&raw)
-	if err != nil {
-		return nil, err
-	}
-	var software []contract.SoftwareIdentity
-	if err = json.Unmarshal(raw, &software); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrUnreadableSoftware, err)
-	}
-	return software, nil
+// HostReport is what a runtime report says about the host: its software,
+// including host features, and its GPUs.
+type HostReport struct {
+	Software []contract.SoftwareIdentity `json:"software"`
+	GPUs     *contract.GPUs              `json:"gpus"`
 }
 
-// ErrUnreadableSoftware is a report row whose software this API cannot decode.
-var ErrUnreadableSoftware = errors.New("unreadable report software")
+// LatestHost returns what the machine's runtime report from the current or an
+// earlier credential says about the host. Host features and the driver stay
+// with the host across credential refreshes, which cannot change them, so
+// until the new credential reports, the last report still describes them.
+// The current credential's report counts too, since it can arrive after
+// Report found none. Re-enrollment creates a new machine.
+func (s Store) LatestHost(ctx context.Context, m Machine) (HostReport, error) {
+	var raw []byte
+	var host HostReport
+	err := s.DB.QueryRowContext(ctx, `SELECT jsonb_build_object('software',COALESCE(r->'software','[]'::jsonb),'gpus',r->'gpus') FROM (SELECT report || COALESCE(observation,'{}'::jsonb) AS r FROM lpcc.machine_reports WHERE node_id=$1 AND component='runtime' AND credential_version<=$2) latest`, m.NodeID, m.CredentialVersion).Scan(&raw)
+	if err != nil {
+		return host, err
+	}
+	var parts struct {
+		Software json.RawMessage `json:"software"`
+		GPUs     json.RawMessage `json:"gpus"`
+	}
+	if err = json.Unmarshal(raw, &parts); err == nil {
+		err = json.Unmarshal(parts.Software, &host.Software)
+	}
+	if err != nil {
+		return HostReport{}, fmt.Errorf("%w: %v", ErrUnreadableReport, err)
+	}
+	// An unreadable inventory only leaves the driver unknown.
+	if json.Unmarshal(parts.GPUs, &host.GPUs) != nil {
+		host.GPUs = nil
+	}
+	return host, nil
+}
+
+// ErrUnreadableReport is a report row whose host details this API cannot
+// decode.
+var ErrUnreadableReport = errors.New("unreadable report")
 
 func (s Store) Report(ctx context.Context, m Machine, component string) (Report, time.Time, error) {
 	var r Report

@@ -1265,7 +1265,7 @@ func TestCredentialRefreshKeepsGPUWorkloads(t *testing.T) {
 	}
 	// The fallback also reads a report that the current credential sent
 	// after Report found none.
-	if software, err := (machineconfig.Store{DB: s.db}).LatestSoftware(t.Context(), machineconfig.Machine{NodeID: m.NodeID, CredentialVersion: 1}); err != nil || !machineconfig.GPUCapable(software) {
+	if host, err := (machineconfig.Store{DB: s.db}).LatestHost(t.Context(), machineconfig.Machine{NodeID: m.NodeID, CredentialVersion: 1}); err != nil || !machineconfig.GPUCapable(host.Software) {
 		t.Fatal("current credential's report not read", err)
 	}
 	m.CredentialVersion = 2
@@ -1274,9 +1274,14 @@ func TestCredentialRefreshKeepsGPUWorkloads(t *testing.T) {
 		t.Fatal("a later credential's report was used")
 	}
 	execSQL(t, s.db, `UPDATE lpcc.machine_reports SET credential_version=1 WHERE node_id=$1 AND component='runtime'`, m.NodeID)
+	// An unreadable inventory leaves the features.
+	execSQL(t, s.db, `UPDATE lpcc.machine_reports SET report=jsonb_set(report,'{gpus}','"bad"') WHERE node_id=$1 AND component='runtime'`, m.NodeID)
+	if host, err := (machineconfig.Store{DB: s.db}).LatestHost(t.Context(), configurationMachine(m)); err != nil || host.GPUs != nil || !machineconfig.GPUCapable(host.Software) {
+		t.Fatal("unreadable GPUs hid the host features", host, err)
+	}
 	// A previous report this API cannot read names no features.
 	execSQL(t, s.db, `UPDATE lpcc.machine_reports SET report=jsonb_set(report,'{software}','{"component":"host-gpu"}') WHERE node_id=$1 AND component='runtime'`, m.NodeID)
-	if _, err := (machineconfig.Store{DB: s.db}).LatestSoftware(t.Context(), configurationMachine(m)); !errors.Is(err, machineconfig.ErrUnreadableSoftware) {
+	if _, err := (machineconfig.Store{DB: s.db}).LatestHost(t.Context(), configurationMachine(m)); !errors.Is(err, machineconfig.ErrUnreadableReport) {
 		t.Fatal("unreadable software not reported", err)
 	}
 	if d := desiredConfiguration(s, m, nil); d.GPUCapable || d.ReportError != nil {
@@ -1284,7 +1289,7 @@ func TestCredentialRefreshKeepsGPUWorkloads(t *testing.T) {
 	}
 	other := configurationMachine(m)
 	other.NodeID = strings.Repeat("z", len(m.NodeID))
-	if _, err := (machineconfig.Store{DB: s.db}).LatestSoftware(t.Context(), other); !errors.Is(err, sql.ErrNoRows) {
+	if _, err := (machineconfig.Store{DB: s.db}).LatestHost(t.Context(), other); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatal("another machine's report was read", err)
 	}
 }
