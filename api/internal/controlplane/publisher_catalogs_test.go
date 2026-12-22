@@ -29,6 +29,33 @@ func readPublished(t *testing.T, w *httptest.ResponseRecorder, status int) Catal
 	return result.Revision
 }
 
+func TestPublisherCatalogListing(t *testing.T) {
+	s := newTestServer(t)
+	s.params.PublisherCatalogsEnabled = true
+	for _, tc := range []struct{ session, slug string }{
+		{"session-a", "alpha"}, {"session-b", "beta"}, {"session-a", "zulu"},
+	} {
+		requireStatus(t, request(t, s, "POST", testPublisherCatalogs, tc.session, map[string]string{"slug": tc.slug}), 201)
+	}
+	requireStatus(t, request(t, s, "GET", testPublisherCatalogs, "", nil), 401)
+	for _, tc := range []struct{ session, query, slug, next string }{
+		{"session-a", "?limit=1", "alpha", "alpha"},
+		{"session-a", "?limit=1&after_slug=ALPHA", "zulu", ""},
+		{"session-b", "", "beta", ""},
+	} {
+		w := request(t, s, "GET", testPublisherCatalogs+tc.query, tc.session, nil)
+		requireStatus(t, w, 200)
+		var page struct {
+			Catalogs []publisherCatalog `json:"catalogs"`
+			Next     string             `json:"next_after_slug"`
+		}
+		requireNoError(t, json.Unmarshal(w.Body.Bytes(), &page))
+		if len(page.Catalogs) != 1 || page.Catalogs[0].Slug != tc.slug || page.Next != tc.next {
+			t.Fatalf("%s %s returned %s", tc.session, tc.query, w.Body.String())
+		}
+	}
+}
+
 func TestPublisherCatalogOwnership(t *testing.T) {
 	s := newTestServer(t)
 	adminA(t, s)
