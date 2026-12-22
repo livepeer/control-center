@@ -51,6 +51,7 @@ TRAEFIK_UNPINNED = TRAEFIK_PIN.replace(f'    image:\n      repository: library/t
 assert TRAEFIK_UNPINNED != TRAEFIK_PIN
 UPGRADE_DIGEST = 'sha256:' + 'b' * 64
 CLOUDFLARED_DIGEST = 'sha256:' + 'd' * 64
+PLUGIN_DIGEST = 'sha256:' + '7' * 64
 # As the bootstrap's overlay on what `flux install` exports: it patches a
 # Deployment, but not its image.
 FLUX_OVERLAY = '''apiVersion: kustomize.config.k8s.io/v1beta1
@@ -83,6 +84,8 @@ FIXTURE = {
     'deploy/compose.yaml': f'services:\n  tunnel:\n    image: cloudflare/cloudflared:2026.10.7@{CLOUDFLARED_DIGEST}\n',
     upstream_check.SUC: ('spec:\n  template:\n    spec:\n      containers:\n      - name: controller\n'
                          '        image: rancher/system-upgrade-controller:v0.21.0\n'),
+    upstream_check.GPU_DEVICE_PLUGIN: ('spec:\n  template:\n    spec:\n      containers:\n      - name: device-plugin\n'
+                                       f'        image: nvcr.io/nvidia/k8s-device-plugin:v0.20.2@{PLUGIN_DIGEST}\n'),
 }
 
 
@@ -139,7 +142,8 @@ class FakeUpstream:
         self.requests = []
         self.images = {('rancher/k3s-upgrade', 'v1.37.2-k3s1'): {UPGRADE_DIGEST},
                        ('cloudflare/cloudflared', '2026.10.7'): {CLOUDFLARED_DIGEST},
-                       ('library/traefik', 'v3.7.21'): {TRAEFIK_DIGEST}}
+                       ('library/traefik', 'v3.7.21'): {TRAEFIK_DIGEST},
+                       ('nvcr.io/nvidia/k8s-device-plugin', 'v0.20.2'): {PLUGIN_DIGEST}}
         self.image_list = ('docker.io/rancher/klipper-helm:v0.13.3-build20261021\n'
                            'docker.io/rancher/klipper-lb:v0.4.17\n'
                            'docker.io/rancher/local-path-provisioner:v0.0.37\n'
@@ -182,6 +186,7 @@ class FakeUpstream:
                              release('v2.10.9', '2026-12-04', draft=True), release('v2.10.1', '2026-11-20'), release(self.flux)],
             'google/gvisor': [release('release-20991231.0', '2099-12-31')],
             'NVIDIA/nvidia-container-toolkit': [release('v1.20.3')],
+            'NVIDIA/k8s-device-plugin': [release('v0.20.2')],
             'cloudflare/cloudflared': [release('2026.10.7'), release('2026.9.0')],
             'rancher/system-upgrade-controller': [release('v0.21.0')],
             'traefik/traefik': [release('v3.7.21')],
@@ -223,9 +228,10 @@ class FakeUpstream:
             return f'module {module}\n\ngo 1.25.0\n'
         raise AssertionError(f'unexpected file {repository}@{ref}:{path}')
 
-    def digests(self, repository, tag):
-        self.requests.append(f'docker.io/{repository}:{tag}')
-        return self.images.get((repository, tag), set())
+    def digests(self, image, tag):
+        host = image.split('/')[0]
+        self.requests.append(f'{image if host in upstream_check.REGISTRIES else "docker.io/" + image}:{tag}')
+        return self.images.get((image, tag), set())
 
 
 class PinTests(unittest.TestCase):
@@ -250,6 +256,8 @@ class PinTests(unittest.TestCase):
                           ('Flux v2.10.0', upstream_check.BOOTSTRAP, 5, '', '', ''),
                           ('gVisor release-20261101.0', upstream_check.BOOTSTRAP, 6, '', '', ''),
                           ('NVIDIA Container Toolkit v1.20.3', upstream_check.BOOTSTRAP, 7, '', '', ''),
+                          ('NVIDIA device plugin v0.20.2', upstream_check.GPU_DEVICE_PLUGIN, 6,
+                           'nvcr.io/nvidia/k8s-device-plugin', 'v0.20.2', PLUGIN_DIGEST),
                           ('cloudflared 2026.10.7', 'runtime/services/Dockerfile.tunnel', 2, '', '', ''),
                           ('cloudflared 2026.10.7', 'deploy/compose.yaml', 3,
                            'cloudflare/cloudflared', '2026.10.7', CLOUDFLARED_DIGEST),
@@ -305,7 +313,10 @@ class PinTests(unittest.TestCase):
                     (('rancher/k3s-upgrade', 'v1.37.2-k3s1'), upstream_check.K3S_UPGRADE_IMAGE + ':1',
                      'is not rancher/k3s-upgrade:v1.37.2-k3s1 on Docker Hub, so it is not known to run K3s v1.37.2+k3s1'),
                     (('cloudflare/cloudflared', '2026.10.7'), 'deploy/compose.yaml:3',
-                     'is not cloudflare/cloudflared:2026.10.7 on Docker Hub, so it is not known to run cloudflared 2026.10.7')]:
+                     'is not cloudflare/cloudflared:2026.10.7 on Docker Hub, so it is not known to run cloudflared 2026.10.7'),
+                    (('nvcr.io/nvidia/k8s-device-plugin', 'v0.20.2'), upstream_check.GPU_DEVICE_PLUGIN + ':6',
+                     'is not nvcr.io/nvidia/k8s-device-plugin:v0.20.2 on nvcr.io, '
+                     'so it is not known to run NVIDIA device plugin v0.20.2')]:
                 with self.subTest(image=image):
                     fake = FakeUpstream(root)
                     fake.images[image] = {'sha256:' + 'c' * 64}
@@ -1304,6 +1315,26 @@ class UpstreamTests(unittest.TestCase):
             patch, _ = self.answer(responses)
             with self.subTest(label), patch, self.assertRaisesRegex(CheckError, message):
                 upstream_check.Upstream().digests('rancher/k3s-upgrade', 'v1.37.2-k3s1')
+
+    def test_an_images_digests_in_another_registry(self):
+        index = json.dumps({'mediaType': 'application/vnd.oci.image.index.v1+json', 'manifests': [
+            {'digest': 'sha256:' + 'a' * 64, 'platform': {'os': 'linux', 'architecture': 'amd64'}}]}).encode()
+        token = Response(json.dumps({'token': 'anonymous'}).encode())
+        patch, requests = self.answer({'/token': token, '/v2/nvidia/k8s-device-plugin/manifests/v0.20.2': Response(index)})
+        with patch:
+            found = upstream_check.Upstream().digests('nvcr.io/nvidia/k8s-device-plugin', 'v0.20.2')
+        self.assertEqual(found, {'sha256:' + hashlib.sha256(index).hexdigest(), 'sha256:' + 'a' * 64})
+        self.assertEqual(urlsplit(requests[0].full_url)[:3], ('https', 'nvcr.io', '/token'))
+        self.assertEqual(parse_qs(urlsplit(requests[0].full_url).query),
+                         {'service': ['registry'], 'scope': ['repository:nvidia/k8s-device-plugin:pull']})
+        self.assertEqual(requests[1].full_url, 'https://nvcr.io/v2/nvidia/k8s-device-plugin/manifests/v0.20.2')
+        self.assertEqual(requests[1].get_header('Authorization'), 'Bearer anonymous')
+        # A registry without a known API stops the check instead of asking Docker Hub.
+        for image in ('ghcr.io/livepeer/node', 'localhost:5000/node', 'localhost/node'):
+            patch, requests = self.answer({})
+            with self.subTest(image), patch, self.assertRaisesRegex(CheckError, 'no registry API is known for'):
+                upstream_check.Upstream().digests(image, 'v1')
+            self.assertEqual(requests, [])
 
 
 class PaginationTests(unittest.TestCase):

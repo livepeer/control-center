@@ -80,6 +80,9 @@ func Build(m Desired) ([]byte, string, error) {
 	if err = addTelemetry(files, m); err != nil {
 		return nil, "", err
 	}
+	if err = addGPU(files, m); err != nil {
+		return nil, "", err
+	}
 	if err = addSystemWorkloads(files, m); err != nil {
 		return nil, "", err
 	}

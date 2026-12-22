@@ -5,10 +5,10 @@ Dependabot updates Go modules, npm packages, GitHub Actions and Dockerfile base
 images. It does not see the K3s, Flux and gVisor releases that
 runtime/bootstrap-livepeer.sh installs on machines, the K3s upgrade image that
 machines upgrade to, the cloudflared release the tunnels run, the System
-Upgrade Controller image in the machine bundle, the Flux controllers that the
-bootstrap installs (FLUX_COMPONENTS), or the services that K3s bundles, such as
-Traefik (BUNDLED lists which). This tool reads those pins from the working tree
-and asks upstream two questions:
+Upgrade Controller and NVIDIA device plugin images in the machine bundle, the
+Flux controllers that the bootstrap installs (FLUX_COMPONENTS), or the services
+that K3s bundles, such as Traefik (BUNDLED lists which). This tool reads those
+pins from the working tree and asks upstream two questions:
 
 - Does a published security advisory cover a pinned version? It reads each
   upstream repository's own advisories, which can appear there days before
@@ -35,7 +35,7 @@ a K3s release channel or a release list that cannot be read stops the check; an
 advisory range that cannot be read is reported, to be checked by hand. Neither
 is taken to mean "not affected" or "no update". A pin with an image digest
 names its release only in its tag, while the digest decides what runs, so the
-digest must be that tag's image on Docker Hub. Likewise a Flux controller's
+digest must be that tag's image in its registry. Likewise a Flux controller's
 release is the one whose Deployment Flux installs, so a kustomization on the
 way that could change its image stops the check.
 
@@ -71,6 +71,9 @@ API = 'https://api.github.com'
 K3S_CHANNELS = 'https://update.k3s.io/v1-release/channels'
 DOCKER_AUTH = 'https://auth.docker.io/token'
 DOCKER_REGISTRY = 'https://registry-1.docker.io'
+# Registries other than Docker Hub that pinned images come from, by the host
+# that image names start with: the token endpoint, its service and the API.
+REGISTRIES = {'nvcr.io': ('https://nvcr.io/token', 'registry', 'https://nvcr.io')}
 MANIFEST_TYPES = ', '.join(('application/vnd.oci.image.index.v1+json',
                             'application/vnd.docker.distribution.manifest.list.v2+json',
                             'application/vnd.oci.image.manifest.v1+json',
@@ -79,6 +82,7 @@ DIGEST = re.compile(r'sha256:[0-9a-f]{64}')
 BOOTSTRAP = 'runtime/bootstrap-livepeer.sh'
 K3S_UPGRADE_IMAGE = 'runtime/config/k3s-upgrade-image'
 SUC = 'api/internal/controlplane/machineconfig/templates/system/upgrade-controller/suc.yaml'
+GPU_DEVICE_PLUGIN = 'api/internal/controlplane/machineconfig/gpu/device-plugin.yaml'
 MAX_PAGES = 20
 
 # Advisories checked by hand that do not apply to a pin, by GHSA ID, component
@@ -111,8 +115,9 @@ class Location:
     # Matched against the whole file, without comments, in multiline mode; it
     # must match once, and group 1 is the version.
     pattern: str = ''
-    # For an image reference: its Docker Hub repository. Group 2 of pattern is
-    # then the image's digest, if it has one, which must be the tag's.
+    # For an image reference: its Docker Hub repository, or its name in one of
+    # REGISTRIES. Group 2 of pattern is then the image's digest, if it has one,
+    # which must be the tag's.
     image: str = ''
     # Instead of pattern: given the tree's root, returns the Pin's fields
     # (version and line, and image, tag and digest for a digest), or None when
@@ -382,6 +387,11 @@ COMPONENTS = (
               ('github.com/NVIDIA/nvidia-container-toolkit',),
               (Location(BOOTSTRAP, r"^NVIDIA_TOOLKIT_VERSION='([^']+)'$"),),
               note='Update NVIDIA_TOOLKIT_SHA256 with it; tools/nvidia-toolkit-pin.py checks the pair.'),
+    # Privileged on GPU machines, from the machine bundle's GPU workloads.
+    Component('NVIDIA device plugin', 'NVIDIA/k8s-device-plugin', ('github.com/NVIDIA/k8s-device-plugin',),
+              (Location(GPU_DEVICE_PLUGIN, r'^\s+image: nvcr\.io/nvidia/k8s-device-plugin:([^\s@]+)(?:@(\S+))?\s*$',
+                        image='nvcr.io/nvidia/k8s-device-plugin'),),
+              note='Check its settings against docs/gpu-validation.md before updating it.'),
     Component('cloudflared', 'cloudflare/cloudflared', ('github.com/cloudflare/cloudflared',),
               (Location('runtime/services/Dockerfile.tunnel',
                         r'/cloudflare/cloudflared/releases/download/([^/\s]+)/cloudflared-linux-amd64'),
@@ -560,7 +570,7 @@ def _records(data, url):
 
 
 class Upstream:
-    """Reads GitHub's REST API, K3s's release channels and Docker Hub."""
+    """Reads GitHub's REST API, K3s's release channels and image registries."""
 
     def __init__(self, token=None):
         self.token = token
@@ -602,14 +612,22 @@ class Upstream:
         url = f'{API}/repos/{repository}/contents/{path}?ref={quote(ref, safe="")}'
         return self._get(url, 'application/vnd.github.raw')[0].decode()
 
-    def digests(self, repository, tag):
-        """The digests that repository:tag has on Docker Hub: its manifest's,
-        and, for an index, the image's for each platform."""
-        scope = urlencode({'service': 'registry.docker.io', 'scope': f'repository:{repository}:pull'})
-        token = _decode(self._get(f'{DOCKER_AUTH}?{scope}', 'application/json')[0], DOCKER_AUTH)
+    def digests(self, image, tag):
+        """The digests that image:tag has in its registry, Docker Hub unless the
+        image starts with a host in REGISTRIES: its manifest's, and, for an
+        index, the image's for each platform."""
+        host, _, repository = image.partition('/')
+        if host in REGISTRIES:
+            auth, service, registry = REGISTRIES[host]
+        elif '.' in host or ':' in host or host == 'localhost':
+            raise CheckError(f'{image}: no registry API is known for {host}')
+        else:
+            auth, service, registry, repository = DOCKER_AUTH, 'registry.docker.io', DOCKER_REGISTRY, image
+        scope = urlencode({'service': service, 'scope': f'repository:{repository}:pull'})
+        token = _decode(self._get(f'{auth}?{scope}', 'application/json')[0], auth)
         if not isinstance(token, dict) or not isinstance(token.get('token'), str):
-            raise CheckError(f'{DOCKER_AUTH}: no token to read {repository}')
-        url = f'{DOCKER_REGISTRY}/v2/{repository}/manifests/{quote(tag, safe="")}'
+            raise CheckError(f'{auth}: no token to read {repository}')
+        url = f'{registry}/v2/{repository}/manifests/{quote(tag, safe="")}'
         body, _ = self._get(url, MANIFEST_TYPES, {'Authorization': 'Bearer ' + token['token']})
         manifest = _decode(body, url)
         if not isinstance(manifest, dict):
@@ -637,8 +655,8 @@ class Pin:
     # How the pin reaches machines when another pin brings it, such as
     # "bundled with K3s v1.37.2+k3s1".
     via: str = ''
-    # An image pinned by digest: its Docker Hub repository, the tag that names
-    # the release, and the digest, which must be that tag's.
+    # An image pinned by digest: its repository (Location.image), the tag that
+    # names the release, and the digest, which must be that tag's.
     image: str = ''
     tag: str = ''
     digest: str = ''
@@ -935,7 +953,8 @@ def verify_digests(upstream, pins):
     names the release that is checked. So the digest must be the tag's image."""
     for pin in pins:
         if pin.digest and pin.digest not in upstream.digests(pin.image, pin.tag):
-            raise CheckError(f'{pin.path}:{pin.line}: {pin.digest} is not {pin.image}:{pin.tag} on Docker Hub, '
+            registry = pin.image.partition('/')[0] if pin.image.partition('/')[0] in REGISTRIES else 'Docker Hub'
+            raise CheckError(f'{pin.path}:{pin.line}: {pin.digest} is not {pin.image}:{pin.tag} on {registry}, '
                              f'so it is not known to run {pin.label}')
 
 

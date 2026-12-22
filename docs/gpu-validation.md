@@ -108,7 +108,14 @@ with recommendations on the decisions listed in #206. The files in
    handler `runsc-gpu`, label the node `nvidia.com/gpu.present=true` and apply
    [`device-plugin.yaml`](gpu-validation/device-plugin.yaml), which uses the
    toolkit package's `/usr/bin/nvidia-cdi-hook`; the bootstrap's `--gpu`
-   installs the hook as `/opt/livepeer/bin/nvidia-cdi-hook` instead. In
+   installs the hook as `/opt/livepeer/bin/nvidia-cdi-hook` instead, and
+   Control Center now delivers the plugin and both GPU runtime classes to hosts
+   with GPU support on (see the GPU section of the Runtime README). Its
+   manifest also drops the chart's service account and RBAC and denies all
+   network traffic; the plugin uses neither, and registered the L4 with them
+   removed. Delete this validation plugin (its namespace, ClusterRole and
+   ClusterRoleBinding) before Control Center delivers its own, since both
+   register `nvidia.com/gpu` and write the same CDI spec. In
    `cdi-cri` mode the plugin writes
    `/var/run/cdi/k8s.device-plugin.nvidia.com-gpu.json` and names devices by GPU
    UUID. containerd 2 reads `/var/run/cdi` by default.

@@ -1233,3 +1233,58 @@ func TestClaimedReconciliationReadsSettingsAgain(t *testing.T) {
 		t.Fatal("reconciliation kept the stale read", appsError, err)
 	}
 }
+
+// A credential refresh keeps a GPU host's GPU workloads until the new
+// credential reports: the previous credential's last report still names the
+// host feature, which stays with the host.
+func TestCredentialRefreshKeepsGPUWorkloads(t *testing.T) {
+	s := newTestServer(t)
+	s.configs = s.newConfigurationManager()
+	c := enroll(t, s, ownerA, strings.Repeat("b", 64))
+	m, e := s.authenticateMachine(t.Context(), c["node_id"], c["token"], false)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if desiredConfiguration(s, m, nil).GPUCapable {
+		t.Fatal("GPU workloads without a report")
+	}
+	execSQL(t, s.db, `INSERT INTO lpcc.machine_reports(node_id,component,generation,credential_version,report) VALUES($1,'runtime',1,$2,$3)
+ ON CONFLICT(node_id,component) DO UPDATE SET report=EXCLUDED.report,credential_version=EXCLUDED.credential_version`,
+		m.NodeID, m.CredentialVersion, `{"component":"runtime","software":[{"component":"host-gpu","scope":"installed","version":"1"},{"component":"host-telemetry","scope":"installed","version":"1"}]}`)
+	if d := desiredConfiguration(s, m, nil); !d.GPUCapable || d.ReportError != nil {
+		t.Fatal("GPU feature not read", d.ReportError)
+	}
+	m.CredentialVersion++
+	if d := desiredConfiguration(s, m, nil); !d.GPUCapable || d.TelemetryCapable || d.ReportError != nil {
+		t.Fatal("refresh dropped the GPU workloads before the new credential reported", d.GPUCapable, d.TelemetryCapable, d.ReportError)
+	}
+	// Also after two refreshes, but never a report from a later credential.
+	m.CredentialVersion++
+	if d := desiredConfiguration(s, m, nil); !d.GPUCapable || d.ReportError != nil {
+		t.Fatal("second refresh dropped the GPU workloads", d.GPUCapable, d.ReportError)
+	}
+	// The fallback also reads a report that the current credential sent
+	// after Report found none.
+	if software, err := (machineconfig.Store{DB: s.db}).LatestSoftware(t.Context(), machineconfig.Machine{NodeID: m.NodeID, CredentialVersion: 1}); err != nil || !machineconfig.GPUCapable(software) {
+		t.Fatal("current credential's report not read", err)
+	}
+	m.CredentialVersion = 2
+	execSQL(t, s.db, `UPDATE lpcc.machine_reports SET credential_version=3 WHERE node_id=$1 AND component='runtime'`, m.NodeID)
+	if d := desiredConfiguration(s, m, nil); d.GPUCapable {
+		t.Fatal("a later credential's report was used")
+	}
+	execSQL(t, s.db, `UPDATE lpcc.machine_reports SET credential_version=1 WHERE node_id=$1 AND component='runtime'`, m.NodeID)
+	// A previous report this API cannot read names no features.
+	execSQL(t, s.db, `UPDATE lpcc.machine_reports SET report=jsonb_set(report,'{software}','{"component":"host-gpu"}') WHERE node_id=$1 AND component='runtime'`, m.NodeID)
+	if _, err := (machineconfig.Store{DB: s.db}).LatestSoftware(t.Context(), configurationMachine(m)); !errors.Is(err, machineconfig.ErrUnreadableSoftware) {
+		t.Fatal("unreadable software not reported", err)
+	}
+	if d := desiredConfiguration(s, m, nil); d.GPUCapable || d.ReportError != nil {
+		t.Fatal("unreadable previous report", d.GPUCapable, d.ReportError)
+	}
+	other := configurationMachine(m)
+	other.NodeID = strings.Repeat("z", len(m.NodeID))
+	if _, err := (machineconfig.Store{DB: s.db}).LatestSoftware(t.Context(), other); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatal("another machine's report was read", err)
+	}
+}

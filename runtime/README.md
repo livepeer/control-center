@@ -226,9 +226,9 @@ Pods outside gVisor, so the check warns about it.
 
 Once the GPU handlers are in place, a failed GPU check is a warning, so reruns
 and credential refreshes still work. An installation run then withdraws the
-`gpu` host feature until a later one passes the check. A run with `--gpu`
-checks strictly: if the check fails, it withdraws the feature and stops.
-`--check-only` changes nothing.
+`gpu` host feature until a later one passes the check. A run with `--gpu`, or
+the run that turns GPU support on, checks strictly: if the check fails, it
+withdraws the feature and stops. `--check-only` changes nothing.
 
 With GPU support on, bootstrap installs `bin/nvidia-cdi-hook` from NVIDIA's
 container toolkit release, checked against a pinned SHA-256. It adds two runsc
@@ -238,6 +238,29 @@ NVDEC. Adding or removing the handlers restarts K3s. Bootstrap then records the
 `gpu` host feature for Control Center; `--no-gpu` withdraws it first. Host
 updates refresh the hook and the handlers' runsc settings, but only bootstrap
 adds or removes the handlers.
+
+For hosts with the `gpu` feature, Control Center delivers the `livepeer-gpu`
+Flux Kustomization: the `gvisor-gpu` and `gvisor-gpu-video` runtime classes and
+NVIDIA's device plugin, which the host pulls from `nvcr.io`. The plugin runs
+privileged with the host's root read-only, so that it can read the GPUs, and
+has no network or Kubernetes API access. It writes CDI specs to `/var/run/cdi`
+that run `bin/nvidia-cdi-hook`. When the host withdraws the feature, Control
+Center removes them; running Pods keep their GPUs.
+
+Bootstrap then waits up to 10 minutes for the device plugin to register the
+GPUs, and runs its GPU smoke test: `nvidia-smi` on one GPU under each GPU
+runtime class, unprivileged, as an app runs. It records the outcome in
+`logs/gpu-smoke.log`, and `--status` shows it. The test is skipped with a
+warning, and the host keeps offering GPUs, when:
+
+- the plugin has not been delivered or started in time;
+- the test Pod cannot be scheduled, such as when apps hold every GPU;
+- the Kubernetes API fails.
+
+Rerun bootstrap later to run it. A failed test withdraws the `gpu` feature;
+a run that checks strictly then stops, and other runs warn. CPU apps keep
+running either way. After a failure, plain reruns no longer offer GPUs; rerun
+with `--gpu` once the cause is fixed.
 
 ## Updates and telemetry
 
@@ -266,6 +289,7 @@ discards the previous enrollment's telemetry buffers.
 On Linux, run `bash tests/run.sh` from `runtime/` and `go test -race ./runtime/...`
 from the repository root. See the [remote-test guide](../docs/development.md#remote-runtime-tests)
 for dependencies, remote execution and cleanup. The installer records its
-gVisor smoke test in `logs/gvisor-smoke.log`.
+gVisor smoke test in `logs/gvisor-smoke.log`, and on GPU hosts its GPU smoke
+test in `logs/gpu-smoke.log`.
 
 See the [end-to-end harness](../docs/development.md#end-to-end-tests) for host and fleet checks.

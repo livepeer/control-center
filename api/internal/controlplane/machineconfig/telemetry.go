@@ -27,8 +27,14 @@ func telemetryActive(m Desired) bool {
 // TelemetryCapable reports whether a runtime report names the telemetry host
 // feature. Older bootstraps lack the socket and RBAC the agent needs.
 func TelemetryCapable(software []contract.SoftwareIdentity) bool {
+	return hostFeature(software, TelemetryHostFeature)
+}
+
+// hostFeature reports whether a runtime report lists a host feature that
+// bootstrap recorded, at version 1 or later.
+func hostFeature(software []contract.SoftwareIdentity, feature string) bool {
 	for _, s := range software {
-		if s.Component == TelemetryHostFeature && s.Scope == "installed" {
+		if s.Component == feature && s.Scope == "installed" {
 			if version, err := strconv.Atoi(s.Version); err == nil && version >= 1 {
 				return true
 			}

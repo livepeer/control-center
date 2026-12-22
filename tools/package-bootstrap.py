@@ -68,8 +68,8 @@ def package(root, output, release_id, origin, runtime_image, activate_loader=Fal
             raise ValueError('missing required asset directory: ' + directory)
     for name in ('lib/preflight.sh', 'lib/recovery.sh', 'lib/components.sh', 'lib/credentials.sh', 'lib/gpu.sh',
                  'gvisor/nvidia-drivers.json', 'manifests/bootstrap/kustomization.yaml', 'manifests/flux/kustomization.yaml',
-                 'manifests/runtimeclass.yaml', 'manifests/gvisor-smoke.yaml', 'config/containerd-gpu.tmpl',
-                 'config/runsc-gpu.toml', 'config/runsc-gpu-video.toml'):
+                 'manifests/runtimeclass.yaml', 'manifests/gvisor-smoke.yaml', 'manifests/gpu-smoke.yaml',
+                 'config/containerd-gpu.tmpl', 'config/runsc-gpu.toml', 'config/runsc-gpu-video.toml'):
         if name not in files:
             raise ValueError('missing required bootstrap asset: ' + name)
     files['release-runtime-image'] = (runtime_image + '\n').encode()

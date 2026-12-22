@@ -5,8 +5,11 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 	"uuid"
+
+	"github.com/livepeer/control-center/runtime/contract"
 )
 
 var ErrFenced = errors.New("machine lease or generation superseded")
@@ -121,6 +124,28 @@ func (l *Lease) Finish(ctx context.Context, failed bool, delay, jitter time.Dura
  ELSE GREATEST($7::timestamptz,now()+make_interval(secs=>LEAST(300,5*power(2,LEAST(failures,6)))+random())) END
  WHERE node_id=$1 AND lease_id=$2`, l.Machine.NodeID, l.ID, failed, delay.Seconds(), jitter.Seconds(), l.Revision, retryAt)
 }
+
+// LatestSoftware returns the software in the machine's runtime report from the
+// current or an earlier credential. Host features stay with the host across
+// credential refreshes, which cannot change them, so until the new credential
+// reports, the last report still describes them. The current credential's
+// report counts too, since it can arrive after Report found none.
+// Re-enrollment creates a new machine.
+func (s Store) LatestSoftware(ctx context.Context, m Machine) ([]contract.SoftwareIdentity, error) {
+	var raw []byte
+	err := s.DB.QueryRowContext(ctx, `SELECT COALESCE((report || COALESCE(observation,'{}'::jsonb))->'software','[]'::jsonb) FROM lpcc.machine_reports WHERE node_id=$1 AND component='runtime' AND credential_version<=$2`, m.NodeID, m.CredentialVersion).Scan(&raw)
+	if err != nil {
+		return nil, err
+	}
+	var software []contract.SoftwareIdentity
+	if err = json.Unmarshal(raw, &software); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrUnreadableSoftware, err)
+	}
+	return software, nil
+}
+
+// ErrUnreadableSoftware is a report row whose software this API cannot decode.
+var ErrUnreadableSoftware = errors.New("unreadable report software")
 
 func (s Store) Report(ctx context.Context, m Machine, component string) (Report, time.Time, error) {
 	var r Report

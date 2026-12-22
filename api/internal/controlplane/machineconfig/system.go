@@ -181,6 +181,15 @@ func addSystemWorkloads(files map[string][]byte, m Desired) error {
 				wait                             bool
 			}{"livepeer-telemetry", "system/telemetry", "livepeer", "Delete", false})
 		}
+		// GPU workloads, like telemetry, never come with terminal cleanup.
+		// Losing the host feature removes the device plugin and the GPU
+		// runtime classes; Pods already running keep their GPUs.
+		if prefix == "" && gpuActive(m) {
+			components = append(components, struct {
+				name, path, dependency, deletion string
+				wait                             bool
+			}{"livepeer-gpu", "system/gpu", "livepeer", "Delete", true})
+		}
 		for _, component := range components {
 			definitions += fmt.Sprintf("---\napiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata:\n  name: %s\n  namespace: flux-system\n  labels: {livepeer.io/system-workload: 'true'}\nspec:\n  interval: 1m\n  retryInterval: 10s\n  timeout: 2m\n  path: ./%s\n  prune: true\n  deletionPolicy: %s\n  wait: %t\n  dependsOn: [{name: %s}]\n  sourceRef: {kind: ExternalArtifact, name: livepeer-service}\n", component.name, component.path, component.deletion, component.wait, component.dependency)
 		}
