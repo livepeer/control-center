@@ -233,8 +233,17 @@ func (r *testReporter) Receipt(_ context.Context, _ contract.Metadata, value Rec
 }
 func fixtureController(t *testing.T) (*Controller, *testInputs, *testCluster, *testOwner, *testReporter, *time.Time) {
 	t.Helper()
+	// These fixtures exercise the real journal state machine with ordinary
+	// writes. Recovery and persistence tests use OpenJournal.
+	return controllerFixture(t, func(dir string) (*Journal, error) {
+		return openJournal(dir, os.WriteFile)
+	})
+}
+
+func controllerFixture(t *testing.T, open func(string) (*Journal, error)) (*Controller, *testInputs, *testCluster, *testOwner, *testReporter, *time.Time) {
+	t.Helper()
 	now := time.Date(2026, 11, 8, 12, 0, 0, 0, time.UTC)
-	j, err := OpenJournal(t.TempDir())
+	j, err := open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -500,7 +509,7 @@ func TestRegressedIntentDoesNotBlockCommittedDrain(t *testing.T) {
 	})
 }
 func TestUnavailableInputAndStateLossNeverPublishEmpty(t *testing.T) {
-	c, input, k, _, _, _ := fixtureController(t)
+	c, input, k, _, _, _ := controllerFixture(t, OpenJournal)
 	tick(t, c)
 	original := k.published
 	data, err := c.Store.Get(original)
@@ -548,7 +557,7 @@ func TestUnavailableInputAndStateLossNeverPublishEmpty(t *testing.T) {
 	}
 }
 func TestRemovalObservationIsBoundAndDurable(t *testing.T) {
-	c, _, _, _, _, now := fixtureController(t)
+	c, _, _, _, _, now := controllerFixture(t, OpenJournal)
 	c.Journal.Update(func(s *State) error {
 		s.Identity = Identity{RunnerID: "owner", Credential: "issued"}
 		s.Instances["i"] = &Instance{ID: "i", AppID: "app", WithdrawalID: "withdrawal", PodUID: "pod"}
@@ -611,7 +620,7 @@ func TestCredentialLineageAndOwnerIdentityFence(t *testing.T) {
 }
 
 func TestRetirementPersistsCredentialIssuedBeforeHeartbeatJoin(t *testing.T) {
-	c, _, _, _, _, _ := fixtureController(t)
+	c, _, _, _, _, _ := controllerFixture(t, OpenJournal)
 	c.Journal.Update(func(s *State) error {
 		s.Identity = Identity{RunnerID: "owner", Credential: "issued", Confirmed: true, Retiring: true}
 		return nil
@@ -663,7 +672,7 @@ func TestRegressionMustObserveExclusionAfterPublishingAddition(t *testing.T) {
 	}
 }
 func TestRegressionNewAppIDMustBePersistedBeforeReady(t *testing.T) {
-	c, input, k, o, _, _ := fixtureController(t)
+	c, input, k, o, _, _ := controllerFixture(t, OpenJournal)
 	registerApps(t, c, k)
 	set := *input.value.Payload.Intent
 	set.Generation++
