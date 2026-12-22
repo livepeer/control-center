@@ -153,19 +153,80 @@ func validateSemantics(d DefinitionV1) error {
 	number(d.Lifecycle.StopGracePeriod, "s", "lifecycle.stop_grace_period", 0, 300)
 	check(d.Instances.Mode != "single-session" || d.Instances.CapacityPerInstance == 1, "instances.capacity_per_instance", "Single-session instances require capacity one.")
 	names = map[string]bool{}
-	paths := map[string]bool{}
+	var paths appPathNode
 	for n, app := range d.Apps {
 		p := fmt.Sprintf("apps[%d]", n)
 		validName := appNamePattern.MatchString(app.Name) && !dotSegment.MatchString(app.Name) && !strings.Contains(app.Name, "//") && !strings.HasSuffix(app.Name, "/")
 		check(validName && !names[app.Name], p+".name", "Use a unique public app name without traversal or controls.")
-		check(absolute(app.Path) && app.Path != "/" && !strings.ContainsAny(app.Path, "%?#\\") && !paths[app.Path], p+".path", "Use a unique canonical backend prefix.")
-		for previous := range paths {
-			check(!strings.HasPrefix(app.Path, previous+"/") && !strings.HasPrefix(previous, app.Path+"/"), p+".path", "App prefixes cannot overlap.")
+		duplicate, overlaps := paths.add(app.Path + "/")
+		check(absolute(app.Path) && app.Path != "/" && !strings.ContainsAny(app.Path, "%?#\\") && !duplicate, p+".path", "Use a unique canonical backend prefix.")
+		for range min(overlaps, maxValidationFields-len(e.Fields)) {
+			e.add(p+".path", "App prefixes cannot overlap.")
 		}
-		names[app.Name], paths[app.Path] = true, true
+		names[app.Name] = true
 	}
 	return e.err()
 }
+
+// Path fragments end in a slash so ancestry is checked at segment boundaries.
+// Unshared segments stay in one fragment, keeping the number of nodes linear
+// in distinct paths even when each path has many segments.
+type appPathNode struct {
+	prefix   string
+	children map[string]*appPathNode
+	terminal bool
+	count    int // Distinct paths at or below this node.
+}
+
+func (node *appPathNode) add(p string) (duplicate bool, overlaps int) {
+	shared := len(node.prefix)
+	if !strings.HasPrefix(p, node.prefix) {
+		shared = 0
+		for i := range min(len(p), len(node.prefix)) {
+			if p[i] != node.prefix[i] {
+				break
+			}
+			if p[i] == '/' {
+				shared = i + 1
+			}
+		}
+		rest := *node
+		rest.prefix = rest.prefix[shared:]
+		segment, _, _ := strings.Cut(rest.prefix, "/")
+		*node = appPathNode{
+			prefix:   node.prefix[:shared],
+			count:    rest.count,
+			children: map[string]*appPathNode{segment: &rest},
+		}
+	}
+	p = p[shared:]
+	if p == "" {
+		if node.terminal {
+			return true, node.count - 1
+		}
+		overlaps = node.count
+		node.terminal = true
+		node.count++
+		return false, overlaps
+	}
+	segment, _, _ := strings.Cut(p, "/")
+	if child := node.children[segment]; child != nil {
+		duplicate, overlaps = child.add(p)
+	} else {
+		if node.children == nil {
+			node.children = make(map[string]*appPathNode)
+		}
+		node.children[segment] = &appPathNode{prefix: p, terminal: true, count: 1}
+	}
+	if node.terminal {
+		overlaps++
+	}
+	if !duplicate {
+		node.count++
+	}
+	return duplicate, overlaps
+}
+
 func refDigest(r reference.Reference) string {
 	if d, ok := r.(reference.Digested); ok {
 		return d.Digest().String()

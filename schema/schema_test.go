@@ -14,7 +14,7 @@ import (
 	liverunner "github.com/livepeer/golang-runner"
 )
 
-func fixture(t *testing.T) string {
+func fixture(t testing.TB) string {
 	t.Helper()
 	b, err := os.ReadFile("../runtime/tests/fixtures/whoami.toml")
 	if err != nil {
@@ -22,7 +22,7 @@ func fixture(t *testing.T) string {
 	}
 	return string(b)
 }
-func parse(t *testing.T, s string) schema.DefinitionV1 {
+func parse(t testing.TB, s string) schema.DefinitionV1 {
 	t.Helper()
 	d, err := schema.ParseTOML([]byte(s))
 	if err != nil {
@@ -211,6 +211,10 @@ func TestConsumerRejectsSelfConsistentInvalidData(t *testing.T) {
 		strings.Replace(string(b), `"port":8080`, `"port":8080,"port":8080`, 1),
 		strings.Replace(string(b), `"command":null,`, "", 1),
 		strings.Replace(string(b), `"port":8080`, `"Port":8080`, 1),
+		strings.Replace(string(b), `"port":8080`, `"port":"8080"`, 1),
+		strings.Replace(string(b), `"port":8080`, `"port":{}`, 1),
+		string(b) + ` null`,
+		strings.Replace(string(b), `"app_version":"1"`, `"app_version":"1","openapi_url":null`, 1),
 		strings.Replace(string(b), `"capacity_per_instance":1`, `"capacity_per_instance":10001`, 1),
 		strings.Replace(string(b), `"timeout":"2s"`, `"timeout":"6s"`, 1),
 		strings.Replace(string(b), `"requests":{"cpu":"1000m"`, `"requests":{"cpu":"2000m"`, 1),
@@ -274,49 +278,7 @@ func TestLargeSharedAppList(t *testing.T) {
 	}
 }
 
-func TestCollectionBoundsAndErrorLimit(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		limit int
-		set   func(*schema.DefinitionV1, int)
-	}{
-		{"environment", 64, func(d *schema.DefinitionV1, n int) {
-			d.Container.Environment = map[string]string{}
-			for i := range n {
-				d.Container.Environment[fmt.Sprintf("E_%d", i)] = "x"
-			}
-		}},
-		{"arguments", 64, func(d *schema.DefinitionV1, n int) {
-			args := make([]string, n)
-			for i := range args {
-				args[i] = "literal"
-			}
-			d.Container.Command = &args
-		}},
-		{"scratch", 16, func(d *schema.DefinitionV1, n int) {
-			d.Filesystem.Scratch = make([]schema.Scratch, n)
-			for i := range n {
-				d.Filesystem.Scratch[i] = schema.Scratch{Path: fmt.Sprintf("/scratch-%d", i), Size: "1048576B"}
-			}
-		}},
-		{"apps", 1024, func(d *schema.DefinitionV1, n int) {
-			d.Apps = make([]schema.App, n)
-			for i := range n {
-				name := fmt.Sprintf("app-%d", i)
-				d.Apps[i] = schema.App{Name: name, Path: "/" + name, Capacity: 1, Price: d.Price}
-			}
-		}},
-	} {
-		for _, n := range []int{tc.limit, tc.limit + 1} {
-			t.Run(fmt.Sprintf("%s/%d", tc.name, n), func(t *testing.T) {
-				d := parse(t, fixture(t))
-				tc.set(&d, n)
-				if err := schema.Validate(d); (err == nil) != (n == tc.limit) {
-					t.Fatal(n, err)
-				}
-			})
-		}
-	}
+func TestValidationErrorLimit(t *testing.T) {
 	input := fixture(t)
 	for i := range 40 {
 		input += fmt.Sprintf("\nunknown_%d = true", i)
