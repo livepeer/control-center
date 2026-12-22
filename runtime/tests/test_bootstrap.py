@@ -1400,10 +1400,22 @@ dpkg-deb() { :; }
         features = installed / 'host-features.json'
         recorded = json.loads(features.read_text())
         self.assertEqual(recorded['features'], {'telemetry': 1, 'gpu': 1})
+        # Runtime reports gpu.json to Control Center.
+        support = installed / 'gpu.json'
+
+        def gpu_support():
+            record = json.loads(support.read_text())
+            self.assertRegex(record.pop('recorded_at'), r'^20\d\d-\d\d-\d\dT\d\d:\d\d:\d\dZ$')
+            self.assertEqual(support.stat().st_mode & 0o777, 0o644)
+            return record
+        self.assertEqual(gpu_support(), {'state': 'offered'})
         self.assertIn('GPU support: on\n', status())
         # A rerun whose GPU check failed keeps the choice but withdraws the feature.
         run('', 'GPU_CHECK_FAILED=1; apply_gpu_choice; gpu_enabled')
         self.assertEqual(json.loads(features.read_text()), {**recorded, 'features': {'telemetry': 1}})
+        self.assertEqual(gpu_support(), {'state': 'withdrawn', 'reason': 'check_failed'})
+        run('', 'GPU_CHECK_FAILED=1 GPU_WITHDRAW_REASON=smoke_failed; record_host_features')
+        self.assertEqual(gpu_support(), {'state': 'withdrawn', 'reason': 'smoke_failed'})
         run('', 'GPU_CHECK_FAILED=1; record_host_features')
         self.assertEqual(json.loads(features.read_text())['features'], {'telemetry': 1})
         self.assertIn('GPU support: on, but not offered', status())
@@ -1417,6 +1429,49 @@ dpkg-deb() { :; }
         run('0')
         self.assertFalse((self.root / 'state/gpu').exists())
         self.assertEqual(json.loads(features.read_text()), {**recorded, 'features': {'telemetry': 1}})
+        self.assertEqual(gpu_support(), {'state': 'off'})
+        # The last smoke test goes with it; an unreadable log line is left out.
+        (self.root / 'logs').mkdir()
+        (self.root / 'logs/gpu-smoke.log').write_text('skipped 2026-12-22T10:00:00Z: every GPU is in use\n')
+        run('', 'record_host_features')
+        self.assertEqual(gpu_support(), {'state': 'off', 'smoke': 'skipped', 'smoke_at': '2026-12-22T10:00:00Z'})
+        # A run that offers GPUs keeps the last outcome until its own test.
+        run('1', 'record_host_features')
+        self.assertEqual(gpu_support(), {'state': 'offered', 'smoke': 'skipped', 'smoke_at': '2026-12-22T10:00:00Z'})
+        (self.root / 'logs/gpu-smoke.log').write_text('passed yesterday\n')
+        run('', 'record_host_features')
+        self.assertEqual(gpu_support(), {'state': 'off'})
+        # A failed write only warns; the status page is all that depends on it.
+        support.unlink()
+        support.mkdir()
+        # Bootstrap's ERR trap prints its failure diagnostics; this is no failure.
+        result = self.shell('INSTALL_DIR="$1"; trap "echo trapped" ERR; record_gpu_support offered; false || true; '
+                            'trap -p ERR; echo continued', str(self.root))
+        self.assertEqual((result.returncode, result.stdout), (0, "trap -- 'echo trapped' ERR\ncontinued\n"), result.stderr)
+        self.assertIn('warning: could not record the GPU support for Control Center', result.stderr)
+        support.rmdir()
+        self.assertEqual(list(installed.glob('gpu.json.tmp.*')), [])
+        # It removes the old record, which would still say offered after a withdrawal.
+        (self.root / 'state/gpu').write_text('1\n')
+        run('', 'record_host_features')
+        self.assertEqual(gpu_support()['state'], 'offered')
+        fail_record = ('eval "saved_$(declare -f atomic_write)"; '
+                       'atomic_write() { [[ $1 != */gpu.json ]] || return 1; saved_atomic_write "$@"; }')
+        result = run('', f'{fail_record}; withdraw_gpu_feature smoke_failed')
+        self.assertIn('warning: could not record the GPU support for Control Center', result.stderr)
+        self.assertFalse(support.exists())
+        self.assertEqual(json.loads(features.read_text())['features'], {'telemetry': 1})
+        # A new record already in place, when only the final sync failed, stays.
+        result = run('', 'sync() { [[ ! -d $2 ]]; }; withdraw_gpu_feature smoke_failed')
+        self.assertIn('warning: could not record the GPU support for Control Center', result.stderr)
+        self.assertEqual(gpu_support(), {'state': 'withdrawn', 'reason': 'smoke_failed'})
+        self.assertEqual(list(installed.glob('gpu.json.tmp.*')), [])
+        (self.root / 'state/gpu').unlink()
+        run('', 'record_host_features')
+        # A failed first --gpu on a host that never offered GPUs leaves it off.
+        (self.root / 'state/gpu').unlink(missing_ok=True)
+        run('1', 'withdraw_gpu_feature')
+        self.assertEqual(gpu_support(), {'state': 'off'})
         run('', 'apply_gpu_choice; ! gpu_enabled')
         self.assertEqual(json.loads(features.read_text())['features'], {'telemetry': 1})
 
@@ -1518,7 +1573,7 @@ df() { printf 'Filesystem 1024-blocks Used Available Capacity Mounted-on\\n/dev/
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stdout, 'paths checked: state state/install-dir\n'
                                         'paths checked: volumes volumes/installed-software '
-                                        'volumes/installed-software/host-features.json\n')
+                                        'volumes/installed-software/host-features.json volumes/installed-software/gpu.json\n')
         self.assertIn('error: the nvidia-uvm kernel module is not loaded', result.stderr)
         self.assertIn('the GPU check failed; fix the error above, then rerun with --gpu', result.stderr)
         self.assertEqual(json.loads(features.read_text())['features'], {'telemetry': 1})
@@ -1686,16 +1741,30 @@ gpu_smoke_test
             features.write_text(json.dumps({'recorded_at': '2026-12-22T00:00:00Z', 'features': {'telemetry': 1, 'gpu': 1}}))
             for name in ('applied', 'logs/gpu-smoke.log'):
                 (install / name).unlink(missing_ok=True)
+            # As apply_gpu_choice saves it before the test.
+            if request == '1':
+                (install / 'state/gpu').write_text('1\n')
+            else:
+                (install / 'state/gpu').unlink(missing_ok=True)
             result = self.shell(commands.replace('GPU_REQUEST=1', 'GPU_REQUEST=' + request), str(install))
             log = install / 'logs/gpu-smoke.log'
             applied = install / 'applied'
             return (result, log.read_text() if log.exists() else '', json.loads(features.read_text())['features'],
                     applied.read_text() if applied.exists() else '')
 
+        support = install / 'volumes/installed-software/gpu.json'
+
+        def gpu_support():
+            record = json.loads(support.read_text())
+            del record['recorded_at']
+            self.assertRegex(record.pop('smoke_at', ''), r'^20\d\d-\d\d-\d\dT\d\d:\d\d:\d\dZ$')
+            return record
+
         # Each GPU runtime class runs nvidia-smi on a GPU, in the device
         # plugin's image.
         result, log, offered, applied = run()
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(gpu_support(), {'state': 'offered', 'smoke': 'passed'})
         self.assertRegex(log, r'^passed 20\d\d-\d\d-\d\dT\d\d:\d\d:\d\dZ\n')
         self.assertIn(f'gvisor-gpu: {listed}\ngvisor-gpu-video: {listed}\n', log)
         self.assertEqual(offered, {'telemetry': 1, 'gpu': 1})
@@ -1775,6 +1844,7 @@ gpu_smoke_test
                 self.assertRegex(log, r'^skipped \S+: ')
                 self.assertIn(f'warning: the GPU smoke test did not run: {reason}', result.stderr)
                 self.assertEqual(offered, {'telemetry': 1, 'gpu': 1})
+                self.assertEqual(gpu_support(), {'state': 'offered', 'smoke': 'skipped'})
                 if 'CLASSES' in changes:
                     # The wait says how long is left.
                     self.assertIn('Still waiting for the GPU device plugin; up to 9 min left.\n', result.stderr)
@@ -1817,6 +1887,7 @@ gpu_smoke_test
                 self.assertIn(reason, log.splitlines()[0])
                 self.assertIn(detail, log)
                 self.assertEqual(offered, {'telemetry': 1})
+                self.assertEqual(gpu_support(), {'state': 'withdrawn', 'reason': 'smoke_failed', 'smoke': 'failed'})
                 if strict:
                     self.assertIn(f'error: the GPU smoke test failed: {reason}', result.stderr)
                 else:

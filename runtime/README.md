@@ -262,6 +262,17 @@ a run that checks strictly then stops, and other runs warn. CPU apps keep
 running either way. After a failure, plain reruns no longer offer GPUs; rerun
 with `--gpu` once the cause is fixed.
 
+Bootstrap records whether GPU support is off, offered or withdrawn, why it was
+withdrawn, and the last smoke test in `volumes/installed-software/gpu.json`,
+and Runtime reports it with the GPUs that the device plugin registered. The
+machine status page says whether apps can use the GPUs, and why not; see
+[reading the GPU inventory](../docs/machine-status.md#read-the-gpu-inventory).
+If the machine later reports an NVIDIA driver that its gVisor release does not
+support, such as after a driver update and reboot, Control Center stops
+delivering the GPU device plugin and runtime classes until it reports a
+supported driver. It checks only machines on the gVisor release it installs;
+a machine still on another release keeps its GPU workloads.
+
 ## Updates and telemetry
 
 Control Center maintains enrolled hosts and delivers managed workload updates.

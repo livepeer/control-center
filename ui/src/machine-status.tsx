@@ -12,7 +12,9 @@ type Apps = { managed_secrets?: boolean; secrets_identity_ready?: boolean; secre
 type GPUDevice = { pci_address: string; device_id: string; kernel_driver?: string; model?: string; uuid?: string }
 type GPUs = { error?: string; driver_version?: string; devices: GPUDevice[] | null; omitted?: number }
 type GPUSandbox = { gvisor: string; driver_supported: boolean; installed?: string }
-type Component = { gpus?: GPUs; gpu_sandbox?: GPUSandbox; observer_id?: string; observer_started_at?: string; component: string; observed_at?: string; received_at?: string; expires_at?: string; fresh: boolean; current: boolean; ready: boolean; reason: string; clock_uncertain: boolean; delivery_reason?: string; apps_error?: string; apps?: Apps; connector_observed_at?: string; connector_expires_at?: string }
+type GPUSupport = { state: string; reason?: string; smoke?: string; smoke_at?: string; allocatable?: number }
+type GPUStatus = { usable: boolean; reason?: string; allocatable?: number }
+type Component = { gpus?: GPUs; gpu_sandbox?: GPUSandbox; gpu_support?: GPUSupport; gpu_status?: GPUStatus; observer_id?: string; observer_started_at?: string; component: string; observed_at?: string; received_at?: string; expires_at?: string; fresh: boolean; current: boolean; ready: boolean; reason: string; clock_uncertain: boolean; delivery_reason?: string; apps_error?: string; apps?: Apps; connector_observed_at?: string; connector_expires_at?: string }
 type Assignment = { revision_id: string; digest: string; name: string; version: string; revision: number; generation: number; activation_generation: number; desired: string; replicas: number; start_allowed: boolean; completed_at: string | null; failure?: string; health: { type: string; interval: string; timeout: string; failure_threshold: number } }
 type Membership = { state: string; queried_at?: string; observed_at?: string; expires_at?: string }
 export type MachineObservation = ReadinessSnapshot & { onchain?: { desired: { recipient?: string } }; node_id: string; hostname: string; lifecycle: string; requested: AppInput; delivered?: AppInput; delivery_reason?: string; assignments: Assignment[]; assignments_omitted: boolean; components: Component[]; tunnel: { enabled: boolean; ready: boolean; reason: string; verified_at?: string; expires_at?: string; cleanup_complete: boolean }; discovery_enabled: boolean; discovery_initialized: boolean; discovery_selection_stale: boolean; discovery_selection_expires_at?: string; discovery_source?: { state: string; selection_reason: string; stale: boolean; expires_at?: string; failures: number; transport_outcome?: string; last_attempt?: string; last_success?: string; publication_blocked: boolean }; membership: Record<string, Membership>; server_time: string }
@@ -73,13 +75,39 @@ const reasons: Record<string, string> = {
 }
 function reason(code?: string) { return code ? reasons[code] || code.replaceAll('_', ' ') : '' }
 
+const gpuReasons: Record<string, string> = {
+  gpu_support_off: "GPU support is off, or the host's bootstrap does not report it. The host administrator turns it on by rerunning bootstrap with --gpu.",
+  gpu_feature_missing: "The host's GPU record says it offers GPUs, but its host features do not include them, so Control Center does not deliver GPU workloads. Rerun bootstrap on the host.",
+  gpu_check_failed: "The host stopped offering GPUs because its GPU check failed. The host's bootstrap log says why; once it is fixed, rerun bootstrap with --gpu.",
+  gpu_smoke_failed: "The host stopped offering GPUs because its GPU smoke test failed. logs/gpu-smoke.log on the host says why; once it is fixed, rerun bootstrap with --gpu.",
+  gpu_driver_not_loaded: 'No GPU uses the NVIDIA driver: it is not loaded, or the GPUs are bound to another driver.',
+  gpu_none_detected: 'The host offers GPUs, but its report lists none, such as after a GPU fell off the bus.',
+  gpu_inventory_unreadable: 'The GPU inventory could not be read, so this is unverified; Control Center keeps delivering GPU workloads.',
+  gpu_driver_unsupported: 'gVisor does not support this NVIDIA driver, so Control Center stopped delivering GPU workloads. Install and hold a supported driver.',
+  gpu_none_allocatable: 'No GPU is allocatable: the GPU device plugin has not registered any yet, or has marked them all unhealthy.',
+  gpu_some_unallocatable: 'Some GPUs cannot be allocated; the device plugin may have marked them unhealthy.',
+}
+const smokeOutcomes: Record<string, string> = { passed: 'passed', skipped: 'did not run', failed: 'failed' }
+
+// Whether apps can use the GPUs, and why not. CPU apps are unaffected.
+function GPUUsability({ status, support, note }: { status?: GPUStatus; support?: GPUSupport; note: string }) {
+  if (!status) return null
+  const why = status.reason ? ` ${gpuReasons[status.reason] || reason(status.reason)}` : ''
+  const allocatable = status.allocatable === undefined ? '' : ` · ${status.allocatable} allocatable`
+  return <>
+    <p><strong>GPU apps:</strong> {status.usable ? `Usable${allocatable}` : `Not usable${allocatable}`}{note ? ` · ${note}` : ''}.{why}</p>
+    {support?.smoke && <p><strong>Last GPU smoke test:</strong> {smokeOutcomes[support.smoke] || support.smoke} · {date(support.smoke_at)}. <span className="muted">A past check by the host, not current proof.</span></p>}
+  </>
+}
+
 // GPUs come from files the host administrator controls: a claim, not a measurement.
-function GPUInventory({ gpus, sandbox, note }: { gpus?: GPUs; sandbox?: GPUSandbox; note: string }) {
+function GPUInventory({ gpus, sandbox, status, support, note }: { gpus?: GPUs; sandbox?: GPUSandbox; status?: GPUStatus; support?: GPUSupport; note: string }) {
   const devices = gpus?.devices ?? [], total = devices.length + (gpus?.omitted ?? 0)
   const driver = gpus?.driver_version ? `driver ${gpus.driver_version}` : devices.some(d => d.kernel_driver === 'nvidia') ? 'driver version unknown' : 'NVIDIA driver not loaded'
   const summary = !gpus ? 'Not reported' : gpus.error ? `Detection failed: ${reason(gpus.error)}` : total === 0 ? 'None detected' : `${total} NVIDIA GPU${total === 1 ? '' : 's'} · ${driver}`
   return <section aria-label="GPUs">
     <p><strong>GPUs:</strong> {summary}{gpus && note ? ` · ${note}` : ''}. <span className="muted">Reported by the machine, not measured.</span></p>
+    <GPUUsability status={status} support={support} note={note} />
     {sandbox && gpus?.driver_version && <p><strong>gVisor driver support:</strong> gVisor {sandbox.gvisor}, which this Control Center installs, {sandbox.driver_supported ? 'supports' : 'does not support'} NVIDIA driver {gpus.driver_version}.{sandbox.driver_supported ? '' : ' It accepts only listed driver versions.'}{sandbox.installed && sandbox.installed !== sandbox.gvisor ? ` This machine still runs gVisor ${sandbox.installed}, which was not checked.` : ''}</p>}
     {devices.length > 0 && <div className="table-scroll"><table><thead><tr><th>MODEL</th><th>PCI ADDRESS</th><th>KERNEL DRIVER</th></tr></thead><tbody>{devices.map(d => <tr key={d.pci_address}>
       <td>{d.model || `Unnamed NVIDIA device 10de:${d.device_id}`}{d.uuid && <><br /><code className="muted">{d.uuid}</code></>}</td>
@@ -217,7 +245,7 @@ export function MachineStatus({ session, machine, authorityFailure, standalone =
       {diagnosis && fresh(diagnosis) && !diagnosis.ready && <div className="notice error" role="alert">{reason(diagnosis.apps?.reason || diagnosis.reason)}</div>}
       <div className="table-scroll"><table><thead><tr><th>COMPONENT</th><th>OBSERVED STATE</th><th>OBSERVED / RECEIVED</th></tr></thead><tbody>{view.components.map(c => <tr key={c.component}><td>{c.component === 'runtime' ? 'Management / Node deployment' : c.component === 'app-reconciler' ? 'App Reconciler diagnostics' : c.component === 'runner' ? 'App lifecycle / registration' : 'Tunnel connector'}</td><td>{status(c)}{c.apps?.reason && <p>{reason(c.apps.reason)}</p>}</td><td>{date(c.observed_at)}<br /><span className="muted">Received {date(c.received_at)}</span>{c.observer_id && <p className="muted">Reporter <code>{c.observer_id}</code><br />Started {date(c.observer_started_at)}</p>}</td></tr>)}</tbody></table></div>
       <div className="status-path"><p><strong>Tunnel provisioning:</strong> {!view.tunnel.enabled ? 'Disabled' : view.tunnel.ready && alive(view.tunnel.expires_at, clock) ? 'Verified' : reason(view.tunnel.reason) || 'Unverified'} · {date(view.tunnel.verified_at)}</p><p><strong>Discovery collection:</strong> {!view.discovery_enabled ? 'Disabled' : !view.discovery_initialized ? 'Uninitialized / cache lost' : view.discovery_selection_stale || !alive(view.discovery_selection_expires_at, clock) ? 'Source selection stale' : view.discovery_source ? `${view.discovery_source.state}${view.discovery_source.stale || !alive(view.discovery_source.expires_at, clock) ? ' · stale' : ''} · ${reason(view.discovery_source.transport_outcome)} · last success ${date(view.discovery_source.last_success)}` : 'Source excluded'}{view.discovery_source?.publication_blocked ? ' · Some records were blocked from publication' : ''}</p></div>
-      <GPUInventory gpus={runtime?.gpus} sandbox={runtime?.gpu_sandbox} note={runtime?.clock_uncertain ? 'clock uncertain' : fresh(runtime) ? '' : 'stale'} />
+      <GPUInventory gpus={runtime?.gpus} sandbox={runtime?.gpu_sandbox} status={runtime?.gpu_status} support={runtime?.gpu_support} note={runtime?.clock_uncertain ? 'clock uncertain' : fresh(runtime) ? '' : 'stale'} />
       <p><strong>Secret delivery:</strong> {!fresh(runner)?'Status unverified':apps?.secrets_protocol!==1?'Runtime capability unverified':!apps.managed_secrets?'Activation pending':`Managed · identity ${apps.secrets_identity_ready?'ready':'pending'} · cluster encryption ${apps.secrets_encryption_ready?'verified':'pending'}`}.</p>
       {apps?.secret_rollouts && Object.keys(apps.secret_rollouts).length>0 && <section aria-label="Secret rollout status"><h3>Secret rollouts</h3><div className="table-scroll"><table><thead><tr><th>APP REVISION</th><th>ROLLOUT</th><th>STATE</th></tr></thead><tbody>{Object.entries(apps.secret_rollouts).map(([id,r])=><tr key={id}><td>{view.assignments.find(a=>a.revision_id===id)?.name||id}</td><td>{r.generation}</td><td>{!fresh(runner)?'Status stale':r.reason?reason(r.reason):r.applied===r.desired?'Applied — ready and registered':'Pending rotation'}</td></tr>)}</tbody></table></div></section>}
       {(apps?.instances_omitted || view.assignments_omitted) ? <div className="notice error" role="status">Diagnostics are incomplete: {apps?.instances_omitted || 0} of {apps?.instances_total || 0} instance details omitted{view.assignments_omitted ? '; additional assignment records omitted' : ''}. Counts below describe the full reported assignment, not just visible instances.</div> : null}

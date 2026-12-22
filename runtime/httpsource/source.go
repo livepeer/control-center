@@ -2,6 +2,7 @@
 package httpsource
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -51,6 +52,8 @@ type Source struct {
 	NodeName         string
 	// GPUs reads the host's GPU inventory for reports.
 	GPUs hardware.GPUReader
+	// GPUSupportFile is the GPU support that bootstrap recorded.
+	GPUSupportFile string
 }
 
 type delivery struct {
@@ -435,6 +438,8 @@ func (s *Source) report(ctx context.Context, d *delivery) error {
 	}
 	var k3sVersion string
 	var hostUpgradeHash string
+	// GPU support reuses this node read when there is one.
+	var node *nodeGPUs
 	if m.UpgradeVersion != "" {
 		var nodes struct {
 			Items []struct {
@@ -445,13 +450,17 @@ func (s *Source) report(ctx context.Context, d *delivery) error {
 					NodeInfo struct {
 						Version string `json:"kubeletVersion"`
 					} `json:"nodeInfo"`
+					Allocatable map[string]string `json:"allocatable"`
 				} `json:"status"`
 			} `json:"items"`
 		}
 		err := s.Kube.Request(ctx, http.MethodGet, "/api/v1/nodes?labelSelector="+url.QueryEscape("livepeer.io/node-id="+m.NodeID), nil, &nodes)
+		// A failed read leaves the count unknown rather than reading again.
+		node = &nodeGPUs{}
 		if err == nil && len(nodes.Items) == 1 {
 			k3sVersion = nodes.Items[0].Status.NodeInfo.Version
 			hostUpgradeHash = nodes.Items[0].Metadata.Labels["plan.upgrade.cattle.io/livepeer-host-components"]
+			node.count, node.known = allocatableGPUCount(nodes.Items[0].Status.Allocatable)
 		}
 		ready = ready && k3sVersion == m.UpgradeVersion
 	}
@@ -466,13 +475,30 @@ func (s *Source) report(ctx context.Context, d *delivery) error {
 	if reporter == nil {
 		reporter = s.Control
 	}
+	// Bootstrap writes gpu.json and the host features one after the other, so
+	// gpu.json is read before and after the features, and a change in between
+	// leaves it out of this report. Bootstrap withdraws GPUs in gpu.json first
+	// and offers them in the features first, so the features are never behind
+	// gpu.json; while they are ahead, Control Center's status follows them.
+	var gpuRecord []byte
+	if m.MachineGPUSupport {
+		gpuRecord = s.readGPUSupport()
+	}
+	software := s.software(ctx, s.NodeName)
+	var gpuSupport *contract.GPUSupport
+	if gpuRecord != nil && bytes.Equal(gpuRecord, s.readGPUSupport()) {
+		gpuSupport = s.gpuSupport(ctx, m.NodeID, node, gpuRecord)
+	}
 	payload := map[string]any{"node_id": m.NodeID, "credential_version": m.CredentialVersion, "component": "runtime", "generation": m.Generation,
-		"ingress_ready": ingressReady, "ingress_config_digest": ingressDigest, "bundle_sha256": strings.TrimPrefix(revision, "sha256:"), "config_digest": actual, "k3s_version": k3sVersion, "ready": ready, "https": strings.HasPrefix(s.Control.ConfigURL, "https://"), "reason": reason, "bundle_format": contract.BundleFormat, "apps_error": appErrorReason(d.AppError), "observed_at": observedAt, "software": s.software(ctx, s.NodeName)}
+		"ingress_ready": ingressReady, "ingress_config_digest": ingressDigest, "bundle_sha256": strings.TrimPrefix(revision, "sha256:"), "config_digest": actual, "k3s_version": k3sVersion, "ready": ready, "https": strings.HasPrefix(s.Control.ConfigURL, "https://"), "reason": reason, "bundle_format": contract.BundleFormat, "apps_error": appErrorReason(d.AppError), "observed_at": observedAt, "software": software}
 	if hostUpgradeHash != "" {
 		payload["host_upgrade_hash"] = hostUpgradeHash
 	}
 	if m.MachineGPUs {
 		payload["gpus"] = s.GPUs.Read()
+	}
+	if gpuSupport != nil {
+		payload["gpu_support"] = gpuSupport
 	}
 	if s.Onchain != nil {
 		payload["onchain"] = s.Onchain(ctx, m, applied && actual == m.ConfigDigest && podUID != "", ready, podUID)

@@ -10,6 +10,7 @@ import (
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/livepeer/control-center/runtime/contract"
+	"github.com/livepeer/control-center/runtime/gvisor"
 	"github.com/livepeer/control-center/runtime/onchain"
 )
 
@@ -41,9 +42,9 @@ func TestObserverReadsOncePerMachineWithTheCallersDeadline(t *testing.T) {
 			checkDeadline(ctx)
 			return Report{Software: capable}, time.Now(), reportErr
 		},
-		LatestSoftware: func(ctx context.Context, m Machine) ([]contract.SoftwareIdentity, error) {
+		LatestHost: func(ctx context.Context, m Machine) (HostReport, error) {
 			checkDeadline(ctx)
-			return nil, sql.ErrNoRows
+			return HostReport{}, sql.ErrNoRows
 		}})
 	m := Machine{NodeID: "a", CredentialVersion: 1}
 	observer := manager.Observer()
@@ -91,6 +92,7 @@ func TestObserverReadsTheReportForGPUs(t *testing.T) {
 	features := []contract.SoftwareIdentity{{Component: TelemetryHostFeature, Scope: "installed", Version: "1"}, {Component: GPUHostFeature, Scope: "installed", Version: "1"}}
 	reads, previousReads := 0, 0
 	var reportErr, previousErr error
+	var previousGPUs *contract.GPUs
 	manager := New(Config{}, Dependencies{DB: db,
 		Report: func(ctx context.Context, m Machine, component string) (Report, time.Time, error) {
 			reads++
@@ -99,12 +101,12 @@ func TestObserverReadsTheReportForGPUs(t *testing.T) {
 			}
 			return Report{Software: features}, time.Now(), nil
 		},
-		LatestSoftware: func(ctx context.Context, m Machine) ([]contract.SoftwareIdentity, error) {
+		LatestHost: func(ctx context.Context, m Machine) (HostReport, error) {
 			previousReads++
 			if previousErr != nil {
-				return nil, previousErr
+				return HostReport{}, previousErr
 			}
-			return features, nil
+			return HostReport{Software: features, GPUs: previousGPUs}, nil
 		}})
 	m := Machine{NodeID: "a", CredentialVersion: 2}
 	if d := manager.Desired(t.Context(), m, State{}, nil); !d.GPUCapable || !d.TelemetryCapable || reads != 1 || previousReads != 0 {
@@ -116,6 +118,13 @@ func TestObserverReadsTheReportForGPUs(t *testing.T) {
 	if d := manager.Desired(t.Context(), m, State{}, nil); !d.GPUCapable || d.TelemetryCapable || d.ReportError != nil || previousReads != 1 {
 		t.Fatal("GPU workloads dropped before the new credential reported", d.GPUCapable, d.TelemetryCapable, d.ReportError)
 	}
+	// So does its driver: one that gVisor does not support keeps them withheld.
+	features = append(features, contract.SoftwareIdentity{Component: "gvisor", Scope: "installed", Version: gvisor.Version()})
+	previousGPUs = &contract.GPUs{DriverVersion: "999.99.99", Devices: []contract.GPUDevice{{PCIAddress: "0000:41:00.0", DeviceID: "27b8", KernelDriver: "nvidia"}}}
+	if d := manager.Desired(t.Context(), m, State{}, nil); d.GPUCapable || d.ReportError != nil {
+		t.Fatal("previous report's unsupported driver ignored", d.GPUCapable, d.ReportError)
+	}
+	previousGPUs = nil
 	previousErr = sql.ErrNoRows
 	if d := manager.Desired(t.Context(), m, State{}, nil); d.GPUCapable || d.ReportError != nil {
 		t.Fatal("a machine without any report offered GPUs", d.GPUCapable, d.ReportError)
@@ -126,7 +135,7 @@ func TestObserverReadsTheReportForGPUs(t *testing.T) {
 		t.Fatal("failed previous report read was not surfaced", d.GPUCapable, d.ReportError)
 	}
 	// A previous report this API cannot decode names no features.
-	previousErr = fmt.Errorf("%w: bad", ErrUnreadableSoftware)
+	previousErr = fmt.Errorf("%w: bad", ErrUnreadableReport)
 	if d := manager.Desired(t.Context(), m, State{}, nil); d.GPUCapable || d.ReportError != nil {
 		t.Fatal("unreadable previous report", d.GPUCapable, d.ReportError)
 	}
@@ -142,7 +151,7 @@ func TestObserverReadsTheReportForGPUs(t *testing.T) {
 	}
 	reportErr = sql.ErrNoRows
 	m.Terminal = true
-	if d := manager.Desired(t.Context(), m, State{}, nil); d.GPUCapable || reads != 7 || previousReads != 0 {
+	if d := manager.Desired(t.Context(), m, State{}, nil); d.GPUCapable || reads != 8 || previousReads != 0 {
 		t.Fatal("terminal machine read its report", d.GPUCapable, reads, previousReads)
 	}
 }

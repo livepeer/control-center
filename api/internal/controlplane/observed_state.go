@@ -26,6 +26,8 @@ type componentObservation struct {
 	Software            []contract.SoftwareIdentity `json:"software,omitempty"`
 	GPUs                *contract.GPUs              `json:"gpus,omitempty"`
 	GPUSandbox          *gpuSandbox                 `json:"gpu_sandbox,omitempty"`
+	GPUSupport          *contract.GPUSupport        `json:"gpu_support,omitempty"`
+	GPUStatus           *machineconfig.GPUStatus    `json:"gpu_status,omitempty"`
 	IngressReady        bool                        `json:"ingress_ready"`
 	IngressConfigDigest string                      `json:"ingress_config_digest,omitempty"`
 
@@ -356,13 +358,14 @@ func (s *Server) composeMachineObservation(m Machine, facts machineObservationFa
 		}
 		c := componentObservation{Component: name, Generation: report.Generation, ObservedAt: report.ObservedAt, ReceivedAt: &row.ReceivedAt, ExpiresAt: expires, Fresh: expires != nil && now.Before(*expires), Current: report.Generation == record.Generation, Ready: report.Ready, Reason: safeObservationReason(report.Reason), ClockUncertain: report.ClockUncertain, BundleSHA256: report.BundleSHA256, ConfigDigest: report.ConfigDigest, DeliveryReason: safeObservationReason(report.DeliveryReason)}
 		c.Software, c.GPUs, c.K3sVersion = report.Software, report.GPUs, report.K3sVersion
+		c.GPUSupport = report.GPUSupport
+		// A machine being removed gets no GPU workloads.
+		if name == "runtime" && !m.Terminal {
+			c.GPUStatus = machineconfig.GPUState(report)
+		}
 		if g := report.GPUs; g != nil && g.DriverVersion != "" {
-			c.GPUSandbox = &gpuSandbox{GVisor: gvisor.Version(), DriverSupported: gvisor.SupportsNVIDIADriver(g.DriverVersion)}
-			for _, s := range report.Software {
-				if s.Component == "gvisor" && s.Scope == "installed" {
-					c.GPUSandbox.Installed = s.Version
-				}
-			}
+			c.GPUSandbox = &gpuSandbox{GVisor: gvisor.Version(), DriverSupported: gvisor.SupportsNVIDIADriver(g.DriverVersion),
+				Installed: machineconfig.InstalledGVisor(report.Software)}
 		}
 		c.IngressReady, c.IngressConfigDigest = report.IngressReady, report.IngressConfigDigest
 		c.Onchain = report.Onchain
