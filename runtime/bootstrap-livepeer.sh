@@ -365,9 +365,15 @@ diagnostics() {
   log "K3s log: $INSTALL_DIR/logs/k3s.log"
 }
 
+# lock_installation takes the installation lock, or waits up to $1 seconds for it.
 lock_installation() {
   exec 9>>/run/lock/livepeer-bootstrap.lock
-  flock -n 9 || die 'another Livepeer bootstrap is running'
+  flock -n 9 && return
+  if (( ${1:-0} )); then
+    log "Waiting up to $1 seconds for another Livepeer bootstrap to finish."
+    flock -w "$1" 9 && return
+  fi
+  die 'another Livepeer bootstrap is running'
 }
 
 run_phase() {

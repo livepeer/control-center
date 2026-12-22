@@ -1446,10 +1446,35 @@ df() { printf 'Filesystem 1024-blocks Used Available Capacity Mounted-on\\n/dev/
         self.assertNotIn('error:', result.stderr)
         result = self.shell(self.FAKE_HOST + 'preflight_gpu; gpu_enabled && ! gpu_offered', str(install), host)
         self.assertEqual(result.returncode, 0, result.stderr)
-        # Asking for GPU support again checks strictly.
-        result = self.shell(self.FAKE_HOST + 'GPU_REQUEST=1; preflight_gpu; echo continued', str(install), host)
+        # Asking for GPU support again checks strictly, and a host that offers
+        # GPUs stops offering them; --check-only changes nothing.
+        (install / 'state/install-dir').write_text(f'{install}\n')
+        features = install / 'volumes/installed-software/host-features.json'
+        features.parent.mkdir(parents=True)
+        offered = json.dumps({'recorded_at': '2026-12-22T00:00:00Z', 'features': {'telemetry': 1, 'gpu': 1}})
+        features.write_text(offered)
+        result = self.shell(self.FAKE_HOST + 'GPU_REQUEST=1; CHECK_ONLY=1; preflight_gpu; echo continued', str(install), host)
         self.assertEqual(result.returncode, 1)
         self.assertIn('error: the nvidia-uvm kernel module is not loaded', result.stderr)
+        self.assertEqual(features.read_text(), offered)
+        # The temporary directory is not root-controlled; record the path check instead.
+        locked = (self.FAKE_HOST + 'GPU_REQUEST=1; lock_installation() { LOCK; }\n'
+                  'check_host_paths() { echo "paths checked: $*"; }; preflight_gpu; echo continued')
+        # A running bootstrap keeps the lock: the run says the host may still offer GPUs.
+        result = self.shell(locked.replace('LOCK', 'die "another Livepeer bootstrap is running"'), str(install), host)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('warning: another Livepeer bootstrap is running', result.stderr)
+        self.assertIn('this host may still offer GPUs to Control Center', result.stderr)
+        self.assertIn('the GPU check failed; fix the error above, then rerun with --gpu', result.stderr)
+        self.assertEqual(features.read_text(), offered)
+        result = self.shell(locked.replace('LOCK', ':'), str(install), host)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, 'paths checked: state state/install-dir\n'
+                                        'paths checked: volumes volumes/installed-software '
+                                        'volumes/installed-software/host-features.json\n')
+        self.assertIn('error: the nvidia-uvm kernel module is not loaded', result.stderr)
+        self.assertIn('the GPU check failed; fix the error above, then rerun with --gpu', result.stderr)
+        self.assertEqual(json.loads(features.read_text())['features'], {'telemetry': 1})
         result = self.shell(self.FAKE_HOST + 'preflight_gpu', str(install), str(self.host()))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn('warning', result.stderr)
@@ -1467,6 +1492,7 @@ df() { printf 'Filesystem 1024-blocks Used Available Capacity Mounted-on\\n/dev/
             {'metadata': {'namespace': 'livepeer-apps', 'name': 'cpu-app'},
              'spec': {'runtimeClassName': 'gvisor'}, 'status': {'phase': 'Running'}}]})
         commands = '''INSTALL_DIR="$1"; GPU_REQUEST=0
+sleep() { :; }
 systemctl() { [[ "$*" == "is-active --quiet $UNIT" ]]; }
 kube() { [[ "$*" == 'get pods -A -o json' ]] && printf '%s' "$PODS"; }
 render_template() { echo rendered; exit 0; }
@@ -1495,9 +1521,40 @@ write_host_configuration
         result = self.shell(commands.replace("printf '%s' \"$PODS\"", 'false'), str(self.root))
         self.assertEqual(result.returncode, 1)
         self.assertIn('cannot list Pods to check that no GPU Pods run', result.stderr)
-        # Without K3s running no Pod runs, so a host whose K3s fails can still turn GPUs off.
+        # A host whose K3s fails can still turn GPUs off, once no GPU sandbox
+        # runs: K3s stops only its main process, and sandboxes outlive it.
         self.env['PODS'] = pods
-        result = self.shell(commands.replace('systemctl() { [[', 'systemctl() { ! [['), str(self.root))
+        proc = self.root / 'proc'
+        pod = '0::/kubepods.slice/kubepods-besteffort.slice/kubepods-besteffort-podb29f.slice/cri-containerd-6bf9.scope\n'
+        for pid, args, cgroup in (('101', ['runsc-sandbox', '--nvproxy=true', 'boot'], pod),
+                                  ('102', ['runsc-sandbox', '--platform=systrap', 'boot'], pod),
+                                  ('103', ['python3', '--nvproxy=true'], pod),
+                                  ('104', ['runsc-sandbox', '--nvproxy=false', 'boot'], pod),
+                                  ('105', ['runsc-sandbox', '-nvproxy', 'boot'], pod),
+                                  ('106', ['runsc-sandbox', '--nvproxy=T', 'boot'], pod),
+                                  # The last value wins, and tRuE is not a Go bool.
+                                  ('108', ['runsc-sandbox', '--nvproxy=true', '--nvproxy=false'], pod),
+                                  ('109', ['runsc-sandbox', '--nvproxy=tRuE'], pod),
+                                  # Only global flags, before the subcommand, count.
+                                  ('110', ['runsc-sandbox', '--platform=systrap', 'boot', '--nvproxy=true'], pod),
+                                  # Another tool's sandbox, outside Kubernetes.
+                                  ('107', ['runsc-sandbox', '--nvproxy=true', 'boot'], '0::/system.slice/docker-1.scope\n')):
+            (proc / pid).mkdir(parents=True)
+            (proc / pid / 'cmdline').write_bytes(b'\0'.join(a.encode() for a in args) + b'\0')
+            (proc / pid / 'cgroup').write_text(cgroup)
+        stopped = commands.replace('systemctl() { [[', 'gpu_proc() { printf %s "$INSTALL_DIR/proc"; }\nsystemctl() { ! [[')
+        result = self.shell(stopped, str(self.root))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('GPU sandboxes still run without running GPU Pods (PIDs 101 105 106)', result.stderr)
+        # With K3s running, sandboxes whose Pods are gone count too.
+        self.env['PODS'] = json.dumps({'items': json.loads(pods)['items'][1:]})
+        result = self.shell(commands.replace('systemctl() {', 'gpu_proc() { printf %s "$INSTALL_DIR/proc"; }\nsystemctl() {'),
+                            str(self.root))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('GPU sandboxes still run without running GPU Pods (PIDs 101 105 106)', result.stderr)
+        for pid in ('101', '105', '106'):
+            shutil.rmtree(proc / pid)
+        result = self.shell(stopped, str(self.root))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, 'rendered\n')
 

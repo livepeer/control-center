@@ -36,7 +36,12 @@ GPU_CHECK_FAILED=0
 # offers GPUs unless --gpu asks for it again.
 preflight_gpu() {
   if [[ ${GPU_REQUEST:-} == 1 ]]; then
-    check_gpu
+    if ! (die() { log "error: $*"; exit 1; }; check_gpu); then
+      # A host that already offers GPUs stops offering them; --check-only
+      # changes nothing.
+      if (( ! ${CHECK_ONLY:-0} )); then withdraw_after_failed_check; fi
+      die 'the GPU check failed; fix the error above, then rerun with --gpu'
+    fi
   elif gpu_turning_on; then
     # An earlier --gpu run saved the choice but stopped before adding the handlers.
     if ! (die() { log "error: $*"; exit 1; }; check_gpu); then
@@ -59,7 +64,68 @@ gpu_offered() { gpu_enabled && (( ! GPU_CHECK_FAILED )); }
 # Tests replace these to read a fake host.
 gpu_sys() { printf '/sys'; }
 gpu_dev() { printf '/dev'; }
+gpu_proc() { printf '/proc'; }
 char_device() { [[ -c $1 ]]; }
+
+# withdraw_after_failed_check withdraws the gpu feature of an installation that
+# offers GPUs after --gpu's check fails. Its own failures only warn, so the run
+# still ends with the GPU check's guidance.
+withdraw_after_failed_check() {
+  local status
+  run_checked status withdraw_gpu_feature_or_warn
+  (( status == 0 )) || log 'warning: this host may still offer GPUs to Control Center; rerun with --gpu'
+}
+
+withdraw_gpu_feature_or_warn() {
+  # shellcheck disable=SC2329 # the checks below call it.
+  die() { log "warning: $*"; exit 1; }
+  check_host_paths state state/install-dir
+  managed_installation || exit 0
+  log 'The GPU check failed; withdrawing the gpu host feature.'
+  lock_installation 120
+  check_host_paths volumes volumes/installed-software volumes/installed-software/host-features.json
+  withdraw_gpu_feature
+}
+
+# run_checked runs a function in a subshell with errexit on, stores its exit
+# status in the variable named by $1, and keeps the caller's errexit setting.
+run_checked() {
+  local -n result=$1
+  local errexit=0
+  [[ $- == *e* ]] && errexit=1
+  set +e
+  (set -e; "${@:2}")
+  # shellcheck disable=SC2034 # result names the caller's variable.
+  result=$?
+  if (( errexit )); then set -e; fi
+}
+
+# gpu_sandboxes prints the PID of each running gVisor sandbox with nvproxy on
+# in a Kubernetes Pod; bootstrap refuses hosts with another Kubernetes, so these
+# are this K3s's. They outlive a stopped K3s, whose unit kills only its main
+# process, and the Pods they ran for.
+gpu_sandboxes() {
+  local proc arg nvproxy
+  local -a args
+  for proc in "$(gpu_proc)"/[0-9]*; do
+    mapfile -d '' -t args 2>/dev/null < "$proc/cmdline" || continue
+    [[ ${args[0]:-} == runsc-sandbox ]] || continue
+    grep -q '/kubepods' "$proc/cgroup" 2>/dev/null || continue
+    # runsc's global flags come before its subcommand. Go's flag package takes
+    # the last value, and ParseBool's spellings of true.
+    nvproxy=false
+    for arg in "${args[@]:1}"; do
+      [[ $arg == -* && $arg != -- ]] || break
+      case $arg in
+        --nvproxy|-nvproxy) nvproxy=true ;;
+        --nvproxy=*|-nvproxy=*) nvproxy=${arg#*=} ;;
+      esac
+    done
+    case $nvproxy in
+      1|t|T|true|TRUE|True) printf '%s\n' "${proc##*/}" ;;
+    esac
+  done
+}
 
 # nvidia_gpus prints the PCI address of each NVIDIA display or 3D controller,
 # leaving out SR-IOV virtual functions, as Runtime's GPU report does.
@@ -210,18 +276,26 @@ gpu_status() {
 }
 
 # require_no_gpu_pods stops --no-gpu from removing the handlers under GPU Pods.
-# Without K3s running, no Pod runs, and a host that cannot start K3s can still
-# turn GPU support off.
+# A host that cannot start K3s can still turn GPU support off once no GPU
+# sandbox runs.
 require_no_gpu_pods() {
   local running
-  systemctl is-active --quiet "$UNIT" || return 0
-  running=$(kube get pods -A -o json | jq -r '[.items[] |
-    select(.spec.runtimeClassName | IN("gvisor-gpu", "gvisor-gpu-video")) |
-    select(.status.phase != "Failed" and .status.phase != "Succeeded") |
-    .metadata.namespace + "/" + .metadata.name] | join(", ")') ||
-    die 'cannot list Pods to check that no GPU Pods run; start K3s, then rerun with --no-gpu'
-  [[ -z $running ]] ||
-    die "GPU Pods still run ($running); stop their apps, then rerun with --no-gpu"
+  if systemctl is-active --quiet "$UNIT"; then
+    running=$(kube get pods -A -o json | jq -r '[.items[] |
+      select(.spec.runtimeClassName | IN("gvisor-gpu", "gvisor-gpu-video")) |
+      select(.status.phase != "Failed" and .status.phase != "Succeeded") |
+      .metadata.namespace + "/" + .metadata.name] | join(", ")') ||
+      die 'cannot list Pods to check that no GPU Pods run; start K3s, then rerun with --no-gpu'
+    [[ -z $running ]] ||
+      die "GPU Pods still run ($running); stop their apps, then rerun with --no-gpu"
+  fi
+  # A sandbox can take a few seconds to stop after its Pod.
+  for _ in {1..15}; do
+    running=$(gpu_sandboxes | tr '\n' ' ')
+    [[ -n $running ]] || return 0
+    sleep 2
+  done
+  die "GPU sandboxes still run without running GPU Pods (PIDs ${running% }); if GPU Pods just finished, delete them and rerun with --no-gpu; otherwise stop those processes or reboot first"
 }
 
 # The GPU handlers share runsc and the gVisor network with the gvisor class and
@@ -267,12 +341,14 @@ install_nvidia_cdi_hook() {
 update_gpu_runtime() {
   local status
   gpu_enabled && gpu_handlers_present || return 0
-  set +e
-  (set -e; die() { log "warning: $*"; exit 1; }; install_nvidia_cdi_hook)
-  status=$?
-  set -e
+  run_checked status install_hook_or_warn
   (( status == 0 )) || log 'warning: kept the installed nvidia-cdi-hook; the next host update tries again'
   render_gpu_runtime
+}
+
+install_hook_or_warn() {
+  die() { log "warning: $*"; exit 1; }
+  install_nvidia_cdi_hook
 }
 
 # extract_cdi_hook extracts usr/bin/nvidia-cdi-hook from the release archive's

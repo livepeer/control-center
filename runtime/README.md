@@ -201,8 +201,9 @@ Reboot, then check the host with `--check-only --gpu`. Add `--gpu` to the
 enrollment command, or rerun bootstrap on an enrolled host with `--gpu`; a rerun
 needs no enrollment token. Reruns and host updates keep the choice. `--no-gpu`
 turns it off; stop GPU apps first, because it refuses to remove the GPU handlers
-while GPU Pods run. `--status` shows whether GPU support is on and offered to
-Control Center.
+while GPU Pods run. GPU sandboxes can outlive their Pods and a stopped K3s, so
+it also refuses while any still run; stop those processes or reboot first.
+`--status` shows whether GPU support is on and offered to Control Center.
 
 ```sh
 curl -fsSL https://controlcenter.livepeer.live/bootstrap.sh | sudo sh -s -- --gpu
@@ -225,7 +226,9 @@ Pods outside gVisor, so the check warns about it.
 
 Once the GPU handlers are in place, a failed GPU check is a warning, so reruns
 and credential refreshes still work. An installation run then withdraws the
-`gpu` host feature until a later one passes the check.
+`gpu` host feature until a later one passes the check. A run with `--gpu`
+checks strictly: if the check fails, it withdraws the feature and stops.
+`--check-only` changes nothing.
 
 With GPU support on, bootstrap installs `bin/nvidia-cdi-hook` from NVIDIA's
 container toolkit release, checked against a pinned SHA-256. It adds two runsc
