@@ -31,11 +31,15 @@ gpu_turning_on() { [[ -z ${CREDENTIAL_TRANSITION:-} ]] && gpu_enabled && ! gpu_h
 # GPU_CHECK_FAILED is 1 when this run's GPU check only warned; the run then
 # withdraws the gpu host feature.
 GPU_CHECK_FAILED=0
+# GPU_STRICT is 1 when this run checks GPUs strictly: a failed GPU smoke test
+# then stops it too.
+GPU_STRICT=0
 
 # preflight_gpu runs the GPU check, as a warning for a host that already
 # offers GPUs unless --gpu asks for it again.
 preflight_gpu() {
   if [[ ${GPU_REQUEST:-} == 1 ]]; then
+    GPU_STRICT=1
     if ! (die() { log "error: $*"; exit 1; }; check_gpu); then
       # A host that already offers GPUs stops offering them; --check-only
       # changes nothing.
@@ -43,6 +47,7 @@ preflight_gpu() {
       die 'the GPU check failed; fix the error above, then rerun with --gpu'
     fi
   elif gpu_turning_on; then
+    GPU_STRICT=1
     # An earlier --gpu run saved the choice but stopped before adding the handlers.
     if ! (die() { log "error: $*"; exit 1; }; check_gpu); then
       die 'an earlier run turned GPU support on but did not finish; fix the error above, or rerun with --no-gpu'
@@ -52,6 +57,10 @@ preflight_gpu() {
     if ! (die() { log "warning: $*"; exit 1; }; check_gpu); then
       GPU_CHECK_FAILED=1
       log 'warning: GPU apps cannot run on this host until the GPU check passes; fix the warning above, or rerun with --no-gpu'
+    elif gpu_smoke_failed_last; then
+      # Only --gpu tries again, so that reruns do not offer a broken host.
+      GPU_CHECK_FAILED=1
+      log "warning: the last GPU smoke test failed (see $INSTALL_DIR/logs/gpu-smoke.log), so this host does not offer GPUs; fix the cause, then rerun with --gpu"
     fi
   elif [[ -z ${GPU_REQUEST:-} ]]; then
     gpu_hint
@@ -60,6 +69,10 @@ preflight_gpu() {
 
 # gpu_offered reports whether this run records the gpu host feature.
 gpu_offered() { gpu_enabled && (( ! GPU_CHECK_FAILED )); }
+
+gpu_smoke_failed_last() {
+  [[ -f "$INSTALL_DIR/logs/gpu-smoke.log" ]] && [[ "$(head -c 7 -- "$INSTALL_DIR/logs/gpu-smoke.log")" == 'failed ' ]]
+}
 
 # Tests replace these to read a fake host.
 gpu_sys() { printf '/sys'; }
@@ -290,8 +303,10 @@ gpu_status() {
     printf 'off'
   elif jq -e '.features.gpu >= 1' "$INSTALL_DIR/volumes/installed-software/host-features.json" >/dev/null 2>&1; then
     printf 'on'
+  elif gpu_smoke_failed_last; then
+    printf 'on, but not offered to Control Center: the last GPU smoke test failed; fix the cause, then rerun with --gpu'
   else
-    printf 'on, but not offered to Control Center until an installation run passes the GPU check and finishes'
+    printf 'on, but not offered to Control Center until an installation run passes the GPU check and smoke test'
   fi
 }
 
@@ -301,6 +316,9 @@ gpu_status() {
 require_no_gpu_pods() {
   local running
   if systemctl is-active --quiet "$UNIT"; then
+    # An interrupted run can leave its smoke Pod waiting for a GPU.
+    kube -n livepeer delete pod/livepeer-gpu-smoke --ignore-not-found --wait=true --timeout=60s >/dev/null ||
+      die 'cannot delete the GPU smoke test Pod; check that K3s is healthy, then rerun with --no-gpu'
     running=$(kube get pods -A -o json | jq -r '[.items[] |
       select(.spec.runtimeClassName | IN("gvisor-gpu", "gvisor-gpu-video")) |
       select(.status.phase != "Failed" and .status.phase != "Succeeded") |
@@ -380,4 +398,228 @@ extract_cdi_hook() {
   (( ${#packages[@]} == 1 )) || return 1
   dpkg-deb --fsys-tarfile "${packages[0]}" | tar -x -C "$2" --no-same-owner ./usr/bin/nvidia-cdi-hook || return 1
   [[ -f $2/usr/bin/nvidia-cdi-hook && ! -L $2/usr/bin/nvidia-cdi-hook ]]
+}
+
+# The GPU smoke test ------------------------------------------------------------
+#
+# Control Center delivers the device plugin and the GPU runtime classes only to
+# hosts that record the gpu host feature, so the test follows
+# record_host_features. Runtime reports the feature within a minute, and
+# Control Center delivers on its next pass. The names below are those of
+# Control Center's GPU workloads (api/internal/controlplane/machineconfig/gpu).
+
+GPU_DELIVERY_WAIT=600
+GPU_CLASSES=(gvisor-gpu gvisor-gpu-video)
+
+# gpu_smoke_test runs nvidia-smi on one GPU under each GPU runtime class and
+# records the outcome in logs/gpu-smoke.log.
+gpu_smoke_test() {
+  local deadline next grace=0 pods free image class attempt output status report=''
+  gpu_enabled || return 0
+  # A smoke Pod left by an interrupted run would hold a GPU, also on runs that
+  # do not test, which keep the last outcome.
+  if ! gpu_offered; then
+    kube -n livepeer delete pod/livepeer-gpu-smoke --ignore-not-found --wait=false >/dev/null ||
+      log 'warning: cannot delete the previous GPU smoke test Pod, which may hold a GPU'
+    return 0
+  fi
+  # Kubernetes API errors skip the test: the host is set up, and the test can
+  # run later.
+  if ! kube -n livepeer delete pod/livepeer-gpu-smoke --ignore-not-found --wait=true --timeout=120s >/dev/null; then
+    gpu_smoke_skipped 'cannot delete the previous GPU smoke test Pod'
+    return 0
+  fi
+  log "Waiting up to $((GPU_DELIVERY_WAIT / 60)) minutes for Control Center to deliver the GPU device plugin."
+  deadline=$((SECONDS + GPU_DELIVERY_WAIT)) next=$((SECONDS + 60))
+  until gpu_delivered; do
+    if (( SECONDS >= next && SECONDS < deadline )); then
+      log "Still waiting for the GPU device plugin; up to $(((deadline - SECONDS + 59) / 60)) min left."
+      next=$((SECONDS + 60))
+    fi
+    if (( SECONDS >= deadline )); then
+      if ! kube -n livepeer-gpu get daemonset/livepeer-gpu-device-plugin >/dev/null 2>&1; then
+        gpu_smoke_skipped 'Control Center has not delivered the GPU device plugin'
+      elif ! kube get runtimeclass "${GPU_CLASSES[@]}" >/dev/null 2>&1; then
+        gpu_smoke_skipped 'the GPU runtime classes are missing'
+      elif ! pods=$(kube -n livepeer-gpu get pods -l app=livepeer-gpu-device-plugin -o json); then
+        gpu_smoke_skipped 'cannot read the GPU device plugin Pod'
+      elif [[ $(jq '.items | length' <<< "$pods") == 0 ]]; then
+        gpu_smoke_skipped 'the GPU device plugin has no Pod on this node'
+      elif gpu_plugin_starting <<< "$pods"; then
+        # Such as while its image is pulled; that says nothing about the GPUs.
+        gpu_smoke_skipped 'the GPU device plugin has not started; see its Pod in the livepeer-gpu namespace'
+      elif ! kube get nodes -o json >/dev/null; then
+        gpu_smoke_skipped 'cannot read the node'
+      elif (( ! grace )); then
+        # A plugin that only just started may not have registered yet.
+        grace=1 deadline=$((SECONDS + 60))
+        continue
+      else
+        gpu_smoke_failed 'the GPU device plugin registered no GPUs; see its Pod in the livepeer-gpu namespace'
+      fi
+      return 0
+    fi
+    sleep 10
+  done
+  if ! free=$(free_gpus); then
+    gpu_smoke_skipped 'cannot count the free GPUs'
+    return 0
+  fi
+  if (( free < 1 )); then
+    gpu_smoke_record skipped 'every GPU is in use'
+    log 'Every GPU is in use, so the GPU smoke test did not run.'
+    return 0
+  fi
+  if ! image=$(kube -n livepeer-gpu get daemonset/livepeer-gpu-device-plugin -o jsonpath='{.spec.template.spec.containers[0].image}'); then
+    gpu_smoke_skipped "cannot read the GPU device plugin's image"
+    return 0
+  fi
+  if [[ ! $image =~ ^[a-z0-9][A-Za-z0-9./:_-]*@sha256:[0-9a-f]{64}$ ]]; then
+    gpu_smoke_failed "the GPU device plugin's image is not pinned by digest"
+    return 0
+  fi
+  for class in "${GPU_CLASSES[@]}"; do
+    # The kubelet can reject Pods, such as while the device plugin registers
+    # again after K3s restarts.
+    for attempt in 1 2 3; do
+      status=0
+      output=$(gpu_smoke_pod "$class" "$image") || status=$?
+      (( status == 4 && attempt < 3 )) || break
+      sleep 10
+    done
+    # A skip keeps the classes that passed before it.
+    case $status in
+      0) report+="$class: $output"$'\n'; continue ;;
+      2) if [[ $output == *'Insufficient nvidia.com/gpu'* ]]; then
+           gpu_smoke_record skipped 'every GPU is in use' "${report%$'\n'}"
+           log 'Every GPU is in use, so the GPU smoke test did not run.'
+         else
+           gpu_smoke_skipped "the smoke test Pod could not be scheduled: ${output%%$'\n'*}" "${report%$'\n'}"
+         fi ;;
+      3) gpu_smoke_skipped "${output%%$'\n'*}" "${report%$'\n'}" ;;
+      4) gpu_smoke_skipped "the kubelet did not run the smoke test Pod: ${output%%$'\n'*}" "${report%$'\n'}" ;;
+      *) gpu_smoke_failed "nvidia-smi did not list a GPU under $class" "$output" ;;
+    esac
+    return 0
+  done
+  gpu_smoke_record passed '' "${report%$'\n'}"
+  log "GPU smoke test passed: nvidia-smi listed a GPU under ${GPU_CLASSES[*]}."
+}
+
+# gpu_delivered reports whether both GPU runtime classes exist and the device
+# plugin has registered GPUs.
+gpu_delivered() {
+  kube get runtimeclass "${GPU_CLASSES[@]}" >/dev/null 2>&1 || return 1
+  kube get nodes -o json 2>/dev/null |
+    jq -e '[.items[].status.allocatable["nvidia.com/gpu"] // "0" | tonumber] | add > 0' >/dev/null
+}
+
+# gpu_plugin_starting reports, from its Pods' JSON, whether the device plugin's
+# container has not run yet because it is still being created or pulled.
+gpu_plugin_starting() {
+  jq -e '
+    all(.items[].status.containerStatuses // [] | .[];
+      .restartCount == 0 and .state.running == null and .state.terminated == null and
+      (.state.waiting.reason // "ContainerCreating" |
+        IN("ContainerCreating", "PodInitializing", "ErrImagePull", "ImagePullBackOff")))' >/dev/null
+}
+
+# free_gpus prints how many GPUs no Pod bound to the node holds until it ends.
+# As for the scheduler, a Pod holds the larger of its containers' sum and its
+# largest init container.
+free_gpus() {
+  { kube get nodes -o json && kube get pods -A -o json; } | jq -s '
+    def gpus: [.[].resources.limits["nvidia.com/gpu"] // "0" | tonumber];
+    ([.[0].items[].status.allocatable["nvidia.com/gpu"] // "0" | tonumber] | add // 0) -
+    ([.[1].items[] | select(.spec.nodeName != null and .status.phase != "Succeeded" and .status.phase != "Failed") |
+      [(.spec.containers | gpus | add // 0), (.spec.initContainers // [] | gpus | max // 0)] | max] | add // 0)'
+}
+
+# gpu_smoke_pod runs the smoke Pod under a runtime class and prints what
+# nvidia-smi listed, or why it failed. After the reason, it returns 2 when the
+# Pod could not be scheduled, 3 when the Kubernetes API failed, and 4 when the
+# kubelet rejected or evicted the Pod.
+gpu_smoke_pod() {
+  local state='' current read=0 status=1 output deadline=$((SECONDS + 180))
+  if ! kube -n livepeer delete pod/livepeer-gpu-smoke --ignore-not-found --wait=true --timeout=120s >/dev/null; then
+    printf 'cannot delete the previous GPU smoke test Pod\n'
+    return 3
+  fi
+  if ! sed -e "s|@RUNTIME_CLASS@|$1|" -e "s|@IMAGE@|$2|" "$SCRIPT_DIR/manifests/gpu-smoke.yaml" | kube apply -f - >/dev/null; then
+    printf 'cannot create the GPU smoke test Pod\n'
+    return 3
+  fi
+  while (( SECONDS < deadline )); do
+    # read is whether the latest read worked, so an API outage is no timeout.
+    if current=$(kube -n livepeer get pod/livepeer-gpu-smoke \
+      -o jsonpath='{.status.phase} {.status.reason} {.status.conditions[?(@.type=="PodScheduled")].reason}'); then
+      state=$current read=1
+    else
+      read=0
+    fi
+    case $state in
+      Succeeded*) status=0; break ;;
+      # The kubelet sets a Pod reason only when it rejects or evicts the Pod,
+      # not when a container fails.
+      'Failed '[A-Za-z]*) status=4; break ;;
+      Failed*) break ;;
+      *Unschedulable) status=2; break ;;
+    esac
+    sleep 2
+  done
+  if (( ! read )); then
+    kube -n livepeer delete pod/livepeer-gpu-smoke --wait=false >/dev/null 2>&1 || true
+    printf 'cannot read the GPU smoke test Pod\n'
+    return 3
+  fi
+  if (( status == 2 )); then
+    output=$(kube -n livepeer get pod/livepeer-gpu-smoke \
+      -o jsonpath='{.status.conditions[?(@.type=="PodScheduled")].message}' 2>&1 | head -c 1024) || true
+  elif (( status == 4 )); then
+    output=$(kube -n livepeer get pod/livepeer-gpu-smoke -o jsonpath='{.status.reason}: {.status.message}' 2>&1 | head -c 1024) || true
+  elif ! output=$(kube -n livepeer logs livepeer-gpu-smoke --limit-bytes=4096 2>&1) && (( status == 0 )); then
+    # Only a Pod that succeeded needs its log for the outcome, so a failed read
+    # is the API's. A Pod that failed, or did not finish in time, has failed
+    # whatever its log says: the read only adds detail, and so does kubectl's
+    # error, such as for a container that never started.
+    kube -n livepeer delete pod/livepeer-gpu-smoke --wait=false >/dev/null 2>&1 || true
+    printf "cannot read the GPU smoke test Pod's log\n"
+    return 3
+  fi
+  if (( status == 1 )); then
+    printf 'Pod %s after %s s\n' "${state:-unknown}" "$((SECONDS + 180 - deadline))"
+    kube -n livepeer get events --field-selector involvedObject.name=livepeer-gpu-smoke \
+      -o jsonpath='{range .items[*]}{.reason}: {.message}{"\n"}{end}' 2>/dev/null | tail -n 5 || true
+  fi
+  kube -n livepeer delete pod/livepeer-gpu-smoke --wait=false >/dev/null 2>&1 || true
+  printf '%s\n' "$output"
+  (( status == 0 )) || return "$status"
+  grep -Eq '^GPU [0-9]+: ' <<< "$output"
+}
+
+# gpu_smoke_record writes the outcome with its time and reason, then details.
+gpu_smoke_record() {
+  {
+    printf '%s %s%s\n' "$1" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${2:+: $2}"
+    if [[ -n ${3:-} ]]; then printf '%s\n' "$3"; fi
+  } | atomic_write "$INSTALL_DIR/logs/gpu-smoke.log"
+}
+
+# gpu_smoke_skipped records a smoke test that could not run, with a warning,
+# and any classes that passed first. The host keeps offering GPUs.
+gpu_smoke_skipped() {
+  gpu_smoke_record skipped "$1" "${2:-}"
+  log "warning: the GPU smoke test did not run: $1; rerun bootstrap later to run it"
+}
+
+# gpu_smoke_failed withdraws the gpu host feature, so Control Center removes
+# the GPU workloads, and CPU apps keep running. A run that checks GPUs strictly
+# stops; others warn.
+gpu_smoke_failed() {
+  gpu_smoke_record failed "$1" "${2:-}"
+  withdraw_gpu_feature
+  (( ! GPU_STRICT )) ||
+    die "the GPU smoke test failed: $1; see $INSTALL_DIR/logs/gpu-smoke.log, fix the cause, then rerun with --gpu"
+  log "warning: the GPU smoke test failed: $1; see $INSTALL_DIR/logs/gpu-smoke.log"
+  log 'warning: this host no longer offers GPUs; fix the cause, then rerun with --gpu'
 }

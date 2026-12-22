@@ -1,0 +1,36 @@
+# The GPU smoke test runs nvidia-smi on one GPU in gVisor, the way an app Pod
+# runs: unprivileged, with a read-only root and NVIDIA_VISIBLE_DEVICES=void,
+# which keeps runsc on the device plugin's CDI devices (docs/gpu-validation.md).
+# CDI adds nvidia-smi and the driver's libraries. Bootstrap fills in the
+# runtime class and the device plugin's image, which has glibc and is already
+# on the host.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: livepeer-gpu-smoke
+  namespace: livepeer
+  labels: {app: livepeer-gpu-smoke}
+spec:
+  runtimeClassName: '@RUNTIME_CLASS@'
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  restartPolicy: Never
+  # GPU nodes are often tainted so that only GPU Pods run there.
+  tolerations: [{key: nvidia.com/gpu, operator: Exists, effect: NoSchedule}]
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65534
+    runAsGroup: 65534
+    seccompProfile: {type: RuntimeDefault}
+  containers:
+  - name: smoke
+    image: '@IMAGE@'
+    command: [nvidia-smi, -L]
+    env: [{name: NVIDIA_VISIBLE_DEVICES, value: void}]
+    securityContext:
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      capabilities: {drop: [ALL]}
+    resources:
+      requests: {cpu: 25m, memory: 32Mi}
+      limits: {memory: 128Mi, nvidia.com/gpu: 1}

@@ -1,0 +1,55 @@
+# NVIDIA k8s-device-plugin v0.20.2 in CDI mode, as validated in
+# docs/gpu-validation.md. It advertises each GPU as nvidia.com/gpu and, for each
+# allocation, writes a CDI spec to /var/run/cdi, where containerd reads it. The
+# specs name GPUs by UUID and run Runtime's nvidia-cdi-hook.
+#
+# NVML needs the device nodes and the driver's libraries, so the plugin runs
+# privileged under runc with the host's root read-only at /driver-root. It
+# uses no Kubernetes API and no network. The kubelet keeps device plugin
+# sockets in /var/lib/kubelet/device-plugins although Runtime moves its
+# root-dir. Runtime does not share GPUs, so the chart's MPS daemon is left out.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata: {name: livepeer-gpu-device-plugin, namespace: livepeer-gpu}
+spec:
+  selector: {matchLabels: {app: livepeer-gpu-device-plugin}}
+  updateStrategy: {type: RollingUpdate}
+  template:
+    metadata:
+      labels: {app: livepeer-gpu-device-plugin}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector: {livepeer.io/node-id: '@NODE_ID@'}
+      priorityClassName: system-node-critical
+      containers:
+      - name: device-plugin
+        # The linux/amd64 image, so that a new platform in the tag's index
+        # does not change the pin.
+        image: nvcr.io/nvidia/k8s-device-plugin:v0.20.2@sha256:c62cc3a8b7c35422067b0f8f7e9b04c935245d86edf1e16257951bee79f5a5ca
+        command: [nvidia-device-plugin]
+        env:
+        - {name: DEVICE_LIST_STRATEGY, value: cdi-cri}
+        - {name: DEVICE_ID_STRATEGY, value: uuid}
+        - {name: NVIDIA_DRIVER_ROOT, value: /}
+        - {name: NVIDIA_CDI_HOOK_PATH, value: '@INSTALL_DIR@/bin/nvidia-cdi-hook'}
+        - {name: NVIDIA_VISIBLE_DEVICES, value: all}
+        - {name: NVIDIA_DRIVER_CAPABILITIES, value: 'compute,utility'}
+        securityContext: {privileged: true}
+        resources:
+          requests: {cpu: 10m, memory: 32Mi}
+          limits: {memory: 256Mi}
+        volumeMounts:
+        - {name: device-plugins, mountPath: /var/lib/kubelet/device-plugins}
+        - {name: driver-root, mountPath: /driver-root, readOnly: true}
+        - {name: cdi, mountPath: /var/run/cdi}
+      volumes:
+      - name: device-plugins
+        hostPath: {path: /var/lib/kubelet/device-plugins, type: Directory}
+      - name: driver-root
+        hostPath: {path: /, type: Directory}
+      - name: cdi
+        hostPath: {path: /var/run/cdi, type: DirectoryOrCreate}
+      tolerations:
+      - {key: CriticalAddonsOnly, operator: Exists}
+      - {key: nvidia.com/gpu, operator: Exists, effect: NoSchedule}

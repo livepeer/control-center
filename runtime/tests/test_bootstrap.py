@@ -287,12 +287,14 @@ write_host_configuration() { echo host; }
 bootstrap_cluster() { echo cluster; }
 smoke_test() { echo smoke; }
 record_host_features() { echo features; }
+gpu_smoke_test() { echo gpu-smoke; }
 main --install-dir "$1"
 ''', str(self.root / 'installation'))
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.splitlines()[:11],
+        # The GPU smoke test needs what Control Center delivers for the gpu feature.
+        self.assertEqual(result.stdout.splitlines()[:12],
                          ['eligibility', 'lock', 'recheck', 'authentication', 'prepare', 'install',
-                          'manifests', 'host', 'cluster', 'smoke', 'features'])
+                          'manifests', 'host', 'cluster', 'smoke', 'features', 'gpu-smoke'])
 
     def test_host_features_are_recorded_for_control_center_gating(self):
         target = self.root / 'volumes/installed-software'
@@ -1523,6 +1525,23 @@ df() { printf 'Filesystem 1024-blocks Used Available Capacity Mounted-on\\n/dev/
         result = self.shell(self.FAKE_HOST + 'preflight_gpu', str(install), str(self.host()))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn('warning', result.stderr)
+        # After a failed GPU smoke test, reruns do not offer GPUs again; --gpu
+        # tries again.
+        (install / 'logs').mkdir()
+        (install / 'logs/gpu-smoke.log').write_text('failed 2026-12-22T00:00:00Z: nvidia-smi did not list a GPU\n')
+        result = self.shell(self.FAKE_HOST + 'preflight_gpu; gpu_enabled && ! gpu_offered', str(install), str(self.host()))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('warning: the last GPU smoke test failed', result.stderr)
+        self.assertIn('fix the cause, then rerun with --gpu', result.stderr)
+        status = self.shell('INSTALL_DIR="$1"; gpu_status', str(install)).stdout
+        self.assertEqual(status, 'on, but not offered to Control Center: the last GPU smoke test failed; '
+                                 'fix the cause, then rerun with --gpu')
+        result = self.shell(self.FAKE_HOST + 'GPU_REQUEST=1; preflight_gpu; gpu_offered', str(install), str(self.host()))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('warning', result.stderr)
+        (install / 'logs/gpu-smoke.log').write_text('skipped 2026-12-22T00:00:00Z: every GPU is in use\n')
+        result = self.shell(self.FAKE_HOST + 'preflight_gpu; gpu_offered', str(install), str(self.host()))
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_no_gpu_waits_for_gpu_pods(self):
         config = self.root / 'k3s/agent/etc/containerd/config-v3.toml.tmpl'
@@ -1539,7 +1558,13 @@ df() { printf 'Filesystem 1024-blocks Used Available Capacity Mounted-on\\n/dev/
         commands = '''INSTALL_DIR="$1"; GPU_REQUEST=0
 sleep() { :; }
 systemctl() { [[ "$*" == "is-active --quiet $UNIT" ]]; }
-kube() { [[ "$*" == 'get pods -A -o json' ]] && printf '%s' "$PODS"; }
+kube() {
+  case "$*" in
+    '-n livepeer delete pod/livepeer-gpu-smoke '*) ;;
+    'get pods -A -o json') printf '%s' "$PODS" ;;
+    *) return 1 ;;
+  esac
+}
 render_template() { echo rendered; exit 0; }
 write_host_configuration
 '''
@@ -1602,6 +1627,205 @@ write_host_configuration
         result = self.shell(stopped, str(self.root))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, 'rendered\n')
+
+    def test_gpu_smoke_test(self):
+        install = self.root / 'install'
+        (install / 'logs').mkdir(parents=True)
+        (install / 'state').mkdir()
+        features = install / 'volumes/installed-software/host-features.json'
+        features.parent.mkdir(parents=True)
+        image = 'nvcr.io/nvidia/k8s-device-plugin:v0.20.2@sha256:' + '7' * 64
+        listed = 'GPU 0: NVIDIA L4 (UUID: GPU-2dac94d7)'
+        commands = r"""INSTALL_DIR="$1"; GPU_REQUEST=1; GPU_STRICT=$STRICT
+sleep() { SECONDS=$((SECONDS + $1)); }
+kube() {
+  case "$*" in
+    'get runtimeclass gvisor-gpu gvisor-gpu-video') [[ -n $CLASSES ]] ;;
+    'get nodes -o json') [[ $NODES != fail ]] && printf '{"items":[{"status":{"allocatable":{"nvidia.com/gpu":"%s"}}}]}\n' "$GPUS" ;;
+    'get pods -A -o json') [[ $PODS != fail ]] && printf '%s\n' "$PODS" ;;
+    '-n livepeer-gpu get daemonset/livepeer-gpu-device-plugin') [[ -n $IMAGE ]] ;;
+    '-n livepeer-gpu get daemonset/livepeer-gpu-device-plugin -o jsonpath='*) [[ $IMAGE_READ != fail ]] && printf '%s' "$IMAGE" ;;
+    '-n livepeer delete pod/livepeer-gpu-smoke '*' --timeout=120s') [[ $DELETE != fail ]] ;;
+    'apply -f -') [[ $APPLY != fail ]] && cat >> "$INSTALL_DIR/applied" ;;
+    '-n livepeer get pod/livepeer-gpu-smoke -o jsonpath='*'.message}') printf '%s' "$MESSAGE" ;;
+    '-n livepeer delete pod/livepeer-gpu-smoke --ignore-not-found --wait=false') [[ $DELETE != fail ]] ;;
+    '-n livepeer get pod/livepeer-gpu-smoke -o jsonpath='*)
+      # STATES, comma-separated, are the states of the first Pods applied.
+      IFS=, read -ra states <<< "$STATES"
+      n=$(grep -c runtimeClassName "$INSTALL_DIR/applied")
+      if (( n <= ${#states[@]} )); then printf '%s' "${states[n-1]}"
+      else [[ $STATE != fail ]] && printf '%s' "$STATE"; fi ;;
+    '-n livepeer-gpu get pods -l app=livepeer-gpu-device-plugin -o json') [[ $PLUGIN_PODS != fail ]] && printf '%s\n' "$PLUGIN_PODS" ;;
+    '-n livepeer logs livepeer-gpu-smoke --limit-bytes=4096') [[ $LOGS != fail ]] && printf '%s\n' "$LOGS" ;;
+    '-n livepeer get events '*) printf 'Failed: container start failed\n' ;;
+    *) echo "unexpected: kube $*" >&2; return 1 ;;
+  esac
+}
+gpu_smoke_test
+"""
+        gpu_pod = {'metadata': {'namespace': 'livepeer-apps', 'name': 'gpu-app'}, 'status': {'phase': 'Running'},
+                   'spec': {'nodeName': 'host', 'containers': [{'resources': {'limits': {'nvidia.com/gpu': '1'}}}]}}
+        # The scheduler found no room for it, so it holds no GPU.
+        unbound_pod = {'metadata': {'namespace': 'livepeer-apps', 'name': 'big-app'}, 'status': {'phase': 'Pending'},
+                       'spec': {'containers': [{'resources': {'limits': {'nvidia.com/gpu': '2'}}}]}}
+        cpu_pod = {'metadata': {'namespace': 'livepeer-apps', 'name': 'cpu-app'}, 'status': {'phase': 'Running'},
+                   'spec': {'containers': [{'resources': {'limits': {'cpu': '1'}}}]}}
+        # A Pending Pod whose init container holds the GPU.
+        init_pod = {'metadata': {'namespace': 'livepeer-apps', 'name': 'init-app'}, 'status': {'phase': 'Pending'},
+                    'spec': {'nodeName': 'host', 'initContainers': [{'resources': {'limits': {'nvidia.com/gpu': '1'}}}],
+                             'containers': [{'resources': {}}]}}
+
+        def plugin(state, restarts=0):
+            return json.dumps({'items': [{'status': {'containerStatuses': [{'restartCount': restarts, 'state': state}]}}]})
+
+        def run(strict=False, request='1', **changes):
+            self.env.update({'CLASSES': '1', 'GPUS': '1', 'PODS': json.dumps({'items': [cpu_pod]}), 'IMAGE': image,
+                             'STATE': 'Succeeded ', 'LOGS': listed, 'STRICT': '1' if strict else '0', 'MESSAGE': '',
+                             'DELETE': '', 'IMAGE_READ': '', 'APPLY': '', 'STATES': '', 'NODES': '',
+                             'PLUGIN_PODS': plugin({'running': {'startedAt': '2026-12-22T11:05:39Z'}}), **changes})
+            features.write_text(json.dumps({'recorded_at': '2026-12-22T00:00:00Z', 'features': {'telemetry': 1, 'gpu': 1}}))
+            for name in ('applied', 'logs/gpu-smoke.log'):
+                (install / name).unlink(missing_ok=True)
+            result = self.shell(commands.replace('GPU_REQUEST=1', 'GPU_REQUEST=' + request), str(install))
+            log = install / 'logs/gpu-smoke.log'
+            applied = install / 'applied'
+            return (result, log.read_text() if log.exists() else '', json.loads(features.read_text())['features'],
+                    applied.read_text() if applied.exists() else '')
+
+        # Each GPU runtime class runs nvidia-smi on a GPU, in the device
+        # plugin's image.
+        result, log, offered, applied = run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertRegex(log, r'^passed 20\d\d-\d\d-\d\dT\d\d:\d\d:\d\dZ\n')
+        self.assertIn(f'gvisor-gpu: {listed}\ngvisor-gpu-video: {listed}\n', log)
+        self.assertEqual(offered, {'telemetry': 1, 'gpu': 1})
+        self.assertIn('GPU smoke test passed', result.stderr)
+        self.assertEqual(applied.count(f"image: '{image}'"), 2)
+        self.assertIn("runtimeClassName: 'gvisor-gpu'\n", applied)
+        self.assertIn("runtimeClassName: 'gvisor-gpu-video'\n", applied)
+        self.assertEqual(applied.count('tolerations: [{key: nvidia.com/gpu, operator: Exists, effect: NoSchedule}]'), 2)
+        self.assertNotIn('@', applied.replace(image, ''))
+        result, log, offered, applied = run(PODS=json.dumps({'items': [unbound_pod, cpu_pod]}))
+        self.assertTrue(log.startswith('passed '), log)
+        # A Pod the kubelet rejected once is tried again.
+        result, log, offered, applied = run(True, STATES='Failed UnexpectedAdmissionError ')
+        self.assertTrue(log.startswith('passed '), (log, result.stderr))
+        self.assertEqual(applied.count('runtimeClassName'), 3)
+        # Without GPU support, nothing runs.
+        result, log, offered, applied = run(request='0', CLASSES='', IMAGE='')
+        self.assertEqual((result.returncode, result.stderr, log, applied), (0, '', '', ''))
+        # A host that does not offer GPUs, such as after a failed test, keeps
+        # the last outcome but still deletes a leftover smoke Pod, which would
+        # hold a GPU.
+        # As on a rerun without --gpu after a failed test.
+        (install / 'logs/gpu-smoke.log').write_text('failed 2026-12-22T00:00:00Z: earlier\n')
+        (install / 'state/gpu').write_text('1\n')
+        result = self.shell(commands.replace('GPU_REQUEST=1', 'GPU_REQUEST= GPU_CHECK_FAILED=1')
+                            .replace("'-n livepeer delete pod/livepeer-gpu-smoke --ignore-not-found --wait=false') [[ $DELETE != fail ]] ;;",
+                                     "'-n livepeer delete pod/livepeer-gpu-smoke --ignore-not-found --wait=false') touch \"$INSTALL_DIR/deleted\" ;;"),
+                            str(install))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((install / 'deleted').exists())
+        self.assertNotIn('unexpected:', result.stderr)
+        self.assertFalse((install / 'applied').exists())
+        self.assertEqual((install / 'logs/gpu-smoke.log').read_text(), 'failed 2026-12-22T00:00:00Z: earlier\n')
+        # If that delete fails, it only warns, and the last outcome stays.
+        self.env['DELETE'] = 'fail'
+        result = self.shell(commands.replace('GPU_REQUEST=1', 'GPU_REQUEST= GPU_CHECK_FAILED=1'), str(install))
+        (install / 'state/gpu').unlink()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, 'warning: cannot delete the previous GPU smoke test Pod, which may hold a GPU\n')
+        self.assertFalse((install / 'applied').exists())
+        self.assertEqual((install / 'logs/gpu-smoke.log').read_text(), 'failed 2026-12-22T00:00:00Z: earlier\n')
+        # Control Center has not delivered the plugin, its image is still
+        # pulled, or the scheduler has no room for the Pod: only a warning,
+        # and the host keeps offering GPUs, even for --gpu.
+        waiting = {'waiting': {'reason': 'ImagePullBackOff'}}
+        for changes, reason in (
+                ({'CLASSES': '', 'IMAGE': ''}, 'Control Center has not delivered the GPU device plugin'),
+                ({'GPUS': '0', 'PLUGIN_PODS': plugin(waiting)}, 'the GPU device plugin has not started; see its Pod in the livepeer-gpu namespace'),
+                ({'GPUS': '0', 'PLUGIN_PODS': json.dumps({'items': []})}, 'the GPU device plugin has no Pod on this node'),
+                ({'STATE': 'Pending  Unschedulable', 'MESSAGE': '0/1 nodes are available: 1 Insufficient memory.'},
+                 'the smoke test Pod could not be scheduled: 0/1 nodes are available: 1 Insufficient memory.'),
+                ({'STATE': 'Pending  Unschedulable', 'MESSAGE': '0/1 nodes are available: 1 node(s) had untolerated taint '
+                  '{nvidia.com/gpu: x}.'},
+                 'the smoke test Pod could not be scheduled: 0/1 nodes are available: 1 node(s) had untolerated taint '
+                 '{nvidia.com/gpu: x}.'),
+                # Kubernetes API errors say nothing about the GPUs either.
+                ({'GPUS': '0', 'PLUGIN_PODS': 'fail'}, 'cannot read the GPU device plugin Pod'),
+                ({'DELETE': 'fail'}, 'cannot delete the previous GPU smoke test Pod'),
+                ({'PODS': 'fail'}, 'cannot count the free GPUs'),
+                ({'IMAGE_READ': 'fail'}, "cannot read the GPU device plugin's image"),
+                ({'APPLY': 'fail'}, 'cannot create the GPU smoke test Pod'),
+                ({'STATE': 'fail'}, 'cannot read the GPU smoke test Pod'),
+                # The plugin is up, but the classes that come with it are not.
+                ({'CLASSES': ''}, 'the GPU runtime classes are missing'),
+                # The kubelet keeps rejecting the Pod while the plugin registers.
+                ({'STATE': 'Failed UnexpectedAdmissionError ', 'MESSAGE': 'UnexpectedAdmissionError: Allocate failed'},
+                 'the kubelet did not run the smoke test Pod: UnexpectedAdmissionError: Allocate failed'),
+                ({'STATE': 'Failed OutOfnvidia.com/gpu ', 'MESSAGE': 'OutOfnvidia.com/gpu: Node didn\'t have enough resource'},
+                 "the kubelet did not run the smoke test Pod: OutOfnvidia.com/gpu: Node didn't have enough resource"),
+                ({'NODES': 'fail'}, 'cannot read the node'),
+                # Only a Pod that succeeded needs its log.
+                ({'LOGS': 'fail'}, "cannot read the GPU smoke test Pod's log")):
+            for strict in (False, True):
+                result, log, offered, applied = run(strict, **changes)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(log.split(': ', 1)[1], reason + '\n')
+                self.assertRegex(log, r'^skipped \S+: ')
+                self.assertIn(f'warning: the GPU smoke test did not run: {reason}', result.stderr)
+                self.assertEqual(offered, {'telemetry': 1, 'gpu': 1})
+                if 'CLASSES' in changes:
+                    # The wait says how long is left.
+                    self.assertIn('Still waiting for the GPU device plugin; up to 9 min left.\n', result.stderr)
+                    self.assertIn('Still waiting for the GPU device plugin; up to 1 min left.\n', result.stderr)
+        # Apps hold every GPU, before or while the test starts its Pod.
+        for changes in ({'PODS': json.dumps({'items': [gpu_pod, cpu_pod]})}, {'PODS': json.dumps({'items': [init_pod]})},
+                        {'STATE': 'Pending  Unschedulable', 'MESSAGE': '0/1 nodes are available: 1 Insufficient nvidia.com/gpu.'}):
+            result, log, offered, applied = run(True, **changes)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertRegex(log, r'^skipped \S+: every GPU is in use\n$')
+            self.assertEqual(offered, {'telemetry': 1, 'gpu': 1})
+        # An app takes the GPU between the two classes: the first pass is kept.
+        result, log, offered, applied = run(True, STATES='Succeeded ,Pending  Unschedulable',
+                                            MESSAGE='0/1 nodes are available: 1 Insufficient nvidia.com/gpu.')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertRegex(log, r'^skipped \S+: every GPU is in use\ngvisor-gpu: ' + re.escape(listed) + '\n$')
+        self.assertEqual(offered, {'telemetry': 1, 'gpu': 1})
+        # Failures withdraw the gpu feature. A rerun warns; --gpu stops.
+        for changes, reason, detail in (
+                ({'GPUS': '0'}, 'the GPU device plugin registered no GPUs', ''),
+                # A plugin that has crashed says something about the GPUs.
+                ({'GPUS': '0', 'PLUGIN_PODS': plugin(waiting, restarts=3)}, 'the GPU device plugin registered no GPUs', ''),
+                # So does one that cannot be created.
+                ({'GPUS': '0', 'PLUGIN_PODS': plugin({'waiting': {'reason': 'CreateContainerConfigError'}})},
+                 'the GPU device plugin registered no GPUs', ''),
+                ({'IMAGE': 'nvcr.io/nvidia/k8s-device-plugin:v0.20.2'}, "the GPU device plugin's image is not pinned", ''),
+                ({'STATE': 'Failed ', 'LOGS': 'Failed to initialize NVML: Unknown Error'},
+                 'nvidia-smi did not list a GPU under gvisor-gpu', 'Failed: container start failed\nFailed to initialize NVML'),
+                ({'LOGS': 'No devices were found'}, 'nvidia-smi did not list a GPU under gvisor-gpu', 'No devices were found'),
+                ({'STATE': 'Pending '}, 'nvidia-smi did not list a GPU under gvisor-gpu', 'Pod Pending  after 18'),
+                # A Pod that never started has no log; that is no API error.
+                ({'STATE': 'Pending ', 'LOGS': 'fail'}, 'nvidia-smi did not list a GPU under gvisor-gpu', 'Pod Pending  after 18'),
+                ({'STATE': 'Failed ', 'LOGS': 'fail'}, 'nvidia-smi did not list a GPU under gvisor-gpu', 'Pod Failed  after '),
+                # A Pod that hung has failed too, whatever its log.
+                ({'STATE': 'Running ', 'LOGS': 'fail'}, 'nvidia-smi did not list a GPU under gvisor-gpu', 'Pod Running  after 18')):
+            for strict in (False, True):
+                result, log, offered, applied = run(strict, **changes)
+                self.assertEqual(result.returncode, 1 if strict else 0, (changes, result.stderr))
+                self.assertTrue(log.startswith('failed '), log)
+                self.assertIn(reason, log.splitlines()[0])
+                self.assertIn(detail, log)
+                self.assertEqual(offered, {'telemetry': 1})
+                if strict:
+                    self.assertIn(f'error: the GPU smoke test failed: {reason}', result.stderr)
+                else:
+                    self.assertIn(f'warning: the GPU smoke test failed: {reason}', result.stderr)
+        # --status shows the last outcome while GPU support is on.
+        (install / 'state/gpu').write_text('1\n')
+        status = self.shell('INSTALL_DIR="$1"; die() { :; }; managed_installation() { :; }; systemctl() { :; }; show_status',
+                            str(install)).stdout
+        self.assertRegex(status, r'Last GPU smoke test: failed \S+: nvidia-smi did not list a GPU under gvisor-gpu\n')
 
     def test_gpu_flags_do_not_combine_with_credential_transitions(self):
         for transition in ('--refresh-credentials', '--reenroll'):

@@ -129,7 +129,8 @@ os.execvp(sys.argv[2], sys.argv[2:])
         with tarfile.open(self.directory / 'runtime-bootstrap.tar.gz') as archive:
             self.assertTrue(all(entry.isfile() for entry in archive))
             for name in ('lib/preflight.sh', 'lib/gpu.sh', 'config/k3s.yaml', 'manifests/runtimeclass.yaml',
-                         'manifests/bootstrap/deployments.yaml', 'gvisor/nvidia-drivers.json', 'release-runtime-image'):
+                         'manifests/gpu-smoke.yaml', 'manifests/bootstrap/deployments.yaml', 'gvisor/nvidia-drivers.json',
+                         'release-runtime-image'):
                 self.assertIsNotNone(archive.getmember('runtime/' + name))
             self.assertEqual(archive.extractfile('runtime/release-runtime-image').read(), (IMAGE + '\n').encode())
         bundle = (self.directory / 'runtime-bootstrap.tar.gz').read_bytes()

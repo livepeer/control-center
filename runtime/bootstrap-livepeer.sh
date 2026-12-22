@@ -391,6 +391,9 @@ show_status() {
   printf 'K3s service: '; systemctl is-active "$UNIT" || true
   printf 'Firewall service: '; systemctl is-active livepeer-firewall.service || true
   printf 'GPU support: %s\n' "$(gpu_status)"
+  if gpu_saved && [[ -f "$INSTALL_DIR/logs/gpu-smoke.log" ]]; then
+    printf 'Last GPU smoke test: %s\n' "$(head -n 1 -- "$INSTALL_DIR/logs/gpu-smoke.log")"
+  fi
 }
 
 main() {
@@ -419,6 +422,7 @@ main() {
   run_phase secrets enroll_secrets
   run_phase smoke smoke_test
   run_phase features record_host_features
+  run_phase gpu-smoke gpu_smoke_test
   run_phase complete true
   log "Ready. Kubeconfig: $INSTALL_DIR/config/kubeconfig.yaml"
   log "Configuration is managed by the Livepeer API; Flux polls every minute."

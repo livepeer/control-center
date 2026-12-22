@@ -93,6 +93,9 @@ type Desired struct {
 	TelemetryEnabled        bool
 	TelemetryAppLogs        bool
 	TelemetryCapable        bool
+	// GPUCapable is whether the machine offers its GPUs; the GPU workloads
+	// are delivered only then.
+	GPUCapable bool
 	// TelemetryMaxBody is Control Center's ingest body limit; agents size
 	// their writes below it.
 	TelemetryMaxBody int64

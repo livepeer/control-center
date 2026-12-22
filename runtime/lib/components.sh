@@ -243,7 +243,7 @@ require_current_host_plan() {
 
 require_gvisor_drained() {
   local containers tasks
-  kube -n livepeer delete pod/livepeer-gvisor-smoke --ignore-not-found --wait=true --timeout=120s >/dev/null
+  kube -n livepeer delete pod/livepeer-gvisor-smoke pod/livepeer-gpu-smoke --ignore-not-found --wait=true --timeout=120s >/dev/null
   kube get pods -A -o json | jq -e 'all(.items[];
     (.spec.runtimeClassName | IN("gvisor", "gvisor-gpu", "gvisor-gpu-video") | not) or
     .status.phase == "Failed" or .status.phase == "Succeeded")' >/dev/null ||

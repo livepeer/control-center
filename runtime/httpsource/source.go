@@ -501,6 +501,9 @@ func (s *Source) gc(ctx context.Context, current string) {
 	for _, c := range []string{"node", "connector", "ingress", "app-reconciler", "upgrade-controller"} {
 		names = append(names, "livepeer-"+c)
 	}
+	// livepeer-gpu is left out: these pins keep the archives that applied()
+	// compares, which never include it, and Flux fetches only the current
+	// revision.
 	// Only hosts that applied the telemetry RBAC may read its Kustomization.
 	if s.hostFeatures()["telemetry"] >= 1 {
 		names = append(names, "livepeer-telemetry")
