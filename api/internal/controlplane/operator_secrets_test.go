@@ -109,6 +109,7 @@ func requireEmptyPolicyPass(t *testing.T, s *Server) {
 }
 
 func TestPolicyDiscoveryKeepsLockTimeout(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	holdReportLock(t, s, `LOCK TABLE lpcc.operator_app_policy IN ACCESS EXCLUSIVE MODE`)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)

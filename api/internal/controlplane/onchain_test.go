@@ -938,6 +938,7 @@ func TestOnchainReportDoesNotBlockRetirementAfterGrantRevocation(t *testing.T) {
 }
 
 func TestOnchainReportChecksClockAcrossDatabaseWait(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name           string
 		observedOffset time.Duration
@@ -949,6 +950,7 @@ func TestOnchainReportChecksClockAcrossDatabaseWait(t *testing.T) {
 		{name: "future-dated before rollout read", observedOffset: 7 * time.Second, clockUncertain: true, rolloutWait: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			s, _, c := onchainMachine(t)
 			node := c["node_id"]
 			s.params.TunnelStatusTTL = 2 * time.Second
