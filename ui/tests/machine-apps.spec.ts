@@ -77,7 +77,7 @@ test('machine apps assign, scale and replace only after cleanup', async ({ page 
   await page.route('**/api/admin/apps/whoami**', route => { held.push(route) })
   await page.getByLabel('Catalog app for machine').selectOption('whoami')
   await expect(page.getByLabel('Catalog revision for machine')).toHaveValue(r2)
-  await expect(page.getByRole('button', { name: 'Assign selected revision', exact: true })).toBeEnabled()
+  await expect(page.getByRole('button', { name: 'Assign selected revision', exact: true })).toBeDisabled()
   await page.unroute('**/api/admin/apps/whoami**')
   for (const route of held) await route.fallback()
   await page.getByLabel('Catalog revision for machine').selectOption(r1)
@@ -276,17 +276,24 @@ test('an operator-denied assignment keeps its reservation when assigned again', 
   await expect(assign).toBeDisabled()
 })
 
-test('with a known budget, assignment waits for the selected definition', async ({ page }) => {
-  await setup(page, { cpu_millicores: 8000, memory_bytes: 8 * 2 ** 30, ephemeral_storage_bytes: 100 * 2 ** 30 })
-  await expect(page.getByText('App resource limits assigned: 0 CPU of 8 CPU')).toBeVisible()
+for (const budget of [null, { cpu_millicores: 8000, memory_bytes: 8 * 2 ** 30, ephemeral_storage_bytes: 100 * 2 ** 30 }]) test(`assignment waits for requested secrets through token renewal with ${budget ? 'a known' : 'an unknown'} budget`, async ({ page }) => {
+  await setup(page, budget)
   const held: Route[] = []
   await page.route('**/api/admin/apps/whoami/revisions/**', route => { held.push(route) })
   await page.getByLabel('Catalog app for machine').selectOption('whoami')
   const assign = page.getByRole('button', { name: 'Assign selected revision', exact: true })
   await expect.poll(() => held.length).toBeGreaterThan(0)
   await expect(assign).toBeDisabled()
+  await page.evaluate(session => {
+    const renewed = { ...session, access_token: session.access_token.replace('.fixture', '.renewed') }
+    localStorage.setItem('sb-auth-auth-token', JSON.stringify(renewed))
+    new BroadcastChannel('sb-auth-auth-token').postMessage({ event: 'TOKEN_REFRESHED', session: renewed })
+  }, saved)
+  await expect.poll(() => held.length).toBeGreaterThan(1)
   await page.unroute('**/api/admin/apps/whoami/revisions/**')
-  for (const route of held) await route.fallback()
+  const selected = revision(r2, 2)
+  for (const route of held) await route.fulfill({ json: { ...selected, definition: { ...selected.definition, container: { secrets: [{ secret: 'lp-app-example', key: 'token' }] } } } })
+  await expect(page.getByText('lp-app-example/token')).toBeVisible()
   await expect(assign).toBeEnabled()
 })
 

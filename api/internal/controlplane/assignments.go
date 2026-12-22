@@ -213,7 +213,7 @@ func (s *Server) prepareAssignment(r *http.Request, _ UserIdentity) (AdminApply,
 					if e != nil {
 						return AdminChange{}, e
 					}
-					if revision.Name != old.Revision.Name {
+					if revision.CatalogPath != old.AppName {
 						return AdminChange{}, problem(400, "app_name_mismatch", "Replace with a revision of the same app.")
 					}
 					n := revision.Definition.Instances.Replicas

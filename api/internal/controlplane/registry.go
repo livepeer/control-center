@@ -25,36 +25,81 @@ func definitionProblem(err error) error {
 func registryInput(r *http.Request, out any) error {
 	return boundedInput(r, out, 2<<20)
 }
-func (s *Server) validateApp(w http.ResponseWriter, r *http.Request, _ UserIdentity) {
+func registryDefinition(source, slug string) (schema.DefinitionV1, []byte, error) {
+	d, err := schema.ParseTOML([]byte(source))
+	if err != nil {
+		return d, nil, definitionProblem(err)
+	}
+	d.Name = strings.ToLower(d.Name)
+	if slug != "" {
+		if len(d.Apps) == 0 {
+			return d, nil, definitionProblem(&schema.ValidationError{Fields: []schema.FieldError{{Path: "apps", Code: "invalid_field", Message: "Include at least one explicit public app."}}})
+		}
+		var fields []schema.FieldError
+		for i := range d.Apps {
+			local := strings.TrimPrefix(strings.ToLower(d.Apps[i].Name), slug+"/")
+			if !schema.ValidName(local) {
+				fields = append(fields, schema.FieldError{Path: "apps[" + strconv.Itoa(i) + "].name", Code: "invalid_field", Message: "Use a local app name or qualify it with this catalog slug."})
+				continue
+			}
+			d.Apps[i].Name = qualifyCatalogApp(slug, local)
+		}
+		if len(fields) > 0 {
+			return d, nil, definitionProblem(&schema.ValidationError{Fields: fields})
+		}
+	}
+	// Validate again after qualification, including case collisions and length.
+	b, err := schema.CanonicalBytes(d)
+	return d, b, definitionProblem(err)
+}
+
+func (s *Server) validateApp(w http.ResponseWriter, r *http.Request, user UserIdentity) {
+	slug := r.PathValue("catalog")
+	name := r.PathValue("name")
+	if name != "" && !validCatalogApp(name) {
+		s.respondError(w, problem(400, "invalid_app_name", "Use a valid catalog app path."))
+		return
+	}
+	if slug == "" {
+		var err error
+		if slug, err = s.authorizeCatalogPath(r, user); err != nil {
+			s.respondError(w, err)
+			return
+		}
+	}
 	var input struct {
 		Source string `json:"source_toml"`
 	}
-	err := registryInput(r, &input)
-	var d schema.DefinitionV1
-	if err == nil {
-		d, err = schema.ParseTOML([]byte(input.Source))
-		err = definitionProblem(err)
+	if err := registryInput(r, &input); err != nil {
+		s.respondError(w, err)
+		return
 	}
-
+	d, b, err := registryDefinition(input.Source, slug)
 	if err != nil {
 		s.respondError(w, err)
 		return
 	}
-	d.Name = strings.ToLower(d.Name)
-	b, err := schema.CanonicalBytes(d)
-	if err != nil {
-		s.respondError(w, definitionProblem(err))
+	if name != "" && qualifyCatalogApp(slug, d.Name) != strings.ToLower(name) {
+		s.respondError(w, problem(400, "app_name_mismatch", "Definition name must match the app path."))
 		return
 	}
 	respond(w, 200, map[string]any{"definition": d, "canonical_format": schema.CanonicalFormat, "digest": schema.Digest(b)})
 }
 func (s *Server) prepareCreateApp(r *http.Request, u UserIdentity) (AdminApply, error) {
-	return s.preparePublication(r, true)
+	return s.preparePublication(r, u, true)
 }
 func (s *Server) preparePublishApp(r *http.Request, u UserIdentity) (AdminApply, error) {
-	return s.preparePublication(r, false)
+	return s.preparePublication(r, u, false)
 }
-func (s *Server) preparePublication(r *http.Request, create bool) (AdminApply, error) {
+func (s *Server) preparePublication(r *http.Request, user UserIdentity, create bool) (AdminApply, error) {
+	slug, err := s.authorizeCatalogPath(r, user)
+	if err != nil {
+		return nil, err
+	}
+	name := r.PathValue("name")
+	if !create && !validCatalogApp(name) {
+		return nil, problem(400, "app_name_mismatch", "Definition name must match the app path.")
+	}
 	var input struct {
 		Source   string `json:"source_toml"`
 		Expected string `json:"expected_head_revision_id"`
@@ -62,31 +107,34 @@ func (s *Server) preparePublication(r *http.Request, create bool) (AdminApply, e
 	if err := registryInput(r, &input); err != nil {
 		return nil, err
 	}
-	d, err := schema.ParseTOML([]byte(input.Source))
+	d, b, err := registryDefinition(input.Source, slug)
 	if err != nil {
-		return nil, definitionProblem(err)
+		return nil, err
 	}
-	d.Name = strings.ToLower(d.Name)
+	appPath := qualifyCatalogApp(slug, d.Name)
 	if !create {
 		parsed, err := uuid.Parse(input.Expected)
 		if err != nil || parsed == (uuid.UUID{}) {
 			return nil, problem(400, "invalid_precondition", "Provide expected_head_revision_id as a UUID.")
 		}
 		input.Expected = parsed.String()
-		name := r.PathValue("name")
-		if !schema.ValidName(name) || d.Name != strings.ToLower(name) {
+		if appPath != strings.ToLower(name) {
 			return nil, problem(400, "app_name_mismatch", "Definition name must match the app path.")
 		}
 	}
-	b, err := schema.CanonicalBytes(d)
-	if err != nil {
-		return nil, definitionProblem(err)
-	}
 	return func(ctx context.Context, tx *sql.Tx, u UserIdentity) (AdminChange, error) {
-		return s.publishRevision(ctx, tx, u, d, input.Source, input.Expected, create, b)
+		if err := requirePublisher(ctx, tx, slug, u.ID); err != nil {
+			return AdminChange{}, err
+		}
+		return s.publishRevision(ctx, tx, u, appPath, slug, d, input.Source, input.Expected, create, b)
 	}, nil
 }
-func (s *Server) prepareRetireApp(r *http.Request, _ UserIdentity) (AdminApply, error) {
+func (s *Server) prepareRetireApp(r *http.Request, user UserIdentity) (AdminApply, error) {
+	slug, err := s.authorizeCatalogPath(r, user)
+	if err != nil {
+		return nil, err
+	}
+	name := r.PathValue("name")
 	var input struct {
 		Expected int64 `json:"expected_state_version"`
 	}
@@ -97,8 +145,10 @@ func (s *Server) prepareRetireApp(r *http.Request, _ UserIdentity) (AdminApply, 
 	if err != nil || input.Expected < 1 {
 		return nil, problem(400, "invalid_precondition", "Provide a revision UUID and positive expected_state_version.")
 	}
-	name := r.PathValue("name")
 	return func(ctx context.Context, tx *sql.Tx, u UserIdentity) (AdminChange, error) {
+		if err := requirePublisher(ctx, tx, slug, u.ID); err != nil {
+			return AdminChange{}, err
+		}
 		rev, err := loadRevision(ctx, tx, name, id.String())
 		if err != nil {
 			return AdminChange{}, err
@@ -162,11 +212,11 @@ func (s *Server) listApps(w http.ResponseWriter, r *http.Request, _ UserIdentity
 		return
 	}
 	after := r.URL.Query().Get("after_name")
-	if after != "" && !schema.ValidName(after) {
+	if after != "" && !validCatalogApp(after) {
 		s.respondError(w, problem(400, "invalid_page", "Invalid app cursor."))
 		return
 	}
-	rows, err := s.db.QueryContext(r.Context(), `SELECT `+appSummaryColumns+appSummaryFrom+`WHERE a.name>lower($1 COLLATE "C") ORDER BY a.name LIMIT $2`, after, limit+1)
+	rows, err := s.db.QueryContext(r.Context(), `SELECT `+appSummaryColumns+appSummaryFrom+`WHERE a.name>lower($1 COLLATE "C") AND ($3='' OR a.catalog_slug=$3) ORDER BY a.name LIMIT $2`, after, limit+1, r.PathValue("catalog"))
 	if err != nil {
 		s.respondError(w, err)
 		return

@@ -176,13 +176,14 @@ func TestNativeOwnerAdvertisesDefinitionOpenAPIURL(t *testing.T) {
 	linked.Name = "single"
 	shared := linked
 	shared.Apps = []schema.App{
-		{Name: "first", Path: "/first", Capacity: 1, Price: linked.Price},
-		{Name: "second", Path: "/second", Capacity: 1, Price: linked.Price},
+		{Name: "acme/first", Path: "/first", Capacity: 1, Price: linked.Price},
+		{Name: "acme/second", Path: "/second", Capacity: 1, Price: linked.Price},
 	}
 	request.Entries = nil
 	for _, instance := range []Instance{
 		{ID: "single", AppID: "single", Name: "single", Definition: linked},
 		{ID: "shared", AppID: "shared", Name: "shared", Definition: shared},
+		{ID: "replica", AppID: "replica", Name: "replica", Definition: shared},
 		{ID: "omitted", AppID: "omitted", Name: "omitted", Definition: definition},
 	} {
 		entries, err := AppRegistrations(&instance, true)
@@ -201,6 +202,7 @@ func TestNativeOwnerAdvertisesDefinitionOpenAPIURL(t *testing.T) {
 
 	var heartbeat struct {
 		Apps []struct {
+			ID         string          `json:"id"`
 			Name       string          `json:"app"`
 			OpenAPIURL json.RawMessage `json:"openapi_url"`
 		} `json:"apps"`
@@ -211,14 +213,18 @@ func TestNativeOwnerAdvertisesDefinitionOpenAPIURL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var names, links []string
+	var names, links, ids []string
 	for _, app := range heartbeat.Apps {
 		names = append(names, app.Name)
 		links = append(links, string(app.OpenAPIURL))
+		ids = append(ids, app.ID)
 	}
 	quotedLink := fmt.Sprintf("%q", link)
-	if !slices.Equal(names, []string{"single", "first", "second", definition.Name}) || !slices.Equal(links, []string{quotedLink, quotedLink, quotedLink, ""}) {
+	if !slices.Equal(names, []string{"single", "acme/first", "acme/second", "acme/first", "acme/second", definition.Name}) || !slices.Equal(links, []string{quotedLink, quotedLink, quotedLink, quotedLink, quotedLink, ""}) {
 		t.Fatalf("heartbeat apps %v have OpenAPI URLs %v", names, links)
+	}
+	if !slices.Equal(ids, []string{"single", "r-shared-0", "r-shared-1", "r-replica-0", "r-replica-1", "omitted"}) {
+		t.Fatalf("heartbeat registration IDs = %v", ids)
 	}
 }
 

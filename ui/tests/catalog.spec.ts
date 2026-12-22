@@ -11,6 +11,83 @@ function session(token = 'first', actor = id) {
 async function authenticate(page: Page, saved: ReturnType<typeof session>, event = 'TOKEN_REFRESHED') {
   await page.evaluate(({ saved, event }) => { localStorage.setItem('sb-auth-auth-token', JSON.stringify(saved)); new BroadcastChannel('sb-auth-auth-token').postMessage({ event, session: saved }) }, { saved, event })
 }
+
+async function authenticatePublisher(page: Page) {
+  await page.addInitScript(saved => localStorage.setItem('sb-auth-auth-token', JSON.stringify(saved)), session())
+  await page.route('http://auth.test/**', route => route.fulfill({ json: session().user, headers: { 'Access-Control-Allow-Origin': '*' } }))
+  await page.route('**/api/config', route => route.fulfill({ json: { supabase_url: 'http://auth.test', supabase_publishable_key: 'fixture-public' } }))
+}
+
+test('a signed-in publisher creates a catalog and manages a qualified app', async ({ page }) => {
+  await authenticatePublisher(page)
+  const base = '/api/publisher/catalogs'
+  const apps = `${base}/acme/apps`
+  const catalog = { catalog_id: id, slug: 'acme' }
+  const source = 'name = "music"\n[[apps]]\nname = "music"\npath = "/music"\n'
+  const revision = { revision_id: revisionId, name: 'music', catalog_path: 'acme/music', source_toml: source, definition: { name: 'music', apps: [{ name: 'acme/music' }] }, digest: 'sha256:published', revision: 1, lifecycle: { version: 1, retired_at: null }, published_at: '2026-11-06T00:00:00Z', published_by: id }
+  const app = { name: 'acme/music', head: revision, revision_count: 1, active_revision_count: 1 }
+  let created = false, published = false
+  await page.route('**/api/**', route => {
+    const path = new URL(route.request().url()).pathname
+    const method = route.request().method()
+    if (path === '/api/config') return route.fallback()
+    if (path === base && method === 'POST') {
+      expect(route.request().postDataJSON()).toEqual({ slug: 'Acme' })
+      created = true
+      return route.fulfill({ status: 201, json: catalog })
+    }
+    if (path === base) return route.fulfill({ json: { catalogs: created ? [catalog] : [], next_after_slug: null, creation_enabled: true } })
+    if (path === `${apps}/validate`) {
+      expect(route.request().postDataJSON().source_toml).toBe(source)
+      return route.fulfill({ json: { definition: revision.definition, digest: revision.digest } })
+    }
+    if (path === apps && method === 'POST') {
+      expect(route.request().postDataJSON().source_toml).toBe(source)
+      published = true
+      return route.fulfill({ status: 201, json: { changed: true, revision } })
+    }
+    if (path === apps) return route.fulfill({ json: { apps: published ? [app] : [], next_after_name: null } })
+    if (path === `${apps}/music`) return route.fulfill({ json: { app, revisions: [revision], next_before_revision: null } })
+    if (path === `${apps}/music/revisions/${revisionId}/retire`) return route.fulfill({ json: { changed: true, revision: { ...revision, lifecycle: { version: 2, retired_at: '2026-11-06T01:00:00Z' } } } })
+    return route.fulfill({ status: 404, json: { error: 'Unexpected route' } })
+  })
+
+  await page.goto('/publisher')
+  await page.getByLabel('Catalog slug').fill('Acme')
+  await page.getByRole('button', { name: 'Create catalog' }).click()
+  await page.getByRole('button', { name: 'Create app' }).click()
+  await page.getByLabel('New app TOML').fill(source)
+  await page.getByRole('button', { name: 'Validate definition' }).click()
+  await expect(page.getByText('acme/music', { exact: false }).filter({ hasText: /"name": "acme\/music"/ })).toBeVisible()
+  await page.getByRole('button', { name: 'Publish definition' }).click()
+  await expect(page.getByRole('heading', { name: 'acme/music / revision 1' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'acme/music: revision history' })).toBeVisible()
+  await page.getByRole('button', { name: 'Retire revision' }).click()
+  await expect(page.getByRole('heading', { name: 'acme/music / revision 1 (retired)' })).toBeVisible()
+})
+
+test('a paginated publisher selection survives token renewal', async ({ page }) => {
+  await authenticatePublisher(page)
+  await page.route('**/api/**', route => {
+    const url = new URL(route.request().url())
+    if (url.pathname === '/api/config') return route.fallback()
+    if (url.pathname.endsWith('/catalogs')) {
+      const second = url.searchParams.has('after_slug')
+      return route.fulfill({ json: { catalogs: [{ catalog_id: second ? revisionId : id, slug: second ? 'second' : 'first' }], next_after_slug: second ? null : 'first', creation_enabled: true } })
+    }
+    return route.fulfill({ json: { apps: [], next_after_name: null } })
+  })
+  await page.goto('/publisher')
+  await page.getByRole('button', { name: 'More catalogs' }).click()
+  await page.getByLabel('Active catalog').selectOption('second')
+  const refreshed = page.waitForResponse(response => response.url().endsWith('/api/publisher/catalogs'))
+  await authenticate(page, session('renewed'))
+  await (await refreshed).finished()
+  await expect(page.getByRole('button', { name: 'More catalogs' })).toBeVisible()
+  await expect(page.getByLabel('Active catalog')).toHaveValue('second')
+  await expect(page.getByRole('heading', { name: 'second' })).toBeVisible()
+})
+
 async function setup(page: Page, existing = false, paginated = false) {
   const state = { admin: true, hold: false, held: null as Route | null, reject: 0, published: null as unknown, conflict: false, head: revisionId, holdCapability: false, heldCapability: null as Route | null, capabilityRequests: 0, createdName: 'example', holdHistory: false, heldHistory: null as Route | null, holdMutation: false, heldMutations: [] as Route[] }
   const revision = { revision_id: revisionId, name: 'example', source_toml: 'name="example"', definition: { name: 'example' }, digest: 'sha256:published', revision: paginated ? 2 : 1, lifecycle: { version: 1, retired_at: null }, published_at: '2026-11-06T00:00:00Z', published_by: id }

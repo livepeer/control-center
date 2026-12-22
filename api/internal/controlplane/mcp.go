@@ -14,7 +14,6 @@ import (
 	"uuid"
 
 	"github.com/golang-jwt/jwt/v5"
-	"github.com/livepeer/control-center/schema"
 	protocol "github.com/livepeer/control-center/secrets"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -281,7 +280,7 @@ func (s *Server) mcpServer() *mcp.Server {
 			if err != nil {
 				return nil, problem(http.StatusBadRequest, "invalid_orchestrator", "Choose an orchestrator.")
 			}
-			if !schema.ValidName(in.Name) || in.ExpectedGeneration < 0 {
+			if !validCatalogApp(in.Name) || in.ExpectedGeneration < 0 {
 				return nil, problem(http.StatusBadRequest, "invalid_policy", "Choose an app and its current policy generation.")
 			}
 			return s.setOperatorAppPolicy(ctx, user, address, in.Name, operatorPolicyChange{

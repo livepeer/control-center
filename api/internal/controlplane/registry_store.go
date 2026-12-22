@@ -6,9 +6,11 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 	"uuid"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/livepeer/control-center/schema"
 )
 
@@ -19,6 +21,7 @@ type RevisionState struct {
 }
 type CatalogRevision struct {
 	schema.ResolvedRevision
+	CatalogPath string        `json:"catalog_path"`
 	SourceTOML  string        `json:"source_toml"`
 	PublishedBy string        `json:"published_by"`
 	PublishedAt time.Time     `json:"published_at"`
@@ -44,13 +47,17 @@ const revisionFrom = ` FROM lpcc.app_revisions r JOIN lpcc.app_revision_state s 
 func readRevision(row scanner) (CatalogRevision, error) {
 	var r CatalogRevision
 	var b []byte
-	err := row.Scan(&r.RevisionID, &r.Name, &r.Revision, &r.AppVersion, &r.SchemaVersion, &r.CanonicalFormat, &b, &r.Digest, &r.SourceTOML, &r.PublishedBy, &r.PublishedAt, &r.Lifecycle.Version, &r.Lifecycle.RetiredAt, &r.Lifecycle.RetiredBy)
+	err := row.Scan(&r.RevisionID, &r.CatalogPath, &r.Revision, &r.AppVersion, &r.SchemaVersion, &r.CanonicalFormat, &b, &r.Digest, &r.SourceTOML, &r.PublishedBy, &r.PublishedAt, &r.Lifecycle.Version, &r.Lifecycle.RetiredAt, &r.Lifecycle.RetiredBy)
 	if err != nil {
 		return r, err
 	}
 	r.Definition, err = schema.DecodeCanonical(b)
 	if err != nil {
 		return r, err
+	}
+	r.Name = r.CatalogPath
+	if _, local, qualified := strings.Cut(r.CatalogPath, "/"); qualified {
+		r.Name = local
 	}
 	if err = r.Verify(); err != nil {
 		return r, err
@@ -109,9 +116,9 @@ func revisionForBinding(ctx context.Context, tx *sql.Tx, current *schema.Revisio
 	}
 	return r, nil
 }
-func (s *Server) publishRevision(ctx context.Context, tx *sql.Tx, user UserIdentity, d schema.DefinitionV1, source, expected string, create bool, b []byte) (AdminChange, error) {
+func (s *Server) publishRevision(ctx context.Context, tx *sql.Tx, user UserIdentity, appPath, slug string, d schema.DefinitionV1, source, expected string, create bool, b []byte) (AdminChange, error) {
 	digest := schema.Digest(b)
-	old, err := readRevision(tx.QueryRowContext(ctx, `SELECT `+revisionColumns+revisionFrom+`WHERE r.app_name=$1 AND r.digest=$2`, d.Name, digest))
+	old, err := readRevision(tx.QueryRowContext(ctx, `SELECT `+revisionColumns+revisionFrom+`WHERE r.app_name=$1 AND r.digest=$2`, appPath, digest))
 	if err == nil {
 		if old.Lifecycle.RetiredAt != nil {
 			return AdminChange{}, problem(409, "revision_retired", "This definition matches a retired revision. Change the definition to publish a new revision.")
@@ -123,12 +130,13 @@ func (s *Server) publishRevision(ctx context.Context, tx *sql.Tx, user UserIdent
 	}
 	var head *string
 	var next int64
-	err = tx.QueryRowContext(ctx, `SELECT head_revision_id::text,next_revision FROM lpcc.apps WHERE name=$1 FOR UPDATE`, d.Name).Scan(&head, &next)
+	err = tx.QueryRowContext(ctx, `SELECT head_revision_id::text,next_revision FROM lpcc.apps WHERE name=$1 FOR UPDATE`, appPath).Scan(&head, &next)
 	if errors.Is(err, sql.ErrNoRows) {
 		if !create {
 			return AdminChange{}, problem(404, "app_not_found", "App not found.")
 		}
-		if _, err = tx.ExecContext(ctx, `INSERT INTO lpcc.apps(name) VALUES($1)`, d.Name); err != nil {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO lpcc.apps(name,owner_id) VALUES($1,
+		 (SELECT catalog_id FROM lpcc.publisher_catalogs WHERE slug=$2 AND owner_user_id IS NOT NULL))`, appPath, slug); err != nil {
 			return AdminChange{}, err
 		}
 		next = 1
@@ -141,16 +149,20 @@ func (s *Server) publishRevision(ctx context.Context, tx *sql.Tx, user UserIdent
 	}
 
 	id := uuid.New().String()
-	_, err = tx.ExecContext(ctx, `INSERT INTO lpcc.app_revisions(revision_id,app_name,revision,app_version,schema_version,canonical_format,canonical,digest,source_toml,published_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, id, d.Name, next, d.AppVersion, d.SchemaVersion, schema.CanonicalFormat, b, digest, source, user.ID)
+	_, err = tx.ExecContext(ctx, `INSERT INTO lpcc.app_revisions(revision_id,app_name,revision,app_version,schema_version,canonical_format,canonical,digest,source_toml,published_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, id, appPath, next, d.AppVersion, d.SchemaVersion, schema.CanonicalFormat, b, digest, source, user.ID)
+	var pg *pgconn.PgError
+	if errors.As(err, &pg) && pg.ConstraintName == "legacy_app_catalog_slug" {
+		return AdminChange{}, problem(409, "catalog_slug_owned", "A public app name uses a publisher catalog slug.")
+	}
 	if err == nil {
 		_, err = tx.ExecContext(ctx, `INSERT INTO lpcc.app_revision_state(revision_id) VALUES($1)`, id)
 	}
 	if err == nil {
-		_, err = tx.ExecContext(ctx, `UPDATE lpcc.apps SET head_revision_id=$2,next_revision=next_revision+1 WHERE name=$1`, d.Name, id)
+		_, err = tx.ExecContext(ctx, `UPDATE lpcc.apps SET head_revision_id=$2,next_revision=next_revision+1 WHERE name=$1`, appPath, id)
 	}
 	if err != nil {
 		return AdminChange{}, err
 	}
-	r, err := loadRevision(ctx, tx, d.Name, id)
+	r, err := loadRevision(ctx, tx, appPath, id)
 	return AdminChange{r.target(), true, 201, map[string]any{"revision": r, "changed": true}}, err
 }

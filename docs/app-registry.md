@@ -1,6 +1,6 @@
 # App registry
 
-The app registry is Control Center's catalog of HTTP applications. App authors use TOML to define HTTP apps. Administrators publish immutable catalog revisions and assign them to machines.
+The app registry is Control Center's catalog of HTTP applications. Signed-in users can publish immutable revisions under a publisher catalog they own. Administrators manage the registry and assign revisions to machines.
 
 ## Write a definition
 
@@ -75,17 +75,26 @@ Catalog prices stay generic and immutable. Assignment and registration check com
 
 Open an app to inspect history, original TOML, normalized settings, and publication details. **Retire revision** permanently retires a revision while keeping history.
 
-The catalog stores app `name` in lowercase and matches it case-insensitively. Different catalog entries can expose the same public `[[apps]]` name.
+The catalog stores app paths in lowercase and matches them case-insensitively. Different workloads in one catalog can expose the same public `[[apps]]` name.
 
 Publishing a definition that matches an active revision returns that revision, including after formatting-only edits. A match to a retired revision returns `409 revision_retired`. Change the definition to publish a new revision. The latest revision can be retired.
 
+### Publish under your own catalog
+
+1. Sign in, open **Publisher catalogs**, and create a catalog with an available slug. The slug is lowercased and your account becomes its owner.
+2. Select **Create app** in your catalog and provide TOML with one or more `[[apps]]`. Use a local workload key for the top-level `name`. For example, `music` in catalog `acme` has the catalog path `acme/music`, and a public entry named `visualizer` or `Acme/Visualizer` becomes `acme/visualizer`. Another catalog's prefix or names that collide after normalization invalidate the definition.
+3. Validate and publish the definition. Only the catalog owner can publish or retire its revisions. An administrator assigns a revision and replica count to serve it. Discovery matches public app names case-insensitively and can return multiple registered endpoints with the same name.
+
+Existing apps start unowned. Administrators continue to manage their revisions using their existing workload keys and TOML definitions. The migration reserves existing public prefixes, including while older API instances are running. Publisher catalog creation defaults to off. After upgrading all API instances, verify that an administrator can publish a revision for an existing app, then set `PublisherCatalogsEnabled = true` or `PUBLISHER_CATALOGS_ENABLED=true`.
+
 ### Catalog API
 
-JSON routes require administrator authorization, and machine credentials are denied.
+Routes under `/api/admin/apps` require administrator authorization.
 
 | Route | Purpose | Body |
 | --- | --- | --- |
 | `POST /api/admin/apps/validate` | Validate only | `source_toml` |
+| `POST /api/admin/apps/{name}/validate` | Validate an update within the app's catalog | `source_toml` |
 | `GET /api/admin/apps` | List apps | — |
 | `GET /api/admin/apps/{name}` | View app and revisions | — |
 | `GET /api/admin/apps/{name}/revisions/{id}` | View revision and TOML | — |
@@ -95,9 +104,13 @@ JSON routes require administrator authorization, and machine credentials are den
 
 List routes accept `limit` (default `50`, max `100`) and exclusive cursors `after_name` and `before_revision`. Mutations return the revision and `changed`, stale preconditions return `409`, and validation errors report fields.
 
+Use a single URL-encoded path segment for `{name}` in admin routes, such as `acme%2Fmusic`. A revision's `catalog_path` is its lookup path. The revision's `name` is the local workload key used by Runtime.
+
+Signed-in users can list their catalogs with `GET /api/publisher/catalogs` (`limit`, `after_slug`) and create one with `POST /api/publisher/catalogs` (`slug`). The owner can use `/api/publisher/catalogs/{slug}/apps` for the same app operations and pagination as `/api/admin/apps`, using the unqualified workload key for `{name}`. Publish and retire requests use the same fields shown above. Publisher writes are audited.
+
 ## Assign revisions to machines
 
-Open **Administration → Machine fleet**, choose **Manage apps**, pick an app, explicit revision, and replicas, and assign it.
+Open **Administration → Machine fleet**, choose **Manage apps**, and pick an app, revision, and replica count. Review the listed secret names and keys before assigning or replacing the revision. Placement lets the workload receive those operator secrets under the orchestrator's app policy.
 
 Multiple revisions coexist with one assignment per revision and enrollment. New catalog revisions keep existing assignments unchanged, and scaling keeps the pinned definition and digest. New assignments reject retired revisions and policy-incompatible prices, while existing ones can scale or recover. Rollback assigns or replaces with an eligible prior revision.
 

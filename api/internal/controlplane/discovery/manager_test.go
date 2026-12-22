@@ -160,7 +160,12 @@ func TestFleetFiltersByOrchestratorAndApp(t *testing.T) {
 		return fmt.Sprintf(`{"address":%q,"orchestrator":%q,"runners":[%s]}`, address, orchestrator, runners)
 	}
 	testGroup := group(one.ServiceURL, first, discoveryTestRecord)
-	firstGroup := group(one.ServiceURL, first, discoveryTestRecord+","+other)
+	musicA := strings.NewReplacer(`"app":"test"`, `"app":"acme/music"`, "/apps/a/", "/apps/music-a/").Replace(discoveryTestRecord)
+	musicB := strings.Replace(musicA, "/apps/music-a/", "/apps/music-b/", 1)
+	otherMusic := strings.NewReplacer(`"app":"acme/music"`, `"app":"other/music"`, "/apps/music-a/", "/apps/other-music/").Replace(musicA)
+	qualifiedGroup := group(one.ServiceURL, first, musicA+","+musicB)
+	firstGroup := group(one.ServiceURL, first, discoveryTestRecord+","+other+","+musicA+","+musicB+","+otherMusic)
+	testOtherGroup := group(one.ServiceURL, first, discoveryTestRecord+","+other)
 	secondGroup := group(two.ServiceURL, second, strings.Replace(other, one.ServiceURL, two.ServiceURL, 1))
 	f.transport.base = discoveryRoundTripFunc(func(r *http.Request) (*http.Response, error) {
 		body := firstGroup
@@ -173,7 +178,10 @@ func TestFleetFiltersByOrchestratorAndApp(t *testing.T) {
 	f.collector.Refresh(t.Context(), false)
 	for _, tc := range []struct{ query, groups string }{
 		{"app=TEST", testGroup},
-		{"app=other&app=TEST&app=test", firstGroup + "," + secondGroup},
+		{"app=other&app=TEST&app=test", testOtherGroup + "," + secondGroup},
+		{"app=AcMe%2FMuSiC", qualifiedGroup},
+		{"app=other%2Fmusic", group(one.ServiceURL, first, otherMusic)},
+		{"app=music", ""},
 		{"app=missing", ""},
 		{"app=", ""},
 		{"app=test&orchestrator=" + strings.ToUpper(first), testGroup},

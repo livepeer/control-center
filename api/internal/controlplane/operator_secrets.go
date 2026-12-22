@@ -367,7 +367,7 @@ func (s *Server) setOperatorAppPolicy(ctx context.Context, user, address, name s
 	if e = lockMembership(ctx, tx, user, address); e != nil {
 		return operatorPolicyResult{}, operatorPolicyLockError{e}
 	}
-	if !schema.ValidName(name) {
+	if !validCatalogApp(name) {
 		return operatorPolicyResult{}, problem(404, "app_not_found", "app not found")
 	}
 	name = strings.ToLower(name)

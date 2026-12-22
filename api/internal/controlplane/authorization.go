@@ -195,39 +195,52 @@ type AdminApply func(context.Context, *sql.Tx, UserIdentity) (AdminChange, error
 // Preparation runs after authentication/initial authorization, outside the lock;
 // it must bound input, perform no writes and return the transactional operation.
 func (s *Server) adminMutation(action AdminAction, prepare func(*http.Request, UserIdentity) (AdminApply, error)) http.HandlerFunc {
+	return s.auditedMutation(action, true, prepare)
+}
+
+func (s *Server) auditedMutation(action AdminAction, adminOnly bool, prepare func(*http.Request, UserIdentity) (AdminApply, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		user, err := s.administrator(r)
+		var user UserIdentity
+		var err error
+		if adminOnly {
+			user, err = s.administrator(r)
+		} else {
+			user, err = s.user(r.Context(), bearer(r))
+		}
 		if err != nil {
 			s.denied(action, user.ID, err)
 			s.respondError(w, err)
 			return
 		}
+		reject := func(target AdminTarget, err error) {
+			if adminOnly && errorDetails(err).status != http.StatusForbidden {
+				s.failedAdmin(r.Context(), user, action, target, err)
+			} else {
+				s.denied(action, user.ID, err)
+			}
+			s.respondError(w, err)
+		}
 		apply, err := prepare(r, user)
 		if err != nil {
-			s.failedAdmin(r.Context(), user, action, AdminTarget{}, err)
-			s.respondError(w, err)
+			reject(AdminTarget{}, err)
 			return
 		}
 		tx, err := s.policyTx(r.Context())
 		if err != nil {
-			s.failedAdmin(r.Context(), user, action, AdminTarget{}, err)
-			s.respondError(w, err)
+			reject(AdminTarget{}, err)
 			return
 		}
 		defer tx.Rollback()
-		yes, err := hasAdmin(r.Context(), tx, user.ID)
-		if err != nil {
-			tx.Rollback()
-			s.failedAdmin(r.Context(), user, action, AdminTarget{}, err)
-			s.respondError(w, err)
-			return
-		}
-		if !yes {
-			tx.Rollback()
-			err := problem(403, "administrator_required", "Administrator access is required.")
-			s.denied(action, user.ID, err)
-			s.respondError(w, err)
-			return
+		if adminOnly {
+			yes, err := hasAdmin(r.Context(), tx, user.ID)
+			if err == nil && !yes {
+				err = problem(403, "administrator_required", "Administrator access is required.")
+			}
+			if err != nil {
+				tx.Rollback()
+				reject(AdminTarget{}, err)
+				return
+			}
 		}
 		change, err := apply(r.Context(), tx, user)
 		if err == nil && (change.Status < 200 || change.Status > 299 || !validTarget(change.Target) || change.Target.Revision == "") {
@@ -241,11 +254,10 @@ func (s *Server) adminMutation(action AdminAction, prepare func(*http.Request, U
 		}
 		if err != nil {
 			tx.Rollback()
-			s.failedAdmin(r.Context(), user, action, change.Target, err)
-			s.respondError(w, err)
+			reject(change.Target, err)
 			return
 		}
-		if change.Changed {
+		if change.Changed && adminOnly {
 			s.requestReconcile()
 			if action == tunnelRotateAction {
 				s.tunnels.WakeRotations()

@@ -17,6 +17,7 @@ import { FleetPerformance, FleetTelemetry, MachineTelemetry } from './telemetry-
 import { AppAccess, appAccessPath, appAccessRequest } from './app-access'
 import { grafanaDashboard, type GrafanaDashboard } from './grafana'
 import { MCPAccess, type MCPConfig } from './mcp-access'
+import { PublisherCatalogsPage, publisherPagePath } from './publisher-catalogs'
 
 type AuthConfig = { supabase_url: string; supabase_publishable_key: string; mcp?: MCPConfig }
 type OperatorConfig = { public_api_url: string; secrets_url: string }
@@ -37,7 +38,7 @@ function orchestratorPerformanceView(pathname: string) {
 
 function consolePage(destination: string) {
   const path = destination.split('?')[0]
-  return fleetMachineView(path) || orchestratorMachineView(path) || orchestratorPerformanceView(path) || path === retiredOrchestratorsPath || path === adminOrchestratorsPath || path === orchestratorBlocklistPath || path === appAccessPath
+  return fleetMachineView(path) || orchestratorMachineView(path) || orchestratorPerformanceView(path) || path === retiredOrchestratorsPath || path === adminOrchestratorsPath || path === orchestratorBlocklistPath || path === appAccessPath || path === publisherPagePath
 }
 
 function rememberConsolePage(destination = '') {
@@ -276,15 +277,17 @@ function Dashboard({ client, session, invitation, dismissInvitation, mcp }: { cl
   const adminOrchestrators = window.location.pathname === adminOrchestratorsPath
   const retirementPage = adminOrchestrators || window.location.pathname === retiredOrchestratorsPath
   const blocklistPage = window.location.pathname === orchestratorBlocklistPath
+  const publisherPage = window.location.pathname === publisherPagePath
   async function logout() {
     const { error } = await client.auth.signOut()
     if (error) setLogoutProblem(error.message)
   }
-  const header = (selector?: React.ReactNode) => <header className="topbar"><Brand />{selector && <><span className="header-divider" />{selector}</>}<div className="account"><span className="avatar">{(session.user.email || 'U')[0].toUpperCase()}</span><span className="account-email">{session.user.email}</span><button className="icon-button" aria-label="Sign out" title="Sign out" onClick={logout}><LogOut size={17} /></button></div></header>
+  const header = (selector?: React.ReactNode) => <header className="topbar"><Brand />{selector && <><span className="header-divider" />{selector}</>}<div className="account">{!publisherPage && <a className="button" href={publisherPagePath}>Publisher catalogs</a>}<span className="avatar">{(session.user.email || 'U')[0].toUpperCase()}</span><span className="account-email">{session.user.email}</span><button className="icon-button" aria-label="Sign out" title="Sign out" onClick={logout}><LogOut size={17} /></button></div></header>
   const content = (overview?: React.ReactNode) => <main className="dashboard">
     {logoutProblem && <Notice>{logoutProblem}</Notice>}
     {overview}
-    {orchestratorMachine ? <OrchestratorMachineStatusPage key={session.user.id} session={session} {...orchestratorMachine} />
+    {publisherPage ? <PublisherCatalogsPage key={session.user.id} session={session} />
+      : orchestratorMachine ? <OrchestratorMachineStatusPage key={session.user.id} session={session} {...orchestratorMachine} />
       : performancePage ? <OrchestratorPerformancePage key={session.user.id} session={session} {...performancePage} />
       : blocklistPage ? <OrchestratorBlocklistPage key={session.user.id} session={session} />
       : retirementPage ? <OrchestratorRetirementPage session={session} admin={adminOrchestrators} />
@@ -292,7 +295,7 @@ function Dashboard({ client, session, invitation, dismissInvitation, mcp }: { cl
     {mcp && <MCPAccess {...mcp} />}
     <footer className="dashboard-footer"><span>LIVEPEER / CONTROL CENTER</span><span>YOUR MACHINES. OPEN POSSIBILITIES.</span></footer>
   </main>
-  return <div className="console">{machineView || orchestratorMachine || performancePage || retirementPage || blocklistPage ? <>{header()}{content()}</> :
+  return <div className="console">{machineView || orchestratorMachine || performancePage || retirementPage || blocklistPage || publisherPage ? <>{header()}{content()}</> :
     <OrchestratorWorkspace session={session} invitation={invitation} clearInvitation={dismissInvitation} header={header}>
       {(address, authorityFailure) => content(address && <MachineConsole key={`${session.user.id}:${address}`} session={session} address={address} authorityFailure={authorityFailure} />)}
     </OrchestratorWorkspace>
