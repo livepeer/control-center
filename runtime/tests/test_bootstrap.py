@@ -1648,6 +1648,7 @@ kube() {
     '-n livepeer delete pod/livepeer-gpu-smoke '*' --timeout=120s') [[ $DELETE != fail ]] ;;
     'apply -f -') [[ $APPLY != fail ]] && cat >> "$INSTALL_DIR/applied" ;;
     '-n livepeer get pod/livepeer-gpu-smoke -o jsonpath='*'.message}') printf '%s' "$MESSAGE" ;;
+    '-n livepeer delete pod/livepeer-gpu-smoke --ignore-not-found --wait=false') [[ $DELETE != fail ]] ;;
     '-n livepeer get pod/livepeer-gpu-smoke -o jsonpath='*)
       # STATES, comma-separated, are the states of the first Pods applied.
       IFS=, read -ra states <<< "$STATES"
@@ -1713,6 +1714,29 @@ gpu_smoke_test
         # Without GPU support, nothing runs.
         result, log, offered, applied = run(request='0', CLASSES='', IMAGE='')
         self.assertEqual((result.returncode, result.stderr, log, applied), (0, '', '', ''))
+        # A host that does not offer GPUs, such as after a failed test, keeps
+        # the last outcome but still deletes a leftover smoke Pod, which would
+        # hold a GPU.
+        # As on a rerun without --gpu after a failed test.
+        (install / 'logs/gpu-smoke.log').write_text('failed 2026-12-22T00:00:00Z: earlier\n')
+        (install / 'state/gpu').write_text('1\n')
+        result = self.shell(commands.replace('GPU_REQUEST=1', 'GPU_REQUEST= GPU_CHECK_FAILED=1')
+                            .replace("'-n livepeer delete pod/livepeer-gpu-smoke --ignore-not-found --wait=false') [[ $DELETE != fail ]] ;;",
+                                     "'-n livepeer delete pod/livepeer-gpu-smoke --ignore-not-found --wait=false') touch \"$INSTALL_DIR/deleted\" ;;"),
+                            str(install))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((install / 'deleted').exists())
+        self.assertNotIn('unexpected:', result.stderr)
+        self.assertFalse((install / 'applied').exists())
+        self.assertEqual((install / 'logs/gpu-smoke.log').read_text(), 'failed 2026-12-22T00:00:00Z: earlier\n')
+        # If that delete fails, it only warns, and the last outcome stays.
+        self.env['DELETE'] = 'fail'
+        result = self.shell(commands.replace('GPU_REQUEST=1', 'GPU_REQUEST= GPU_CHECK_FAILED=1'), str(install))
+        (install / 'state/gpu').unlink()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, 'warning: cannot delete the previous GPU smoke test Pod, which may hold a GPU\n')
+        self.assertFalse((install / 'applied').exists())
+        self.assertEqual((install / 'logs/gpu-smoke.log').read_text(), 'failed 2026-12-22T00:00:00Z: earlier\n')
         # Control Center has not delivered the plugin, its image is still
         # pulled, or the scheduler has no room for the Pod: only a warning,
         # and the host keeps offering GPUs, even for --gpu.
@@ -1742,6 +1766,7 @@ gpu_smoke_test
                 ({'STATE': 'Failed OutOfnvidia.com/gpu ', 'MESSAGE': 'OutOfnvidia.com/gpu: Node didn\'t have enough resource'},
                  "the kubelet did not run the smoke test Pod: OutOfnvidia.com/gpu: Node didn't have enough resource"),
                 ({'NODES': 'fail'}, 'cannot read the node'),
+                # Only a Pod that succeeded needs its log.
                 ({'LOGS': 'fail'}, "cannot read the GPU smoke test Pod's log")):
             for strict in (False, True):
                 result, log, offered, applied = run(strict, **changes)
@@ -1782,7 +1807,9 @@ gpu_smoke_test
                 ({'STATE': 'Pending '}, 'nvidia-smi did not list a GPU under gvisor-gpu', 'Pod Pending  after 18'),
                 # A Pod that never started has no log; that is no API error.
                 ({'STATE': 'Pending ', 'LOGS': 'fail'}, 'nvidia-smi did not list a GPU under gvisor-gpu', 'Pod Pending  after 18'),
-                ({'STATE': 'Failed ', 'LOGS': 'fail'}, 'nvidia-smi did not list a GPU under gvisor-gpu', 'Pod Failed  after ')):
+                ({'STATE': 'Failed ', 'LOGS': 'fail'}, 'nvidia-smi did not list a GPU under gvisor-gpu', 'Pod Failed  after '),
+                # A Pod that hung has failed too, whatever its log.
+                ({'STATE': 'Running ', 'LOGS': 'fail'}, 'nvidia-smi did not list a GPU under gvisor-gpu', 'Pod Running  after 18')):
             for strict in (False, True):
                 result, log, offered, applied = run(strict, **changes)
                 self.assertEqual(result.returncode, 1 if strict else 0, (changes, result.stderr))

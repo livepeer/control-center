@@ -415,7 +415,20 @@ GPU_CLASSES=(gvisor-gpu gvisor-gpu-video)
 # records the outcome in logs/gpu-smoke.log.
 gpu_smoke_test() {
   local deadline next grace=0 pods free image class attempt output status report=''
-  gpu_offered || return 0
+  gpu_enabled || return 0
+  # A smoke Pod left by an interrupted run would hold a GPU, also on runs that
+  # do not test, which keep the last outcome.
+  if ! gpu_offered; then
+    kube -n livepeer delete pod/livepeer-gpu-smoke --ignore-not-found --wait=false >/dev/null ||
+      log 'warning: cannot delete the previous GPU smoke test Pod, which may hold a GPU'
+    return 0
+  fi
+  # Kubernetes API errors skip the test: the host is set up, and the test can
+  # run later.
+  if ! kube -n livepeer delete pod/livepeer-gpu-smoke --ignore-not-found --wait=true --timeout=120s >/dev/null; then
+    gpu_smoke_skipped 'cannot delete the previous GPU smoke test Pod'
+    return 0
+  fi
   log "Waiting up to $((GPU_DELIVERY_WAIT / 60)) minutes for Control Center to deliver the GPU device plugin."
   deadline=$((SECONDS + GPU_DELIVERY_WAIT)) next=$((SECONDS + 60))
   until gpu_delivered; do
@@ -448,12 +461,6 @@ gpu_smoke_test() {
     fi
     sleep 10
   done
-  # A smoke Pod left by an interrupted run would hold a GPU. Kubernetes API
-  # errors skip the test: the host is set up, and the test can run later.
-  if ! kube -n livepeer delete pod/livepeer-gpu-smoke --ignore-not-found --wait=true --timeout=120s >/dev/null; then
-    gpu_smoke_skipped 'cannot delete the previous GPU smoke test Pod'
-    return 0
-  fi
   if ! free=$(free_gpus); then
     gpu_smoke_skipped 'cannot count the free GPUs'
     return 0
@@ -571,7 +578,10 @@ gpu_smoke_pod() {
   elif (( status == 4 )); then
     output=$(kube -n livepeer get pod/livepeer-gpu-smoke -o jsonpath='{.status.reason}: {.status.message}' 2>&1 | head -c 1024) || true
   elif ! output=$(kube -n livepeer logs livepeer-gpu-smoke --limit-bytes=4096 2>&1) && (( status == 0 )); then
-    # A Pod that failed or never started has no log to read; its events say why.
+    # Only a Pod that succeeded needs its log for the outcome, so a failed read
+    # is the API's. A Pod that failed, or did not finish in time, has failed
+    # whatever its log says: the read only adds detail, and so does kubectl's
+    # error, such as for a container that never started.
     kube -n livepeer delete pod/livepeer-gpu-smoke --wait=false >/dev/null 2>&1 || true
     printf "cannot read the GPU smoke test Pod's log\n"
     return 3
