@@ -110,7 +110,7 @@ func TestPublisherCatalogOwnership(t *testing.T) {
 	if a.CatalogPath != "acme/music" || b.CatalogPath != "other/music" || a.Name != "music" || b.Name != "music" || a.RevisionID == b.RevisionID || a.Definition.Apps[0].Name != "acme/music" || b.Definition.Apps[0].Name != "other/music" || !strings.Contains(preview.Body.String(), a.Digest) {
 		t.Fatalf("incorrect scoped publications: %q, %q", a.CatalogPath, b.CatalogPath)
 	}
-	if a.PublishedBy != ownerA || b.PublishedBy != ownerB || count(t, s, `SELECT count(*) FROM lpcc.apps WHERE app_name='music' AND owner_id IS NOT NULL`) != 2 {
+	if a.Publisher != "acme" || b.Publisher != "other" || a.PublishedBy != "" || b.PublishedBy != "" || count(t, s, `SELECT count(*) FROM lpcc.apps WHERE app_name='music' AND catalog_id IS NOT NULL`) != 2 {
 		t.Fatal("publication owner or actor mismatch")
 	}
 	retry := readPublished(t, publish(acme, "session-a", strings.Replace(source, `name = "Music"
@@ -210,8 +210,8 @@ func TestPublisherMigrationLeavesLegacyAppsEditable(t *testing.T) {
 	// Reapply the migration to a legacy registry and its pinned assignment.
 	requireNoError(t, rollbackMigrationsThrough(t.Context(), s.db, 22))
 	requireNoError(t, Migrate(t.Context(), s.db))
-	if count(t, s, `SELECT count(*) FROM lpcc.apps WHERE name='legacy' AND owner_id IS NULL`) != 1 || count(t, s, `SELECT count(*) FROM lpcc.publisher_catalogs WHERE slug='existing' AND owner_user_id IS NULL`) != 1 {
-		t.Fatal("legacy ownership or reservation changed")
+	if count(t, s, `SELECT count(*) FROM lpcc.apps WHERE name='legacy' AND catalog_id IS NULL`) != 1 || count(t, s, `SELECT count(*) FROM lpcc.publisher_catalogs WHERE slug='existing' AND reserved`) != 1 {
+		t.Fatal("legacy catalog or reservation changed")
 	}
 	requireStatus(t, request(t, s, "POST", testPublisherCatalogs, "session-b", map[string]string{"slug": "ExIsTiNg"}), 409)
 	if count(t, s, `SELECT count(*) FROM lpcc.operator_app_policy WHERE app_name='legacy' AND generation=1 AND NOT denied`) != 1 {
@@ -219,7 +219,7 @@ func TestPublisherMigrationLeavesLegacyAppsEditable(t *testing.T) {
 	}
 	legacyRead := request(t, s, "GET", legacyPath+"/"+legacy.RevisionID, "session-a", nil)
 	requireStatus(t, legacyRead, 200)
-	if !strings.Contains(legacyRead.Body.String(), legacy.Digest) {
+	if body := legacyRead.Body.String(); !strings.Contains(body, legacy.Digest) || !strings.Contains(body, `"retired_by":null`) || !strings.Contains(body, `"published_by":"`+ownerA+`"`) {
 		t.Fatal(legacyRead.Body.String())
 	}
 	head, err := machineapps.Head(t.Context(), s.db, machine["node_id"], legacy.RevisionID)
@@ -241,7 +241,7 @@ func TestPublisherRollbackWaitsForCatalogCreation(t *testing.T) {
 	tx, err := s.policyTx(t.Context())
 	requireNoError(t, err)
 	defer tx.Rollback()
-	_, err = tx.Exec(`INSERT INTO lpcc.publisher_catalogs(slug,owner_user_id) VALUES('concurrent',$1)`, ownerA)
+	_, err = tx.Exec(`INSERT INTO lpcc.publisher_catalogs(slug) VALUES('concurrent')`)
 	requireNoError(t, err)
 	rolledBack := make(chan error, 1)
 	go func() { rolledBack <- rollbackMigrationsThrough(t.Context(), s.db, 22) }()

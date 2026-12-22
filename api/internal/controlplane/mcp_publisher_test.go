@@ -58,11 +58,14 @@ func TestMCPPublisherLifecycle(t *testing.T) {
 	call(admin, "create_publisher_catalog", map[string]any{"slug": "ACME"}, "catalog_slug_unavailable")
 	check(call(publisher, "list_publisher_catalogs", map[string]any{}, ""), `"slug":"acme"`)
 	check(call(admin, "list_publisher_catalogs", map[string]any{}, ""), `"catalogs":[]`)
+	catalog := map[string]any{"catalog": "acme"}
+	call(admin, "list_publisher_members", catalog, "publisher_access_required")
+	check(call(publisher, "list_publisher_members", catalog, ""), "b@example.invalid")
 
 	source := publisherFixture(t, "Music", "Visual")
 	args := map[string]any{"catalog": "ACME", "source_toml": source}
-	call(admin, "validate_publisher_app", args, "catalog_owner_required")
-	call(admin, "publish_publisher_app", args, "catalog_owner_required")
+	call(admin, "validate_publisher_app", args, "publisher_access_required")
+	call(admin, "publish_publisher_app", args, "publisher_access_required")
 	call(publisher, "publish_publisher_app", map[string]any{"catalog": "", "source_toml": source}, "catalog_not_found")
 	call(publisher, "publish_publisher_app", map[string]any{
 		"catalog": "acme", "source_toml": publisherFixture(t, "Music", "other/visual"),
@@ -73,7 +76,7 @@ func TestMCPPublisherLifecycle(t *testing.T) {
 		t.Helper()
 		var change struct{ Revision CatalogRevision }
 		requireNoError(t, json.Unmarshal(data, &change))
-		if change.Revision.CatalogPath != "acme/music" || change.Revision.PublishedBy != ownerB {
+		if change.Revision.CatalogPath != "acme/music" || change.Revision.Publisher != "acme" || change.Revision.PublishedBy != "" {
 			t.Fatalf("incorrect publication %s", data)
 		}
 		return change.Revision
@@ -82,10 +85,10 @@ func TestMCPPublisherLifecycle(t *testing.T) {
 	check(call(publisher, "list_publisher_apps", map[string]any{"catalog": "acme"}, ""), first.RevisionID)
 	workload := map[string]any{"catalog": "acme", "name": "MUSIC"}
 	check(call(publisher, "get_publisher_app", workload, ""), first.RevisionID)
-	call(admin, "get_publisher_app", workload, "catalog_owner_required")
+	call(admin, "get_publisher_app", workload, "publisher_access_required")
 	workload["revision_id"] = first.RevisionID
 	check(call(publisher, "get_publisher_app_revision", workload, ""), `"source_toml":`)
-	call(admin, "get_publisher_app_revision", workload, "catalog_owner_required")
+	call(admin, "get_publisher_app_revision", workload, "publisher_access_required")
 
 	args["name"] = "music"
 	args["source_toml"] = strings.Replace(source, `app_version = "1"`, `app_version = "2"`, 1)
@@ -99,10 +102,22 @@ func TestMCPPublisherLifecycle(t *testing.T) {
 	call(publisher, "publish_publisher_app", args, "stale_head")
 
 	workload["expected_state_version"] = 1
-	call(admin, "retire_publisher_app_revision", workload, "catalog_owner_required")
-	check(call(publisher, "retire_publisher_app_revision", workload, ""), `"version":2`)
+	call(admin, "retire_publisher_app_revision", workload, "publisher_access_required")
+	invite := publisherInvite(t, s, testPublisherCatalogs+"/acme", "session-b")
+	signed := request(t, s, "POST", publisherInviteAccept, "session-a", invite)
+	requireStatus(t, signed, 200)
+	check(call(admin, "list_publisher_members", catalog, ""), "a@example.invalid")
+	tombstone := call(admin, "retire_publisher_app_revision", workload, "")
+	check(tombstone, `"version":2`)
+	if strings.Contains(string(tombstone), `"retired_by"`) {
+		t.Fatal(string(tombstone))
+	}
+	requireStatus(t, request(t, s, "DELETE", testPublisherCatalogs+"/acme/members/"+ownerA, "session-b", nil), 204)
+	call(admin, "list_publisher_members", catalog, "publisher_access_required")
 	check(call(publisher, "retire_publisher_app_revision", workload, ""), `"changed":false`)
-	for _, action := range []string{"catalog.create", "app.create", "app.publish", "app.retire"} {
+	delete(workload, "expected_state_version")
+	call(admin, "get_publisher_app_revision", workload, "publisher_access_required")
+	for _, action := range []string{"catalog.create", "app.create", "app.publish"} {
 		var total int
 		requireNoError(t, s.db.QueryRow(`SELECT count(*) FROM lpcc.admin_audit_events
 		 WHERE actor_id=$1 AND action=$2 AND outcome='success'`, ownerB, action).Scan(&total))

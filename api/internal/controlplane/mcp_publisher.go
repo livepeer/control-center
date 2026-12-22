@@ -22,13 +22,18 @@ type mcpPublisherRevision struct {
 }
 
 func (s *Server) addPublisherTools(server *mcp.Server) {
-	addUserTool(s, server, "list_publisher_catalogs", "List catalogs you own.", true,
+	addUserTool(s, server, "list_publisher_catalogs", "List your publisher catalogs.", true,
 		func(ctx context.Context, user string, in struct {
 			After string `json:"after_slug,omitempty" jsonschema:"Exclusive next_after_slug cursor"`
 		}) (any, error) {
 			return s.publisherCatalogList(ctx, user, in.After, registryPageSize)
 		})
-	addUserTool(s, server, "create_publisher_catalog", "Create and own a publisher catalog with an available slug.", false,
+	addUserTool(s, server, "list_publisher_members", "List the members and their email addresses for a publisher catalog.", true,
+		func(ctx context.Context, user string, in mcpPublisherCatalog) (any, error) {
+			members, err := s.publisherMembers(ctx, user, in.Catalog)
+			return map[string]any{"members": members}, err
+		})
+	addUserTool(s, server, "create_publisher_catalog", "Create a publisher catalog with an available slug and join its team.", false,
 		func(ctx context.Context, user string, in catalogCreation) (any, error) {
 			apply, err := prepareCatalogCreation(in.Slug)
 			if err != nil {
@@ -36,7 +41,7 @@ func (s *Server) addPublisherTools(server *mcp.Server) {
 			}
 			return s.mcpPublisherMutation(ctx, user, "catalog.create", apply)
 		})
-	addUserTool(s, server, "list_publisher_apps", "List workloads and current revisions in a catalog you own.", true,
+	addUserTool(s, server, "list_publisher_apps", "List workloads and current revisions in a publisher catalog.", true,
 		func(ctx context.Context, user string, in struct {
 			mcpPublisherCatalog
 			After string `json:"after_name,omitempty" jsonschema:"Exclusive next_after_name cursor including the catalog prefix"`

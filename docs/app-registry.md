@@ -1,6 +1,6 @@
 # App registry
 
-The app registry is Control Center's catalog of HTTP applications. Signed-in users can publish immutable revisions under a publisher catalog they own. Administrators manage the registry and assign revisions to machines.
+The app registry is Control Center's catalog of HTTP applications. Members of a publisher catalog can publish immutable revisions under its slug. Administrators manage the registry and assign revisions to machines.
 
 ## Write a definition
 
@@ -79,11 +79,15 @@ The catalog stores app paths in lowercase and matches them case-insensitively. D
 
 Publishing a definition that matches an active revision returns that revision, including after formatting-only edits. A match to a retired revision returns `409 revision_retired`. Change the definition to publish a new revision. The latest revision can be retired.
 
-### Publish under your own catalog
+### Publish from a publisher catalog
 
-1. Sign in, open **Publisher catalogs**, and create a catalog with an available slug. The slug is lowercased and your account becomes its owner.
+1. Sign in, open **Publisher catalogs**, and create a catalog with an available slug. The slug is lowercased and your account becomes the first member.
 2. Select **Create app** in your catalog and provide TOML with one or more `[[apps]]`. Use a local workload key for the top-level `name`. For example, `music` in catalog `acme` has the catalog path `acme/music`, and a public entry named `visualizer` or `Acme/Visualizer` becomes `acme/visualizer`. Another catalog's prefix or names that collide after normalization invalidate the definition.
-3. Validate and publish the definition. Only the catalog owner can publish or retire its revisions. An administrator assigns a revision and replica count to serve it. Discovery matches public app names case-insensitively and can return multiple registered endpoints with the same name.
+3. Validate and publish the definition. Every member can publish or retire any revision in the catalog. Revisions are attributed to the publisher. An administrator assigns a revision and replica count to serve it. Discovery matches public app names case-insensitively and can return multiple registered endpoints with the same name.
+
+Open **Members** in the catalog to invite a teammate, remove a member, or leave. An invitation link expires after 24 hours and one signed-in account can accept it while the inviter still has access. The last active member must wait until someone else joins before leaving.
+
+If all member accounts are deleted, open **Administration → Recover publisher membership**. An administrator can restore access to a verified existing account using the catalog slug. The catalog keeps its revisions and assignments.
 
 ### Catalog API
 
@@ -104,7 +108,16 @@ List routes accept `limit` (default `50`, max `100`) and exclusive cursors `afte
 
 Use a single URL-encoded path segment for `{name}` in admin routes, such as `acme%2Fmusic`. A revision's `catalog_path` is its lookup path. The revision's `name` is the local workload key used by Runtime.
 
-Signed-in users can list their catalogs with `GET /api/publisher/catalogs` (`limit`, `after_slug`) and create one with `POST /api/publisher/catalogs` (`slug`). The owner can use `/api/publisher/catalogs/{slug}/apps` for the same app operations and pagination as `/api/admin/apps`, using the unqualified workload key for `{name}`. Publish and retire requests use the same fields shown above. Publisher writes are audited.
+Signed-in users can list their catalogs with `GET /api/publisher/catalogs` (`limit`, `after_slug`) and create one with `POST /api/publisher/catalogs` (`slug`). Catalog members can use `/api/publisher/catalogs/{slug}/apps` for the same app operations and pagination as `/api/admin/apps`, using the unqualified workload key for `{name}`. Publish and retire requests use the same fields shown above. Publisher writes are audited with the signed-in actor.
+
+| Publisher team route | Purpose | Body |
+| --- | --- | --- |
+| `GET /api/publisher/catalogs/{slug}/members` | List active members | — |
+| `POST /api/publisher/catalogs/{slug}/invitations` | Issue a link token and expiration | — |
+| `POST /api/publisher-invitations/preview` | Show the catalog and expiration | `token` |
+| `POST /api/publisher-invitations/accept` | Join the catalog | `token` |
+| `DELETE /api/publisher/catalogs/{slug}/members/{user_id}` | Remove a member or leave | — |
+| `POST /api/admin/publisher/catalogs/{slug}/recover` | Restore access for an existing verified account when no active members remain | `email` |
 
 ## Assign revisions to machines
 

@@ -14,40 +14,60 @@ import (
 	protocol "github.com/livepeer/control-center/secrets"
 )
 
-const invitationAudience = "livepeer-orchestrator-invitation"
+const (
+	invitationAudience    = "livepeer-orchestrator-invitation"
+	orchestratorJoinScope = "orchestrators:join"
+	invitationLifetime    = 24 * time.Hour
+)
 
 type invitationClaims struct {
 	jwt.RegisteredClaims
 	Scope               string `json:"scope"`
 	ControlCenter       string `json:"control_center"`
-	OrchestratorAddress string `json:"orchestrator_address"`
+	OrchestratorAddress string `json:"orchestrator_address,omitempty"`
+	CatalogID           string `json:"catalog_id,omitempty"`
 }
 
 func (s *Server) signInvitation(user, address string) (string, time.Time, error) {
-	now := s.currentTime().Truncate(time.Second)
-	expires := now.Add(24 * time.Hour)
-	c := invitationClaims{
-		RegisteredClaims: jwt.RegisteredClaims{Issuer: enrollmentIssuer, Subject: user, Audience: jwt.ClaimStrings{invitationAudience}, ID: uuid.New().String(), IssuedAt: jwt.NewNumericDate(now), ExpiresAt: jwt.NewNumericDate(expires)},
-		Scope:            "orchestrators:join", ControlCenter: strings.TrimRight(s.params.PublicAPIURL, "/"), OrchestratorAddress: address,
-	}
+	c := s.newInvitation(user, invitationAudience, orchestratorJoinScope)
+	c.OrchestratorAddress = address
 	raw, err := s.params.signJWT(c)
-	return raw, expires, err
+	return raw, c.ExpiresAt.Time, err
+}
+
+func (s *Server) newInvitation(user, audience, scope string) invitationClaims {
+	now := s.currentTime().Truncate(time.Second)
+	return invitationClaims{
+		RegisteredClaims: jwt.RegisteredClaims{Issuer: enrollmentIssuer, Subject: user, Audience: jwt.ClaimStrings{audience}, ID: uuid.New().String(), IssuedAt: jwt.NewNumericDate(now), ExpiresAt: jwt.NewNumericDate(now.Add(invitationLifetime))},
+		Scope:            scope, ControlCenter: strings.TrimRight(s.params.PublicAPIURL, "/"),
+	}
 }
 
 func (s *Server) verifyInvitation(raw string) (*invitationClaims, error) {
+	c, err := s.verifyScopedInvitation(raw, invitationAudience, orchestratorJoinScope)
+	if err != nil {
+		return nil, err
+	}
+	address, err := protocol.OrchestratorAddress(c.OrchestratorAddress)
+	if err != nil || c.OrchestratorAddress != address || c.CatalogID != "" {
+		return nil, problem(400, "invalid_invitation", "This invitation is invalid or has expired.")
+	}
+	return c, nil
+}
+
+func (s *Server) verifyScopedInvitation(raw, audience, scope string) (*invitationClaims, error) {
 	keys, err := s.params.enrollmentKeys()
 	if err != nil {
 		return nil, err
 	}
 	c := new(invitationClaims)
-	_, err = jwt.ParseWithClaims(raw, c, keys.Key, jwt.WithValidMethods([]string{"EdDSA"}), jwt.WithIssuer(enrollmentIssuer), jwt.WithAudience(invitationAudience), jwt.WithExpirationRequired(), jwt.WithIssuedAt(), jwt.WithTimeFunc(s.currentTime))
-	if err != nil || c.Scope != "orchestrators:join" || c.ControlCenter != strings.TrimRight(s.params.PublicAPIURL, "/") || len(c.Audience) != 1 || c.Audience[0] != invitationAudience || c.IssuedAt == nil || c.ExpiresAt == nil || !c.ExpiresAt.After(c.IssuedAt.Time) || c.ExpiresAt.Sub(c.IssuedAt.Time) > 24*time.Hour {
+	_, err = jwt.ParseWithClaims(raw, c, keys.Key, jwt.WithValidMethods([]string{"EdDSA"}), jwt.WithIssuer(enrollmentIssuer), jwt.WithAudience(audience), jwt.WithExpirationRequired(), jwt.WithIssuedAt(), jwt.WithTimeFunc(s.currentTime))
+	if err != nil || c.Scope != scope || c.ControlCenter != strings.TrimRight(s.params.PublicAPIURL, "/") || len(c.Audience) != 1 || c.Audience[0] != audience || c.IssuedAt == nil || c.ExpiresAt == nil || !c.ExpiresAt.After(c.IssuedAt.Time) || c.ExpiresAt.Sub(c.IssuedAt.Time) > invitationLifetime {
 		return nil, problem(400, "invalid_invitation", "This invitation is invalid or has expired.")
 	}
 	id, idErr := uuid.Parse(c.ID)
 	user, userErr := uuid.Parse(c.Subject)
-	address, addressErr := protocol.OrchestratorAddress(c.OrchestratorAddress)
-	if idErr != nil || id == uuid.Nil() || userErr != nil || user == uuid.Nil() || addressErr != nil || c.OrchestratorAddress != address {
+	if idErr != nil || id == uuid.Nil() || userErr != nil || user == uuid.Nil() {
 		return nil, problem(400, "invalid_invitation", "This invitation is invalid or has expired.")
 	}
 	c.ID, c.Subject = id.String(), user.String()
@@ -105,20 +125,20 @@ func (s *Server) listMembers(w http.ResponseWriter, r *http.Request) {
 	respond(w, 200, map[string]any{"members": result})
 }
 
-type operatorMember struct {
+type teamMember struct {
 	UserID string `json:"user_id"`
 	Email  string `json:"email"`
 }
 
-func (s *Server) orchestratorMembers(ctx context.Context, address string) ([]operatorMember, error) {
+func (s *Server) orchestratorMembers(ctx context.Context, address string) ([]teamMember, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT u.id::text,COALESCE(u.email,'') FROM lpcc.orchestrator_memberships m JOIN auth.users u ON u.id=m.user_id WHERE m.orchestrator_address=$1 AND u.deleted_at IS NULL ORDER BY u.id`, address)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	result := []operatorMember{}
+	result := []teamMember{}
 	for rows.Next() {
-		var m operatorMember
+		var m teamMember
 		if err = rows.Scan(&m.UserID, &m.Email); err != nil {
 			return nil, err
 		}

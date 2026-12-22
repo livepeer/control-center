@@ -77,8 +77,9 @@ actions. [Antigravity OAuth setup](https://antigravity.google/docs/mcp/#authenti
 
 ## Publish apps
 
-Use `create_publisher_catalog` to claim an available slug and
-`list_publisher_catalogs` to find the catalogs you own. Use
+Use `create_publisher_catalog` to create a catalog and join as its first
+member. Use `list_publisher_catalogs` to find your catalogs and
+`list_publisher_members` to see a catalog’s roster. Use
 `list_publisher_apps` and `get_publisher_app` to inspect workloads and their
 revision history. Use `get_publisher_app_revision` to read a revision's
 original TOML.
@@ -89,9 +90,10 @@ For an update, also pass the unqualified workload name and the current head
 revision ID from `get_publisher_app`. To retire a revision, pass its ID and
 current lifecycle version to `retire_publisher_app_revision`.
 
-Publisher tools use the signed-in account's catalog ownership. Administrators
-assign revisions to machines in Control Center.
-[App registry](app-registry.md#publish-under-your-own-catalog)
+Publisher tools use the signed-in account’s catalog membership. Manage
+memberships and invitations in the console or REST API. Administrators assign
+revisions to machines in Control Center.
+[App registry](app-registry.md#publish-from-a-publisher-catalog)
 
 ## Permissions
 

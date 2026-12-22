@@ -181,7 +181,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/admin/apps/{name}/revisions/{revision_id}", s.adminRead(s.inspectAppRevision))
 	mux.HandleFunc("POST /api/admin/apps/{name}/revisions/{revision_id}/retire", s.adminMutation("app.retire", s.prepareRetireApp))
 	const publisherCatalogs = "/api/publisher/catalogs"
-	const publisherApps = publisherCatalogs + "/{catalog}/apps"
+	const publisherCatalogPath = publisherCatalogs + "/{catalog}"
+	const publisherApps = publisherCatalogPath + "/apps"
+	mux.HandleFunc("GET "+publisherCatalogPath+"/members", s.listPublisherMembers)
+	mux.HandleFunc("DELETE "+publisherCatalogPath+"/members/{user_id}", s.auditedMutation("publisher.member.remove", false, s.preparePublisherRemoval))
+	mux.HandleFunc("POST "+publisherCatalogPath+"/invitations", s.auditedMutation("publisher.invitation.issue", false, s.preparePublisherInvitation))
+	mux.HandleFunc("POST /api/publisher-invitations/preview", s.previewPublisherInvitation)
+	mux.HandleFunc("POST /api/publisher-invitations/accept", s.auditedMutation("publisher.invitation.accept", false, s.preparePublisherAcceptance))
+	mux.HandleFunc("POST /api/admin/publisher/catalogs/{catalog}/recover", s.adminMutation("publisher.member.recover", s.preparePublisherRecovery))
 	mux.HandleFunc("GET "+publisherCatalogs, s.publisherRead(s.listPublisherCatalogs))
 	mux.HandleFunc("POST "+publisherCatalogs, s.auditedMutation("catalog.create", false, s.prepareCreateCatalog))
 	mux.HandleFunc("GET "+publisherApps, s.publisherRead(s.listApps))

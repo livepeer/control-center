@@ -89,7 +89,7 @@ func TestAdministratorDatabasePrivileges(t *testing.T) {
 		if err := db.QueryRow(`SELECT has_table_privilege($1,'lpcc.orchestrator_blocks','TRUNCATE'),has_sequence_privilege($1,'lpcc.orchestrator_blocks_block_id_seq','USAGE,SELECT,UPDATE')`, role).Scan(&truncate, &sequence); err != nil || truncate || sequence {
 			t.Fatal("blocklist table or sequence access", role, truncate, sequence, err)
 		}
-		for _, table := range []string{"administrator_grants", "admin_audit_events", "apps", "app_revisions", "app_revision_state", "publisher_catalogs", "enrollments", "credential_refreshes", "machine_reports", "machine_states", "machine_app_versions", "machine_app_deliveries", "machine_app_completions", "machine_app_diagnostics", "onchain_configs", "onchain_grants", "orchestrator_invitation_acceptances", "orchestrator_blocks"} {
+		for _, table := range []string{"administrator_grants", "admin_audit_events", "apps", "app_revisions", "app_revision_state", "publisher_catalogs", "publisher_memberships", "publisher_invitation_acceptances", "enrollments", "credential_refreshes", "machine_reports", "machine_states", "machine_app_versions", "machine_app_deliveries", "machine_app_completions", "machine_app_diagnostics", "onchain_configs", "onchain_grants", "orchestrator_invitation_acceptances", "orchestrator_blocks"} {
 			var privilege, rls bool
 			var policies int
 			if err := db.QueryRow(`SELECT has_table_privilege($1,$2,'SELECT,INSERT,UPDATE,DELETE')`, role, "lpcc."+table).Scan(&privilege); err != nil || privilege {

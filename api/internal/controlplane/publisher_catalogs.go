@@ -57,13 +57,19 @@ func prepareCatalogCreation(slug string) (AdminApply, error) {
 		return nil, problem(400, "invalid_catalog_slug", "Use 1 to 63 letters, digits, periods, underscores, or hyphens, starting with a letter or digit.")
 	}
 	return func(ctx context.Context, tx *sql.Tx, user UserIdentity) (AdminChange, error) {
+		if err := lockPublisherAccount(ctx, tx, user.ID); err != nil {
+			return AdminChange{}, err
+		}
 		catalog := publisherCatalog{Slug: strings.ToLower(slug)}
-		err := tx.QueryRowContext(ctx, `INSERT INTO lpcc.publisher_catalogs(slug,owner_user_id) VALUES($1,$2)
-		 ON CONFLICT(slug) DO NOTHING RETURNING catalog_id::text`, catalog.Slug, user.ID).Scan(&catalog.ID)
+		err := tx.QueryRowContext(ctx, `INSERT INTO lpcc.publisher_catalogs(slug) VALUES($1)
+		 ON CONFLICT(slug) DO NOTHING RETURNING catalog_id::text`, catalog.Slug).Scan(&catalog.ID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return AdminChange{}, problem(409, "catalog_slug_unavailable", "This catalog slug is unavailable.")
 		}
 		if err != nil {
+			return AdminChange{}, err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO lpcc.publisher_memberships(catalog_id,user_id) VALUES($1,$2)`, catalog.ID, user.ID); err != nil {
 			return AdminChange{}, err
 		}
 		return AdminChange{AdminTarget{"publisher_catalog", catalog.ID, "1"}, true, 201, catalog}, nil
@@ -84,8 +90,8 @@ func (s *Server) publisherCatalogList(ctx context.Context, userID, after string,
 	if after != "" && !catalogSlugPattern.MatchString(after) {
 		return nil, problem(400, "invalid_page", "Invalid catalog cursor.")
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT catalog_id::text,slug FROM lpcc.publisher_catalogs
-	 WHERE owner_user_id=$1 AND slug>$2 ORDER BY slug LIMIT $3`, userID, strings.ToLower(after), limit+1)
+	rows, err := s.db.QueryContext(ctx, `SELECT c.catalog_id::text,c.slug`+livePublisherMembers+`
+	 AND m.user_id=$1 AND c.slug>$2 ORDER BY c.slug LIMIT $3`, userID, strings.ToLower(after), limit+1)
 	if err != nil {
 		return nil, err
 	}
@@ -142,10 +148,30 @@ func requirePublisher(ctx context.Context, q rowQuerier, slug, userID string) er
 	if slug == "" {
 		return nil
 	}
-	var allowed bool
-	err := q.QueryRowContext(ctx, `SELECT true FROM lpcc.publisher_catalogs WHERE slug=$1 AND owner_user_id=$2 FOR SHARE`, slug, userID).Scan(&allowed)
+	_, err := publisherMembership(ctx, q, slug, userID)
+	return err
+}
+
+const livePublisherMembers = ` FROM lpcc.publisher_memberships m
+ JOIN lpcc.publisher_catalogs c USING(catalog_id)
+ JOIN auth.users u ON u.id=m.user_id
+ WHERE NOT c.reserved AND u.deleted_at IS NULL`
+
+func publisherMembership(ctx context.Context, q rowQuerier, slug, userID string) (publisherCatalog, error) {
+	var catalog publisherCatalog
+	err := q.QueryRowContext(ctx, `SELECT c.catalog_id::text,c.slug`+livePublisherMembers+`
+	 AND c.slug=$1 AND m.user_id=$2 FOR SHARE OF u`, slug, userID).Scan(&catalog.ID, &catalog.Slug)
 	if errors.Is(err, sql.ErrNoRows) {
-		return problem(403, "catalog_owner_required", "You must own this catalog to manage it.")
+		err = problem(403, "publisher_access_required", "Publisher catalog access is required.")
+	}
+	return catalog, err
+}
+
+func lockPublisherAccount(ctx context.Context, tx *sql.Tx, userID string) error {
+	var id string
+	err := tx.QueryRowContext(ctx, `SELECT id::text FROM auth.users WHERE id=$1 AND deleted_at IS NULL FOR SHARE`, userID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return problem(403, "publisher_account_unavailable", "This account cannot manage a publisher catalog.")
 	}
 	return err
 }

@@ -437,7 +437,7 @@ func TestMCPTools(t *testing.T) {
 	slices.Sort(names)
 	if !slices.Equal(names, []string{
 		"create_publisher_catalog", "get_machine_status", "get_publisher_app", "get_publisher_app_revision",
-		"list_apps", "list_machines", "list_members", "list_orchestrators", "list_publisher_apps", "list_publisher_catalogs",
+		"list_apps", "list_machines", "list_members", "list_orchestrators", "list_publisher_apps", "list_publisher_catalogs", "list_publisher_members",
 		"publish_publisher_app", "retire_publisher_app_revision", "set_app_policy", "validate_publisher_app",
 	}) {
 		t.Fatalf("tools = %v", names)

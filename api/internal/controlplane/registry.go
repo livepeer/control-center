@@ -204,6 +204,10 @@ func readAppSummary(row scanner) (AppSummary, error) {
 	var a AppSummary
 	h := &a.Head
 	err := row.Scan(&a.Name, &a.RevisionCount, &a.ActiveRevisionCount, &h.RevisionID, &h.Digest, &h.Revision, &h.AppVersion, &h.SchemaVersion, &h.PublishedAt, &h.Lifecycle.Version, &h.Lifecycle.RetiredAt, &h.Lifecycle.RetiredBy)
+	if catalogSlug(a.Name) != "" {
+		h.Lifecycle.publisher = true
+		h.Lifecycle.RetiredBy = nil
+	}
 	return a, err
 }
 
@@ -301,6 +305,10 @@ func (s *Server) registryAppHistory(ctx context.Context, name string, before int
 		var v RevisionSummary
 		if err = rows.Scan(&v.RevisionID, &v.Digest, &v.Revision, &v.AppVersion, &v.SchemaVersion, &v.PublishedAt, &v.Lifecycle.Version, &v.Lifecycle.RetiredAt, &v.Lifecycle.RetiredBy); err != nil {
 			break
+		}
+		if catalogSlug(a.Name) != "" {
+			v.Lifecycle.publisher = true
+			v.Lifecycle.RetiredBy = nil
 		}
 		revisions = append(revisions, v)
 	}

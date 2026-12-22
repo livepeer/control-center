@@ -3,10 +3,10 @@ import type { Session } from '@supabase/supabase-js'
 import { api, APIError } from './api'
 
 type Ref = { revision_id: string; digest: string }
-type Lifecycle = { version: number; retired_at: string | null; retired_by: string | null }
+type Lifecycle = { version: number; retired_at: string | null; retired_by?: string | null }
 type Summary = Ref & { revision: number; app_version: string; lifecycle: Lifecycle }
 type App = { name: string; head: Summary; revision_count: number; active_revision_count: number }
-type Revision = Summary & { name: string; catalog_path?: string; source_toml: string; definition: unknown; published_at: string; published_by: string }
+type Revision = Summary & { name: string; catalog_path?: string; source_toml: string; definition: unknown; published_at: string; published_by?: string; publisher?: string }
 type Preview = { definition: unknown; digest: string }
 const starter = 'name = "my-app"\nschema_version = 1\n\n[container]\nimage = "REPOSITORY@sha256:DIGEST"\n\n[resources.limits]\nmemory = "1GiB"\n\n[http]\nport = 8080\n'
 
@@ -50,7 +50,11 @@ export function Catalog({ session, authorityFailure, publisherSlug }: { session:
     try { const value = await operation(controller.signal); if (current()) apply(value) }
     catch (error) {
       if (!current()) return
-      if (failure.current && error instanceof APIError && [401, 403, 503].includes(error.status) && error.code !== 'catalog_owner_required') { cancel(); failure.current(error); return }
+      if (failure.current && error instanceof APIError) {
+        const lostAccess = publisherSlug ? [401, 403].includes(error.status)
+          : [401, 403, 503].includes(error.status) && error.code !== 'publisher_access_required'
+        if (lostAccess) { cancel(); failure.current(error); return }
+      }
       setProblem(error instanceof Error ? error.message : 'Catalog request failed.')
       setFields(error instanceof APIError ? error.fields : [])
       setConflict(error instanceof APIError && error.code === 'stale_head')
@@ -123,7 +127,7 @@ export function Catalog({ session, authorityFailure, publisherSlug }: { session:
     <ul className="catalog-list">{apps.map(app => <li key={app.name}><button className="button" disabled={busy} onClick={() => inspect(app.name, app.head.revision_id)}>{app.name}</button><span>Revision {app.head.revision} · version {app.head.app_version || '(unversioned)'} · {app.active_revision_count} active</span></li>)}</ul>
     {nextApp && <button className="button" onClick={() => loadApps(nextApp)}>More apps</button>}
     {selectedApp && <div className="catalog-history"><h4>{selectedApp.name}: revision history</h4>{history.map(r => <button className="button" key={r.revision_id} disabled={busy} onClick={() => inspect(selectedApp.name, r.revision_id)}>Revision {r.revision}{r.lifecycle.retired_at ? ' (retired)' : ''}</button>)}{nextRevision && <button className="button" onClick={() => loadHistory(selectedApp.name, nextRevision)}>Older revisions</button>}</div>}
-    {selected && !editing && <div className="catalog-detail"><h4>{selected.catalog_path ?? selected.name} / revision {selected.revision}{selected.lifecycle.retired_at ? ' (retired)' : ''}</h4><code className="catalog-digest">{selected.digest}</code><p className="muted">Published {new Date(selected.published_at).toLocaleString()} by {selected.published_by}</p><div className="catalog-actions"><button className="button" disabled={busy || !selectedApp} onClick={() => edit(false)}>Publish new revision</button><button className="button" disabled={busy || !!selected.lifecycle.retired_at} onClick={retire}>Retire revision</button></div><h4>Original TOML</h4><pre>{selected.source_toml}</pre><h4>Normalized definition</h4><pre>{JSON.stringify(selected.definition, null, 2)}</pre></div>}
+    {selected && !editing && <div className="catalog-detail"><h4>{selected.catalog_path ?? selected.name} / revision {selected.revision}{selected.lifecycle.retired_at ? ' (retired)' : ''}</h4><code className="catalog-digest">{selected.digest}</code><p className="muted">Published {new Date(selected.published_at).toLocaleString()} by {selected.publisher ?? publisherSlug ?? selected.published_by}</p><div className="catalog-actions"><button className="button" disabled={busy || !selectedApp} onClick={() => edit(false)}>Publish new revision</button><button className="button" disabled={busy || !!selected.lifecycle.retired_at} onClick={retire}>Retire revision</button></div><h4>Original TOML</h4><pre>{selected.source_toml}</pre><h4>Normalized definition</h4><pre>{JSON.stringify(selected.definition, null, 2)}</pre></div>}
     {editing && conflict && selectedApp && <button className="button" onClick={() => loadHistory(selectedApp.name, undefined, true)}>Refresh publication base</button>}
     {editing && <div className="catalog-editor"><label htmlFor="app-source">{creating ? 'New app TOML' : 'New revision TOML'}</label><textarea id="app-source" spellCheck={false} value={source} disabled={busy} onChange={event => { setSource(event.target.value); draft.current++; serial.current.validation = (serial.current.validation || 0) + 1; setPreview(null); setFields([]) }} /><p className="muted">Image settings may be inherited; execution must be non-root. Replicas default to one. Multiple replicas mainly serve capacity-one instances, depending on reuse speed.</p><div className="catalog-actions"><button className="button" disabled={busy} onClick={validate}>Validate definition</button><button className="button lime" disabled={busy || !preview || (!creating && !expectedHead)} onClick={publish}>Publish definition</button><button className="button" disabled={busy} onClick={() => { draft.current++; serial.current.validation = (serial.current.validation || 0) + 1; setSource(''); setPreview(null); setFields([]); setEditing(false) }}>Cancel edit</button></div>{preview && <div><h4>Validated definition</h4><code className="catalog-digest">{preview.digest}</code><pre>{JSON.stringify(preview.definition, null, 2)}</pre></div>}</div>}
   </div>

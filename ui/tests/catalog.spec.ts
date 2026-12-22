@@ -24,7 +24,7 @@ test('a signed-in publisher creates a catalog and manages a qualified app', asyn
   const apps = `${base}/acme/apps`
   const catalog = { catalog_id: id, slug: 'acme' }
   const source = 'name = "music"\n[[apps]]\nname = "music"\npath = "/music"\n'
-  const revision = { revision_id: revisionId, name: 'music', catalog_path: 'acme/music', source_toml: source, definition: { name: 'music', apps: [{ name: 'acme/music' }] }, digest: 'sha256:published', revision: 1, lifecycle: { version: 1, retired_at: null }, published_at: '2026-11-06T00:00:00Z', published_by: id }
+  const revision = { revision_id: revisionId, name: 'music', catalog_path: 'acme/music', source_toml: source, definition: { name: 'music', apps: [{ name: 'acme/music' }] }, digest: 'sha256:published', revision: 1, lifecycle: { version: 1, retired_at: null }, published_at: '2026-11-06T00:00:00Z', publisher: 'acme' }
   const app = { name: 'acme/music', head: revision, revision_count: 1, active_revision_count: 1 }
   let created = false, published = false
   await page.route('**/api/**', route => {
@@ -86,6 +86,63 @@ test('a paginated publisher selection survives token renewal', async ({ page }) 
   await expect(page.getByRole('button', { name: 'More catalogs' })).toBeVisible()
   await expect(page.getByLabel('Active catalog')).toHaveValue('second')
   await expect(page.getByRole('heading', { name: 'second' })).toBeVisible()
+})
+
+test('a publisher member joins from a link, shares an invitation, and leaves', async ({ page }) => {
+  await authenticatePublisher(page)
+  const base = '/api/publisher/catalogs'
+  const joined = { catalog_id: revisionId, slug: 'shared' }
+  const first = { catalog_id: id, slug: 'first' }
+  let left = false
+  await page.route('**/api/**', route => {
+    const path = new URL(route.request().url()).pathname
+    if (path === '/api/config') return route.fallback()
+    if (path === base) return route.fulfill({ json: { catalogs: [first], next_after_slug: 'first' } })
+    if (path === '/api/publisher-invitations/preview' || path === '/api/publisher-invitations/accept') {
+      expect(route.request().postDataJSON()).toEqual({ token: 'join-shared' })
+      return route.fulfill({ json: path.endsWith('/preview') ? { catalog: joined, expires_at: '2026-12-23T00:00:00Z' } : joined })
+    }
+    if (path === base + '/shared/members') return route.fulfill({ json: { members: [
+      { user_id: id, email: 'a@example.invalid' }, { user_id: revisionId, email: 'b@example.invalid' },
+    ] } })
+    if (path === base + '/shared/invitations') return route.fulfill({ json: { token: 'new-token', expires_at: '2026-12-23T00:00:00Z' } })
+    if (path === base + '/shared/members/' + id && route.request().method() === 'DELETE') {
+      left = true
+      return route.fulfill({ status: 204 })
+    }
+    return route.fulfill({ json: { apps: [], next_after_name: null } })
+  })
+
+  await page.goto('/publisher/invite#token=join-shared')
+  await expect(page.getByRole('heading', { name: 'Join a publisher catalog' })).toBeVisible()
+  await expect(page).toHaveURL(/\/publisher\/invite$/)
+  await page.getByRole('button', { name: 'Accept invitation' }).click()
+  await expect(page).toHaveURL(/\/publisher$/)
+  await expect(page.getByLabel('Active catalog')).toHaveValue('shared')
+  await page.getByText('Members', { exact: true }).click()
+  await expect(page.getByText('b@example.invalid')).toBeVisible()
+  await page.getByRole('button', { name: 'Create invitation link' }).click()
+  await expect(page.getByLabel('Invitation link', { exact: true })).toHaveValue(/\/publisher\/invite#token=new-token$/)
+  page.once('dialog', dialog => dialog.accept())
+  await page.getByRole('button', { name: 'Leave publisher' }).click()
+  await expect(page.getByLabel('Active catalog')).toHaveValue('first')
+  await expect(page.getByRole('option', { name: 'shared' })).toHaveCount(0)
+  expect(left).toBe(true)
+})
+
+test('an administrator can restore membership to an empty publisher', async ({ page }) => {
+  await setup(page)
+  await page.route('**/api/admin/publisher/catalogs/acme/recover', route => {
+    expect(route.request().method()).toBe('POST')
+    expect(route.request().postDataJSON()).toEqual({ email: 'member@example.invalid' })
+    return route.fulfill({ status: 204 })
+  })
+  await page.goto('/')
+  await page.getByText('Recover publisher membership', { exact: true }).click()
+  await page.getByLabel('Publisher catalog slug').fill('acme')
+  await page.getByLabel('Verified account email').fill('member@example.invalid')
+  await page.getByRole('button', { name: 'Restore membership' }).click()
+  await expect(page.getByText('Membership restored for acme.')).toBeVisible()
 })
 
 async function setup(page: Page, existing = false, paginated = false) {

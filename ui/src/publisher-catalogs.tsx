@@ -1,15 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import type { Session } from '@supabase/supabase-js'
-import { api } from './api'
+import { api, APIError } from './api'
 import { Catalog, publisherCatalogsAPI } from './catalog'
+import { TeamInvitationAcceptance, TeamMembers } from './orchestrator-members'
 
 type PublisherCatalog = { catalog_id: string; slug: string }
 type CatalogPage = { catalogs: PublisherCatalog[]; next_after_slug: string | null }
 
 export const publisherPagePath = '/publisher'
 
-export function PublisherCatalogsPage({ session }: { session: Session }) {
+export function PublisherCatalogsPage({ session, invitation, dismissInvitation }: {
+  session: Session; invitation: string | null; dismissInvitation: () => void
+}) {
   const [catalogs, setCatalogs] = useState<PublisherCatalog[]>([])
   const [after, setAfter] = useState<string | null>(null)
   const [selected, setSelected] = useState<PublisherCatalog | null>(null)
@@ -48,6 +51,16 @@ export function PublisherCatalogsPage({ session }: { session: Session }) {
 
   useEffect(() => { load(); return () => request.current?.abort() }, [load])
 
+  const membershipEnded = useCallback(() => {
+    setSelected(null)
+    setCatalogs([])
+    load()
+  }, [load])
+
+  const authorityFailure = useCallback((error: unknown) => {
+    if (error instanceof APIError && [401, 403].includes(error.status)) membershipEnded()
+  }, [membershipEnded])
+
   function create(event: FormEvent) {
     event.preventDefault()
     if (request.current) return
@@ -60,6 +73,16 @@ export function PublisherCatalogsPage({ session }: { session: Session }) {
       setSlug('')
     })
   }
+
+  if (invitation) return <TeamInvitationAcceptance<PublisherCatalog>
+    team="publisher" session={session} token={invitation} dismiss={dismissInvitation}
+    accepted={catalog => {
+      setSelected(catalog)
+      dismissInvitation()
+      window.history.replaceState({}, '', publisherPagePath)
+      load()
+    }}
+  />
 
   const options = selected && !catalogs.some(c => c.catalog_id === selected.catalog_id) ? [...catalogs, selected] : catalogs
   return <section aria-labelledby="publisher-title">
@@ -78,6 +101,56 @@ export function PublisherCatalogsPage({ session }: { session: Session }) {
       </select></label>}
       {after && <button className="button" disabled={!!pending} onClick={() => load(after)}>More catalogs</button>}
     </div>
-    {selected && <Catalog key={selected.catalog_id} session={session} publisherSlug={selected.slug} />}
+    {selected && <div key={selected.catalog_id}>
+      <TeamMembers team="publisher" session={session} path={`${publisherCatalogsAPI}/${encodeURIComponent(selected.slug)}`} authorityFailure={authorityFailure} changed={membershipEnded} />
+      <Catalog session={session} publisherSlug={selected.slug} authorityFailure={authorityFailure} />
+    </div>}
   </section>
+}
+
+export function PublisherRecovery({ session }: { session: Session }) {
+  const [slug, setSlug] = useState('')
+  const [email, setEmail] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [problem, setProblem] = useState('')
+  const [message, setMessage] = useState('')
+  const request = useRef<AbortController | null>(null)
+  useEffect(() => () => request.current?.abort(), [])
+
+  async function recover(event: FormEvent) {
+    event.preventDefault()
+    if (request.current) return
+    const controller = new AbortController()
+    request.current = controller
+    setBusy(true); setProblem(''); setMessage('')
+    try {
+      await api(session, `/api/admin/publisher/catalogs/${encodeURIComponent(slug)}/recover`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email }), signal: controller.signal,
+      })
+      if (!controller.signal.aborted) {
+        setMessage(`Membership restored for ${slug}.`)
+        setSlug(''); setEmail('')
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) setProblem(error instanceof Error ? error.message : 'Could not recover publisher membership.')
+    } finally {
+      request.current = null
+      if (!controller.signal.aborted) setBusy(false)
+    }
+  }
+
+  return <details className="members-panel">
+    <summary>Recover publisher membership</summary>
+    <div className="members-body">
+      <p>Add a verified account to a publisher catalog with zero active members.</p>
+      <form className="admin-grant" onSubmit={event => void recover(event)}>
+        <div><label htmlFor="recover-publisher-slug">Publisher catalog slug</label><input id="recover-publisher-slug" required maxLength={63} value={slug} onChange={event => setSlug(event.target.value)} disabled={busy} /></div>
+        <div><label htmlFor="recover-publisher-email">Verified account email</label><input id="recover-publisher-email" type="email" required value={email} onChange={event => setEmail(event.target.value)} disabled={busy} /></div>
+        <button className="button lime" type="submit" disabled={busy}>Restore membership</button>
+      </form>
+      {problem && <p className="notice error" role="alert">{problem}</p>}
+      {message && <p className="notice success" role="status">{message}</p>}
+    </div>
+  </details>
 }

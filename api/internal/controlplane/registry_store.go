@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -18,12 +19,26 @@ type RevisionState struct {
 	Version   int64      `json:"version"`
 	RetiredAt *time.Time `json:"retired_at"`
 	RetiredBy *string    `json:"retired_by"`
+	publisher bool
 }
+
+func (s RevisionState) MarshalJSON() ([]byte, error) {
+	type state RevisionState
+	if !s.publisher {
+		return json.Marshal(state(s))
+	}
+	return json.Marshal(struct {
+		Version   int64      `json:"version"`
+		RetiredAt *time.Time `json:"retired_at"`
+	}{s.Version, s.RetiredAt})
+}
+
 type CatalogRevision struct {
 	schema.ResolvedRevision
 	CatalogPath string        `json:"catalog_path"`
 	SourceTOML  string        `json:"source_toml"`
-	PublishedBy string        `json:"published_by"`
+	PublishedBy string        `json:"published_by,omitempty"`
+	Publisher   string        `json:"publisher,omitempty"`
 	PublishedAt time.Time     `json:"published_at"`
 	Lifecycle   RevisionState `json:"lifecycle"`
 }
@@ -56,8 +71,12 @@ func readRevision(row scanner) (CatalogRevision, error) {
 		return r, err
 	}
 	r.Name = r.CatalogPath
-	if _, local, qualified := strings.Cut(r.CatalogPath, "/"); qualified {
+	if slug, local, qualified := strings.Cut(r.CatalogPath, "/"); qualified {
 		r.Name = local
+		r.Publisher = slug
+		r.PublishedBy = ""
+		r.Lifecycle.publisher = true
+		r.Lifecycle.RetiredBy = nil
 	}
 	if err = r.Verify(); err != nil {
 		return r, err
@@ -135,8 +154,8 @@ func (s *Server) publishRevision(ctx context.Context, tx *sql.Tx, user UserIdent
 		if !create {
 			return AdminChange{}, problem(404, "app_not_found", "App not found.")
 		}
-		if _, err = tx.ExecContext(ctx, `INSERT INTO lpcc.apps(name,owner_id) VALUES($1,
-		 (SELECT catalog_id FROM lpcc.publisher_catalogs WHERE slug=$2 AND owner_user_id IS NOT NULL))`, appPath, slug); err != nil {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO lpcc.apps(name,catalog_id) VALUES($1,
+		 (SELECT catalog_id FROM lpcc.publisher_catalogs WHERE slug=$2 AND NOT reserved))`, appPath, slug); err != nil {
 			return AdminChange{}, err
 		}
 		next = 1
