@@ -60,7 +60,7 @@ func decodeTOML(data []byte, target any) error {
 			d.Health.Readiness.Type = "http"
 		}
 	}
-	assignTOML(reflect.ValueOf(d).Elem(), tree, "", e)
+	assignTOML(reflect.ValueOf(d).Elem(), &definitionShape, tree, "", e)
 	if err := e.err(); err != nil {
 		return err
 	}
@@ -73,11 +73,10 @@ func member(parent, key string) string {
 	}
 	return parent + "." + key
 }
-func assignTOML(dst reflect.Value, raw any, path string, e *ValidationError) {
+func assignTOML(dst reflect.Value, shape *valueShape, raw any, path string, e *ValidationError) {
 	if dst.Kind() == reflect.Pointer {
 		dst.Set(reflect.New(dst.Type().Elem()))
-		assignTOML(dst.Elem(), raw, path, e)
-		return
+		dst = dst.Elem()
 	}
 	switch dst.Kind() {
 	case reflect.Struct:
@@ -86,18 +85,13 @@ func assignTOML(dst reflect.Value, raw any, path string, e *ValidationError) {
 			e.add(path, "Expected a table.")
 			return
 		}
-		fields := map[string]int{}
-		for i := 0; i < dst.NumField(); i++ {
-			name, _, _ := strings.Cut(dst.Type().Field(i).Tag.Get("json"), ",")
-			fields[name] = i
-		}
 		for key, value := range object {
-			i, ok := fields[key]
+			i, ok := shape.byName[key]
 			if !ok {
 				e.add(member(path, key), "Unknown field (names are case-sensitive).")
 				continue
 			}
-			assignTOML(dst.Field(i), value, member(path, key), e)
+			assignTOML(dst.Field(i), &shape.fields[i], value, member(path, key), e)
 		}
 	case reflect.Map:
 		object, ok := raw.(map[string]any)
@@ -105,7 +99,10 @@ func assignTOML(dst reflect.Value, raw any, path string, e *ValidationError) {
 			e.add(path, "Expected a string table.")
 			return
 		}
-		dst.Set(reflect.MakeMap(dst.Type()))
+		if !shape.checkSize(len(object), path, e) {
+			return
+		}
+		dst.Set(reflect.MakeMapWithSize(dst.Type(), len(object)))
 		for k, v := range object {
 			s, ok := v.(string)
 			if !ok {
@@ -118,6 +115,9 @@ func assignTOML(dst reflect.Value, raw any, path string, e *ValidationError) {
 		v := reflect.ValueOf(raw)
 		if v.Kind() != reflect.Slice {
 			e.add(path, "Expected an array.")
+			return
+		}
+		if !shape.checkSize(v.Len(), path, e) {
 			return
 		}
 		dst.Set(reflect.MakeSlice(dst.Type(), v.Len(), v.Len()))
@@ -133,7 +133,7 @@ func assignTOML(dst reflect.Value, raw any, path string, e *ValidationError) {
 			if dst.Type().Elem() == reflect.TypeFor[Scratch]() {
 				dst.Index(i).FieldByName("Size").SetString("67108864B")
 			}
-			assignTOML(dst.Index(i), v.Index(i).Interface(), fmt.Sprintf("%s[%d]", path, i), e)
+			assignTOML(dst.Index(i), shape.element, v.Index(i).Interface(), fmt.Sprintf("%s[%d]", path, i), e)
 		}
 	case reflect.String:
 		s, ok := raw.(string)
