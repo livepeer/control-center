@@ -59,27 +59,55 @@ func RecordContact(ctx context.Context, tx *sql.Tx, node string) error {
 	return err
 }
 
-func commitReport(ctx context.Context, tx *sql.Tx, m Machine) error {
-	if !m.Terminal {
+func (s *Manager) commitReport(ctx context.Context, tx *sql.Tx, m Machine, component string, exact bool) error {
+	if !m.Terminal && !s.config.ReportRowContact {
 		if err := RecordContact(ctx, tx, m.NodeID); err != nil {
-			return reportDBError(err)
+			return reportDBError(err, "machine_contact")
+		}
+	} else if !m.Terminal && exact {
+		var touched bool
+		if err := tx.QueryRowContext(ctx, `SELECT lpcc.touch_machine_report_contact($1,$2,$3)`, m.NodeID, component, m.CredentialVersion).Scan(&touched); err != nil {
+			return reportDBError(err, "report_contact")
+		}
+		if !touched {
+			return rejected("enrollment_changed")
 		}
 	}
 	return tx.Commit()
 }
 
-func reportDBError(err error) error {
+type ReportLockError struct {
+	Step string
+	Err  error
+}
+
+func (e *ReportLockError) Error() string { return ErrReportBusy.Error() }
+func (e *ReportLockError) Is(target error) bool {
+	return e.Step != "report_read" && e.Step != "report_write" && target == ErrReportBusy
+}
+func (e *ReportLockError) Unwrap() error { return e.Err }
+
+func reportDBError(err error, step string) error {
+	var lock *ReportLockError
+	if errors.As(err, &lock) {
+		return err
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return rejected("enrollment_changed")
 	}
 	var pg *pgconn.PgError
 	if errors.As(err, &pg) && pg.Code == "55P03" {
 		switch pg.Hint {
-		case "reading previous machine report", "writing machine report":
-			return err
-		default:
-			return ErrReportBusy
+		case "reading previous machine report":
+			step = "report_read"
+		case "writing machine report":
+			step = "report_write"
+		case "recording machine contact":
+			step = "machine_contact"
+		case "recording report contact":
+			step = "report_contact"
 		}
+		return &ReportLockError{Step: step, Err: err}
 	}
 	return err
 }
@@ -132,10 +160,10 @@ func (s *Manager) recordActiveReport(ctx context.Context, m Machine, state State
 		return ReportResult{}, err
 	}
 	var result string
-	err = s.store.DB.QueryRowContext(ctx, `SELECT lpcc.record_active_machine_report($1,$2,$3,$4,$5,$6,$7)`,
-		m.NodeID, report.Component, report.Generation, m.CredentialVersion, string(previousJSON), payload, freshnessOnly).Scan(&result)
+	err = s.store.DB.QueryRowContext(ctx, `SELECT lpcc.record_active_machine_report($1,$2,$3,$4,$5,$6,$7,$8)`,
+		m.NodeID, report.Component, report.Generation, m.CredentialVersion, string(previousJSON), payload, freshnessOnly, !s.config.ReportRowContact).Scan(&result)
 	if err != nil {
-		return ReportResult{}, reportDBError(err)
+		return ReportResult{}, reportDBError(err, "enrollment_fence")
 	}
 	switch result {
 	case "accepted":
@@ -143,7 +171,7 @@ func (s *Manager) recordActiveReport(ctx context.Context, m Machine, state State
 	case "changed":
 		return ReportResult{}, errReportChanged
 	case "busy":
-		return ReportResult{}, ErrReportBusy
+		return ReportResult{}, &ReportLockError{Step: "component_lock"}
 	case "stale":
 		return ReportResult{}, rejected("enrollment_changed")
 	case "rejected":
@@ -168,12 +196,12 @@ func (s *Manager) recordReportTransaction(ctx context.Context, m Machine, state 
 			return ReportResult{}, err
 		}
 		if !acquired {
-			return ReportResult{}, ErrReportBusy
+			return ReportResult{}, &ReportLockError{Step: "component_lock"}
 		}
 	}
 	onchain, onchainErr := prepareOnchainReport(ctx, tx, m, report)
 	if onchainErr != nil {
-		onchainErr = reportDBError(onchainErr)
+		onchainErr = reportDBError(onchainErr, "onchain_prepare")
 		if !errors.Is(onchainErr, ErrStaleStatus) {
 			return ReportResult{}, onchainErr
 		}
@@ -184,10 +212,10 @@ func (s *Manager) recordReportTransaction(ctx context.Context, m Machine, state 
 	err = tx.QueryRowContext(ctx, `SELECT busy,previous FROM lpcc.fence_machine_report($1,$2,$3,$4,$5,$6)`,
 		m.NodeID, report.Component, m.CredentialVersion, m.Terminal, !m.Terminal && !lockBeforePreparation, onchain.attemptedGrantLock).Scan(&busy, &previousJSON)
 	if err != nil {
-		return ReportResult{}, reportDBError(err)
+		return ReportResult{}, reportDBError(err, "enrollment_fence")
 	}
 	if busy {
-		return ReportResult{}, ErrReportBusy
+		return ReportResult{}, &ReportLockError{Step: "component_lock"}
 	}
 	if previousJSON == nil {
 		return ReportResult{}, rejected("enrollment_changed")
@@ -227,13 +255,13 @@ func (s *Manager) recordReportTransaction(ctx context.Context, m Machine, state 
 		return ReportResult{}, err
 	}
 	if payload == nil {
-		return result, commitReport(ctx, tx, m)
+		return result, s.commitReport(ctx, tx, m, report.Component, true)
 	}
 	var written bool
 	err = tx.QueryRowContext(ctx, `SELECT lpcc.write_machine_report($1,$2,$3,$4,$5,$6,$7)`,
 		m.NodeID, report.Component, report.Generation, m.CredentialVersion, m.Terminal, payload, freshnessOnly).Scan(&written)
 	if err != nil {
-		return ReportResult{}, err
+		return ReportResult{}, reportDBError(err, "report_write")
 	}
 	if !written {
 		return ReportResult{}, writeRejection(ctx, tx, m, previous, report)
@@ -242,9 +270,9 @@ func (s *Manager) recordReportTransaction(ctx context.Context, m Machine, state 
 		return ReportResult{}, onchainErr
 	}
 	if err = s.acceptOnchainReport(ctx, tx, m, report, onchain); err != nil {
-		return ReportResult{}, reportDBError(err)
+		return ReportResult{}, reportDBError(err, "onchain_accept")
 	}
-	if err = commitReport(ctx, tx, m); err != nil {
+	if err = s.commitReport(ctx, tx, m, report.Component, false); err != nil {
 		return ReportResult{}, err
 	}
 	if !m.Terminal {
@@ -279,7 +307,9 @@ func normalizeReport(report *Report, previous Report, receivedAt time.Time) {
 		report.ClockUncertain = report.ClockUncertain || previous.ClockUncertain
 	} else {
 		report.ClockUncertain = report.ClockUncertain || report.ObservedAt.After(receivedAt.Add(5*time.Second)) || (!previous.ClockUncertain && !previous.ObservedAt.IsZero() && report.ObservedAt.Before(previous.ObservedAt))
+		report.ClockUncertain = report.ClockUncertain || report.CheckInSentAt.After(receivedAt.Add(5*time.Second))
 	}
+	report.CheckInSentAt = time.Time{}
 	switch report.Reason {
 	case "onchain_not_ready", "ready", "applying", "offline", "failed", "drain_pending", "removed", "tls_pending":
 	default:

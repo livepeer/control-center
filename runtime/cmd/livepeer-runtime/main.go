@@ -184,7 +184,9 @@ func appReconciler(ctx context.Context, args []string) error {
 		runAppReconciliation(ctx, wake, func(ctx context.Context) time.Duration {
 			if err := controller.Tick(ctx); err != nil && ctx.Err() == nil {
 				stateLost.Store(errors.Is(err, appreconciler.ErrStateLost))
-				slog.Error("App reconciliation pending", "errors", errorCodes(err), "code", transport.ErrorCode(err))
+				if local := logReportDeliveryErrors(err); local != nil {
+					slog.Error("App reconciliation pending", "errors", errorCodes(local), "code", transport.ErrorCode(local))
+				}
 				reason := "observation_pending"
 				if errors.Is(err, appreconciler.ErrStateLost) {
 					reason = "state_recovery_failed"
@@ -263,12 +265,14 @@ func httpSource(ctx context.Context, args []string) error {
 		return err
 	}
 	store := artifact.Store{Directory: *directory}
+	checkIn := transport.NewCheckIn(control)
 	ordered := &transport.Reports{Client: control, Directory: filepath.Join(*directory, "reports")}
-	source := httpsource.Source{Reporter: ordered, Control: control, Kube: kube, Store: store, ArtifactURL: *artifactURL, IdentityFile: *identity, InstalledSoftwareFile: "/installed-software/software.json", HostFeaturesFile: "/installed-software/host-features.json", NodeName: os.Getenv("NODE_NAME")}
+	source := httpsource.Source{Reporter: checkIn.Reporter("runtime", ordered), Control: control, CheckIn: checkIn, Kube: kube, Store: store, ArtifactURL: *artifactURL, IdentityFile: *identity, InstalledSoftwareFile: "/installed-software/software.json", HostFeaturesFile: "/installed-software/host-features.json", NodeName: os.Getenv("NODE_NAME")}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	socketErrors := make(chan error, 1)
-	integration := &consumer.Integration{Reporter: &transport.Reports{Client: control, Directory: filepath.Join(*directory, "reports")}, Control: control, Kube: kube, Desired: source.Desired, StateFile: filepath.Join(*directory, "connector-grant.json")}
+	connectorReports := &transport.Reports{Client: control, Directory: filepath.Join(*directory, "reports")}
+	integration := &consumer.Integration{Reporter: checkIn.Reporter("connector", connectorReports), Control: control, Kube: kube, Desired: source.Desired, StateFile: filepath.Join(*directory, "connector-grant.json")}
 	integration.Restore()
 	onchain := &consumer.Integration{Profile: consumer.Orchestrator, Control: control, Kube: kube, Desired: source.Desired, StateFile: filepath.Join(*directory, "onchain-grant.json"), SigningKeyFile: *signingKey}
 	onchain.Restore()
@@ -285,6 +289,7 @@ func httpSource(ctx context.Context, args []string) error {
 			cancel()
 		}
 	}()
+	go checkIn.Run(ctx)
 	go reportsLoop(ctx, "connector", 5*time.Second, integration.Report)
 	go reportsLoop(ctx, "runtime", 20*time.Second, source.Report)
 	handler := http.NewServeMux()
@@ -402,6 +407,29 @@ func ingressAuth(ctx context.Context, args []string) error {
 		return err
 	}
 	return serve(ctx, *listen, handler, nil)
+}
+
+// logReportDeliveryErrors logs transport failures with the request operation
+// and returns the remaining reconciliation failures for the workload log.
+func logReportDeliveryErrors(err error) error {
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		var local []error
+		for _, inner := range joined.Unwrap() {
+			local = append(local, logReportDeliveryErrors(inner))
+		}
+		return errors.Join(local...)
+	}
+	var delivery *appreconciler.DeliveryError
+	if errors.As(err, &delivery) {
+		var remote *transport.HTTPError
+		attrs := []any{"operation", delivery.Operation, "code", transport.ReportErrorCode(delivery.Err)}
+		if errors.As(delivery.Err, &remote) {
+			attrs = append(attrs, "http_status", remote.Status)
+		}
+		slog.Error("Control Center report delivery failed", attrs...)
+		return nil
+	}
+	return err
 }
 
 // errorCodes lists the fixed codes in err, such as http_status_409 or

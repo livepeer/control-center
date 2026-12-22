@@ -101,10 +101,25 @@ If the status API returns HTTP `503` with `Retry-After: 1`, retry the same repor
 
 HTTP `412` signals lost or regressed report ordering state (process restarts preserve ordering). Restore trustworthy state and never delete counters or bump them repeatedly to force acceptance.
 
-HTTP `409` refuses a report that does not match what Control Center delivered to the enrollment. The body's `code` names the check that failed, such as `sequence_not_newer`, `generation_behind` or `assignment_not_delivered`. Control Center logs it as `machine report rejected`, and the app reconciler logs it with `App reconciliation pending`.
+HTTP `409` refuses a report that does not match the enrollment. The body's `code` names the failed check, such as `sequence_not_newer`, `generation_behind` or `assignment_not_delivered`. Control Center logs `machine report rejected`. The app reconciler logs `Control Center report delivery failed` with `operation`, `code` and `http_status`.
 
 A runner's drained claim that does not prove the current drain is recorded as not drained, and the rest of the report is kept. The response names the failed check in `drain_ignored`, such as `drain_target_mismatch` while the node still runs an older bundle. Control Center logs it as `machine drain claim ignored`. The drain stays open until valid evidence arrives or the drain deadline passes. While the stored report still proves the drain, Control Center refuses the newer claim with HTTP `409` and the same code, until that proof expires.
 
 Active enrollments recover scope via authorized credential recovery. Retired enrollments have no recovery protocol and remain unconfirmed if ordering state is lost.
 
 For test suites, see [checks](development.md#run-checks-and-ci) and [end-to-end tests](development.md#end-to-end-tests).
+
+## Machine check-in rollout
+
+1. Deploy the API everywhere with `ReportRowContact = false` and `MachineCheckIn = "off"`. Record a baseline in `control_machine_exchange_total`. The labels `lock_step="machine_contact",sqlstate="55P03"` identify the legacy contact lock failure.
+2. After all retirement readers support report contact, set `ReportRowContact = true` everywhere. An exact retry updates only the contact timestamp.
+3. Canary `MachineCheckIn = "reports"` with `MachineCheckInNodes = ["<node-id>"]`. Compare total POSTs from `operation="status"` and `operation="check_in"`. Expect about five scheduled check-ins per minute on settled machines. Break down sends by `reason` and batch item results by `operation="check_in_report"`. Check connector readiness gaps, latency, and rollout and drain completion.
+4. After testing batching, lost responses and cache repair, canary `MachineCheckIn = "reports_and_config"`. Compare `operation="config_get"` and `operation="config_check"`. GET serves changed bundles, terminal cleanup and repair. An empty `MachineCheckInNodes` enables all nodes.
+
+For rollback, set `MachineCheckIn = "off"` everywhere, then set
+`ReportRowContact = false` to restore legacy status writes. Before starting an
+API binary that predates migration 022, drain API requests and workers. Run
+`controlcenter migrate status` with the newer binary and database configuration.
+If 022 is the latest applied migration, run `controlcenter migrate down` to
+merge contact into the legacy timestamp. Verify the migration status before
+starting the old API.

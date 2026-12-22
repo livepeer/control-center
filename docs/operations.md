@@ -48,7 +48,7 @@ In offchain mode, **Add orchestrator** creates the zero-address workspace by def
 
 A current member can select **Retire orchestrator** in the workspace. Global administrators can also retire any address under **Administration → Orchestrators**. Administrators must give a reason on either page.
 
-**Graceful** drains machines with an accepted report under their current credential or a successful configuration fetch within `TunnelStatusTTL` (default two minutes). Other machines retire immediately. **Immediate** retires all machines at once and can interrupt active sessions. If a graceful drain stalls, select **Retire remaining machines**.
+**Graceful** drains machines that checked in within `TunnelStatusTTL` (default two minutes). Recent contact can come from a status report under the current credential, an app receipt, a configuration fetch, or a configuration digest check. Other machines retire immediately. **Immediate** retires all machines at once and can interrupt active sessions. If a graceful drain stalls, select **Retire remaining machines**.
 
 Retirement immediately closes enrollment and operational access and permanently reserves the address. Members can track removal under **Retired orchestrators**. Administrators can also see who retired the orchestrator or forced machine removal, and why. Host and provider cleanup can continue after history shows **Retired**. [Machine cleanup](machine-tunnels.md#rotate-connectors-drain-and-remove-machines)
 

@@ -26,6 +26,7 @@ func (s *Server) newConfigurationManager() *machineconfig.Manager {
 		APIURL:            p.PublicAPIURL,
 		DrainTimeout:      p.DrainTimeout,
 		StatusTTL:         p.TunnelStatusTTL,
+		ReportRowContact:  p.ReportRowContact,
 		RuntimeImage:      p.RuntimeImage,
 		NodeImage:         p.RuntimeNodeImage,
 		K3sRelease:        buildK3sRelease,

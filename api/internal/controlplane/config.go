@@ -60,6 +60,9 @@ type Params struct {
 	MachineTokenSecret            string         `env:"MACHINE_TOKEN_SECRET" secret:"true" min:"32" descr:"Persistent machine credential secret (at least 32 bytes)"`
 	MachineTokenSecretFile        string         `env:"MACHINE_TOKEN_SECRET_FILE" secretfor:"MachineTokenSecret" basepath:"source" descr:"File containing the machine credential secret"`
 	ConfigReconcileInterval       time.Duration  `env:"CONFIG_RECONCILE_INTERVAL" default:"1m" descr:"Desired configuration reconciliation interval"`
+	ReportRowContact              bool           `env:"REPORT_ROW_CONTACT" default:"false" descr:"Record status contact in report rows after all API replicas support the new retirement reader"`
+	MachineCheckIn                string         `env:"MACHINE_CHECK_IN" default:"off" alts:"off,reports,reports_and_config" descr:"Machine check-in rollout mode"`
+	MachineCheckInNodes           []string       `env:"MACHINE_CHECK_IN_NODES" optional:"true" descr:"Node IDs eligible for the machine check-in canary; empty enables all enrolled machines"`
 	PGMaxConns                    int            `env:"PG_MAX_CONNS" default:"20" descr:"API database connections, from 1 to 50; keep within the database's max_connections"`
 	RuntimeImage                  string         `env:"RUNTIME_IMAGE" descr:"Digest-pinned Go Runtime distribution for system services"`
 	RuntimeConnectorImage         string         `env:"RUNTIME_CONNECTOR_IMAGE" optional:"true" descr:"Digest-pinned Runtime connector image"`
@@ -186,6 +189,9 @@ func (p *Params) PreValidate() error {
 	}
 	if p.ConfigReconcileInterval < time.Second {
 		return errors.New("ConfigReconcileInterval must be at least 1s")
+	}
+	if (p.MachineCheckIn == "reports" || p.MachineCheckIn == "reports_and_config") && !p.ReportRowContact {
+		return errors.New("MachineCheckIn requires ReportRowContact")
 	}
 	if p.PGMaxConns < 1 || p.PGMaxConns > 50 {
 		return errors.New("PGMaxConns must be between 1 and 50")

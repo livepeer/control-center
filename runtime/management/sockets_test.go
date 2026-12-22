@@ -2,6 +2,7 @@ package management
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -104,9 +105,17 @@ func TestScopedSocketsAndEnrollmentFencedAppReporting(t *testing.T) {
 	if _, _, err = client.Request(t.Context(), "status", payload, 1024); !transport.IsStatus(err, 409) || transport.ErrorCode(err) != "drain_target_mismatch" {
 		t.Fatal("relay dropped the rejection reason", err, transport.ErrorCode(err))
 	}
-	control.err = &transport.HTTPError{Status: 503}
-	if _, _, err = client.Request(t.Context(), "status", payload, 1024); !transport.IsStatus(err, 503) || transport.ErrorCode(err) != "" {
-		t.Fatal("relay invented a rejection reason", err, transport.ErrorCode(err))
+	control.err = &transport.HTTPError{Status: 503, RetryAfter: 1}
+	if _, _, err = client.Request(t.Context(), "status", payload, 1024); !transport.IsStatus(err, 503) || transport.ErrorCode(err) != "upstream_http_error" {
+		t.Fatal("relay lost unclassified upstream response", err, transport.ErrorCode(err))
+	}
+	var refused *transport.HTTPError
+	if !errors.As(err, &refused) || refused.RetryAfter != 1 {
+		t.Fatal("relay lost retry delay", err)
+	}
+	control.err = errors.New("control_unavailable")
+	if _, _, err = client.Request(t.Context(), "status", payload, 1024); !transport.IsStatus(err, 503) || transport.ErrorCode(err) != "control_unavailable" {
+		t.Fatal("relay lost upstream transport failure", err)
 	}
 }
 

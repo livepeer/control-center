@@ -277,9 +277,10 @@ func (s *Server) removeOrchestratorMachines(ctx context.Context, tx *sql.Tx, use
 	var drain []string
 	if !force && mode == "graceful" && len(nodes) != 0 {
 		// A new statement sees any contact committed while acquiring the machine locks.
-		contacts, err := tx.QueryContext(ctx, `SELECT node_id,COALESCE(GREATEST(last_config_fetch_at,last_status_at) >=
+		contacts, err := tx.QueryContext(ctx, `SELECT m.node_id,COALESCE(GREATEST(m.last_config_fetch_at,m.last_config_check_at,m.last_status_at,
+ (SELECT max(r.last_contact_at) FROM lpcc.machine_reports r WHERE r.node_id=m.node_id AND r.credential_version=m.credential_version)) >=
  statement_timestamp()-make_interval(secs=>$2),false)
- FROM lpcc.machines WHERE node_id=ANY($1::text[]) ORDER BY node_id`, nodes, s.observationTTL().Seconds())
+ FROM lpcc.machines m WHERE m.node_id=ANY($1::text[]) ORDER BY m.node_id`, nodes, s.observationTTL().Seconds())
 		if err != nil {
 			return false, err
 		}

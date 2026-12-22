@@ -33,6 +33,7 @@ type Kubernetes interface {
 type Source struct {
 	Onchain         func(context.Context, contract.Metadata, bool, bool, string) *onchain.Observation
 	Control         *transport.Control
+	CheckIn         *transport.CheckIn
 	Reporter        transport.Requester
 	Kube            Kubernetes
 	Store           artifact.Store
@@ -53,11 +54,13 @@ type Source struct {
 }
 
 type delivery struct {
-	Metadata     contract.Metadata
-	Digest       string
-	AppError     string
-	Downloaded   *contract.StageIdentity
-	DownloadedAt time.Time
+	Metadata      contract.Metadata
+	Digest        string
+	ArchiveSHA256 string
+	Artifact      transport.Artifact
+	AppError      string
+	Downloaded    *contract.StageIdentity
+	DownloadedAt  time.Time
 }
 
 // Desired never lends authority from a different installed enrollment.
@@ -94,6 +97,24 @@ func (s *Source) Sync(ctx context.Context) error {
 	return err
 }
 func (s *Source) sync(ctx context.Context) error {
+	if d := s.published.Load(); s.CheckIn != nil && s.CheckIn.ConfigEnabled() && d != nil &&
+		!d.Metadata.Terminal && d.ArchiveSHA256 != "" && d.AppError == "" && !s.deliveryFailure.Load() && s.installed(d.Metadata) {
+		if s.cachedPublication(d) {
+			changed, err := s.CheckIn.CheckConfig(ctx, d.ArchiveSHA256)
+			switch {
+			case err == nil && !changed:
+				if err := s.Kube.Publish(ctx, SourceName, &d.Artifact, true, "Succeeded"); err != nil {
+					return err
+				}
+				s.gc(ctx, d.Digest)
+				return nil
+			case err != nil && ctx.Err() != nil:
+				return ctx.Err()
+			case err != nil && s.CheckIn.ConfigEnabled() && !recoverableConfigCheck(err):
+				return err
+			}
+		}
+	}
 	data, headers, err := s.Control.Request(ctx, "config", nil, artifact.MaxArchive)
 	if err != nil {
 		return err
@@ -189,7 +210,10 @@ func (s *Source) sync(ctx context.Context) error {
 		return err
 	}
 	a := transport.Artifact{Digest: digest, Revision: digest, Path: "artifacts/" + digest[7:] + ".tar.gz", URL: strings.TrimRight(s.ArtifactURL, "/") + "/artifacts/" + digest[7:] + ".tar.gz", Size: len(data), LastUpdateTime: info.ModTime().UTC().Format(time.RFC3339)}
-	d := &delivery{Metadata: m, Digest: digest, AppError: delivered.AppsError}
+	d := &delivery{Metadata: m, Digest: digest, Artifact: a, AppError: delivered.AppsError}
+	if !m.Terminal && headers.Get("ETag") == `"`+strings.TrimPrefix(inputDigest, "sha256:")+`"` {
+		d.ArchiveSHA256 = strings.TrimPrefix(inputDigest, "sha256:")
+	}
 	if appErr == nil {
 		d.Downloaded = &contract.StageIdentity{Generation: m.AppsGeneration, AppsDigest: m.AppsDigest, ArtifactDigest: inputDigest}
 		d.DownloadedAt = time.Now().UTC()
@@ -208,8 +232,43 @@ func (s *Source) sync(ctx context.Context) error {
 	}
 	s.published.Store(d)
 	s.reporting.Store(d)
+	if s.CheckIn != nil {
+		mode := headers.Get(contract.CheckInHeader)
+		if m.Terminal {
+			mode = ""
+		}
+		s.CheckIn.SetMode(mode)
+	}
 	s.gc(ctx, digest)
 	return nil
+}
+
+func recoverableConfigCheck(err error) bool {
+	switch transport.ErrorCode(err) {
+	case "control_timeout", "control_unavailable", "check_in_response":
+		return true
+	}
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, transport.ErrConfigCheckDisabled) ||
+		transport.IsStatus(err, http.StatusNotFound)
+}
+
+func (s *Source) cachedPublication(d *delivery) bool {
+	seen, err := os.ReadFile(filepath.Join(s.Store.Directory, strings.TrimPrefix(d.Digest, "sha256:")+".seen"))
+	if err != nil || string(seen) != d.Digest {
+		return false
+	}
+	raw, err := os.ReadFile(filepath.Join(s.Store.Directory, "enrollment.json"))
+	if err != nil {
+		return false
+	}
+	m, err := transport.ReadMetadata(raw)
+	if err != nil || m.NodeID != d.Metadata.NodeID || m.CredentialVersion != d.Metadata.CredentialVersion ||
+		m.Generation != d.Metadata.Generation || m.AppsGeneration != d.Metadata.AppsGeneration ||
+		m.AppsDigest != d.Metadata.AppsDigest || m.Terminal {
+		return false
+	}
+	_, err = s.Store.Get(d.Digest)
+	return err == nil
 }
 func formatInt(n int64) string { b, _ := json.Marshal(n); return string(b) }
 

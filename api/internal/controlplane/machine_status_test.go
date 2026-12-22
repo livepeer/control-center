@@ -161,7 +161,7 @@ func TestMachineReportDowngradeWaitsForObservation(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() { done <- rollbackMigrationsThrough(t.Context(), s.db, 20) }()
-	waitForStateLock(t, s, "%LOCK TABLE lpcc.machine_reports IN ACCESS EXCLUSIVE MODE%", 1)
+	waitForStateLock(t, s, "%LOCK TABLE lpcc.machines IN ACCESS EXCLUSIVE MODE%", 1)
 	requireNoError(t, gate.Commit())
 	requireNoError(t, <-done)
 
@@ -239,6 +239,15 @@ func TestMachineReportReadAndWriteLockTimeouts(t *testing.T) {
 			requireStatus(t, w, 503)
 			if w.Header().Get("Retry-After") != "" || !strings.Contains(w.Body.String(), "database temporarily unavailable") {
 				t.Fatalf("table lock timeout returned a report contention response: %v %s", w.Header(), w.Body.String())
+			}
+			key := machineExchangeResult{operation: "status", status: 503, sqlState: "55P03"}
+			if test.name == "snapshot read" {
+				key.lockStep = "enrollment_snapshot"
+			} else {
+				key.lockStep, key.component = "report_write", report.Component
+			}
+			if _, ok := s.machineExchangeCounts.Load(key); !ok {
+				t.Fatalf("lock timeout missing from metrics: %+v", key)
 			}
 			requireNoError(t, gate.Commit())
 			requireStatus(t, request(t, s, http.MethodPost, path, c["token"], report), 200)
