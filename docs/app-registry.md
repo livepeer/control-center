@@ -131,9 +131,11 @@ Signed-in users can list their catalogs with `GET /api/publisher/catalogs` (`lim
 
 ### Publish from CI
 
-A publisher team can create a service account for its catalog. Its token can list and inspect apps, validate TOML, and publish within that catalog. To enable permanent revision retirement, set `can_retire` when creating the account. Publication requires at least one current member of the sponsoring team to belong to an active orchestrator.
+Upgrade all API replicas to a version that supports service accounts before issuing or using their credentials.
 
-Use a human session for the routes below, relative to `/api/publisher/catalogs/{slug}/service-accounts`. Creation and rotation also require the caller to belong to an active orchestrator.
+A publisher team can create a service account scoped to its catalog. Its token can list and inspect apps, validate TOML, and publish revisions; set `can_retire` at creation to also allow permanent retirement. Publication requires a current team member to belong to an active orchestrator.
+
+Use a team member’s human session for these routes, relative to `/api/publisher/catalogs/{slug}/service-accounts`. To create or rotate credentials, the caller must belong to an active orchestrator.
 
 | Route | Purpose | Body |
 | --- | --- | --- |
@@ -143,9 +145,9 @@ Use a human session for the routes below, relative to `/api/publisher/catalogs/{
 | `DELETE /{account_id}/credentials/{credential_id}` | Revoke a credential | — |
 | `DELETE /{account_id}` | Disable the account and all its credentials | — |
 
-Copy the returned token into your CI secret store when it is issued. Tokens expire after 30 days. Rotation shortens the remaining lifetime of existing tokens to at most one hour so you can update CI and then revoke the old token. When an administrator recovers a catalog with no live members, the new team must issue fresh credentials.
+Store the returned token in CI secrets. Tokens expire after 30 days. Rotation limits existing tokens to at most one more hour: update CI, then revoke the old token. Each account allows three live credentials; at the limit, revoke one or wait for expiry before rotating. After an administrator recovers a catalog with no live members, the new team must issue fresh credentials.
 
-For an existing workload, a release job can read the current revision, validate the new TOML, and publish against that revision. Set `CONTROL_CENTER_URL` and supply `PUBLISHER_TOKEN` from CI secrets.
+For an existing workload, set `CONTROL_CENTER_URL` and supply `PUBLISHER_TOKEN` from CI secrets. This job reads the head, validates TOML, and publishes against that revision:
 
 ```bash
 set -euo pipefail

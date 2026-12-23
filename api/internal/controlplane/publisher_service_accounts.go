@@ -14,6 +14,8 @@ import (
 	"uuid"
 )
 
+const maxLivePublisherCredentials = 3
+
 type publisherServiceAccount struct {
 	ID         string     `json:"account_id"`
 	Name       string     `json:"name"`
@@ -71,8 +73,8 @@ func (s *Server) listPublisherServiceAccounts(w http.ResponseWriter, r *http.Req
 	s.respondRegistry(w, map[string]any{"service_accounts": accounts, "next_after_id": next}, rows.Err())
 }
 
-func (s *Server) preparePublisherServiceCreation(r *http.Request, _ UserIdentity) (AdminApply, error) {
-	slug, _, err := normalizePublisherPath(r.PathValue("catalog"), "")
+func (s *Server) preparePublisherServiceCreation(r *http.Request, user UserIdentity) (AdminApply, error) {
+	slug, _, err := s.publisherPath(r.Context(), user.ID, r.PathValue("catalog"), "")
 	if err != nil {
 		return nil, err
 	}
@@ -91,7 +93,7 @@ func (s *Server) preparePublisherServiceCreation(r *http.Request, _ UserIdentity
 		if err != nil {
 			return AdminChange{}, err
 		}
-		if err := requirePublisherOperator(ctx, tx, actor.ID); err != nil {
+		if err := requireServiceSponsor(ctx, tx, slug, actor.ID); err != nil {
 			return AdminChange{}, err
 		}
 		account := publisherServiceAccount{Name: strings.ToLower(in.Name), CanRetire: in.CanRetire}
@@ -126,8 +128,8 @@ func issuePublisherCredential(ctx context.Context, tx *sql.Tx, account string) (
 	return credential, err
 }
 
-func preparePublisherServiceChange(r *http.Request, apply func(context.Context, *sql.Tx, UserIdentity, publisherServiceAccount) (AdminChange, error)) (AdminApply, error) {
-	slug, _, err := normalizePublisherPath(r.PathValue("catalog"), "")
+func (s *Server) preparePublisherServiceChange(r *http.Request, user UserIdentity, apply func(context.Context, *sql.Tx, UserIdentity, publisherServiceAccount) (AdminChange, error)) (AdminApply, error) {
+	slug, _, err := s.publisherPath(r.Context(), user.ID, r.PathValue("catalog"), "")
 	if err != nil {
 		return nil, err
 	}
@@ -154,15 +156,23 @@ func preparePublisherServiceChange(r *http.Request, apply func(context.Context, 
 	}, nil
 }
 
-func (s *Server) preparePublisherServiceRotation(r *http.Request, _ UserIdentity) (AdminApply, error) {
-	return preparePublisherServiceChange(r, func(ctx context.Context, tx *sql.Tx, actor UserIdentity, account publisherServiceAccount) (AdminChange, error) {
+func (s *Server) preparePublisherServiceRotation(r *http.Request, user UserIdentity) (AdminApply, error) {
+	return s.preparePublisherServiceChange(r, user, func(ctx context.Context, tx *sql.Tx, actor UserIdentity, account publisherServiceAccount) (AdminChange, error) {
 		if account.DisabledAt != nil {
 			return AdminChange{}, problem(409, "publisher_service_account_disabled", "This service account is disabled.")
 		}
-		if err := requirePublisherOperator(ctx, tx, actor.ID); err != nil {
+		if err := requireServiceSponsor(ctx, tx, r.PathValue("catalog"), actor.ID); err != nil {
 			return AdminChange{}, err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE lpcc.publisher_service_credentials SET expires_at=clock_timestamp()+interval '1 hour'
+		var active int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM lpcc.publisher_service_credentials
+		 WHERE account_id=$1 AND revoked_at IS NULL AND expires_at>clock_timestamp()`, account.ID).Scan(&active); err != nil {
+			return AdminChange{}, err
+		}
+		if active >= maxLivePublisherCredentials {
+			return AdminChange{}, problem(409, "publisher_credential_limit", "Revoke a credential or wait for it to expire before rotating again.")
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE lpcc.publisher_service_credentials SET expires_at=LEAST(expires_at,clock_timestamp()+interval '1 hour')
 		 WHERE account_id=$1 AND revoked_at IS NULL AND expires_at>clock_timestamp()+interval '1 hour'`, account.ID); err != nil {
 			return AdminChange{}, err
 		}
@@ -171,8 +181,8 @@ func (s *Server) preparePublisherServiceRotation(r *http.Request, _ UserIdentity
 	})
 }
 
-func (s *Server) preparePublisherServiceDisable(r *http.Request, _ UserIdentity) (AdminApply, error) {
-	return preparePublisherServiceChange(r, func(ctx context.Context, tx *sql.Tx, _ UserIdentity, account publisherServiceAccount) (AdminChange, error) {
+func (s *Server) preparePublisherServiceDisable(r *http.Request, user UserIdentity) (AdminApply, error) {
+	return s.preparePublisherServiceChange(r, user, func(ctx context.Context, tx *sql.Tx, _ UserIdentity, account publisherServiceAccount) (AdminChange, error) {
 		change := AdminChange{AdminTarget{"publisher_service_account", account.ID, "2"}, account.DisabledAt == nil, 204, nil}
 		if !change.Changed {
 			return change, nil
@@ -182,12 +192,12 @@ func (s *Server) preparePublisherServiceDisable(r *http.Request, _ UserIdentity)
 	})
 }
 
-func (s *Server) preparePublisherCredentialRevocation(r *http.Request, _ UserIdentity) (AdminApply, error) {
+func (s *Server) preparePublisherCredentialRevocation(r *http.Request, user UserIdentity) (AdminApply, error) {
 	id := r.PathValue("credential_id")
 	if !validCredentialID(id) {
 		return nil, problem(404, "publisher_credential_not_found", "Publishing credential not found.")
 	}
-	return preparePublisherServiceChange(r, func(ctx context.Context, tx *sql.Tx, _ UserIdentity, account publisherServiceAccount) (AdminChange, error) {
+	return s.preparePublisherServiceChange(r, user, func(ctx context.Context, tx *sql.Tx, _ UserIdentity, account publisherServiceAccount) (AdminChange, error) {
 		var revoked bool
 		err := tx.QueryRowContext(ctx, `SELECT revoked_at IS NOT NULL FROM lpcc.publisher_service_credentials WHERE credential_id=$1 AND account_id=$2`,
 			id, account.ID).Scan(&revoked)

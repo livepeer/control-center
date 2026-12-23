@@ -93,7 +93,16 @@ func TestPublisherServiceAccountStewardship(t *testing.T) {
 	s := newTestServer(t)
 	adminA(t, s)
 	requireStatus(t, request(t, s, "POST", testPublisherCatalogs, "session-a", map[string]string{"slug": "acme"}), 201)
-	_, credential := addPublisherService(t, s, "session-a", "release", false)
+	account, credential := addPublisherService(t, s, "session-a", "release", false)
+	accounts := serviceCatalog + "/service-accounts"
+	execSQL(t, s.db, `UPDATE auth.users SET banned_until=now()+interval '1 day' WHERE id=$1`, ownerA)
+	requireStatus(t, request(t, s, "GET", serviceCatalog+"/apps", credential.Token, nil), 403)
+	requireStatus(t, request(t, s, "POST", accounts, "session-a", map[string]string{"name": "banned"}), 403)
+	requireStatus(t, request(t, s, "POST", accounts+"/"+account.ID+"/credentials", "session-a", nil), 403)
+	execSQL(t, s.db, `UPDATE auth.users SET is_anonymous=true,banned_until=now()-interval '1 day' WHERE id=$1`, ownerA)
+	requireStatus(t, request(t, s, "GET", serviceCatalog+"/apps", credential.Token, nil), 403)
+	execSQL(t, s.db, `UPDATE auth.users SET is_anonymous=false WHERE id=$1`, ownerA)
+	requireStatus(t, request(t, s, "GET", serviceCatalog+"/apps", credential.Token, nil), 200)
 	requireStatus(t, request(t, s, "POST", publisherInviteAccept, "session-b", publisherInvite(t, s, serviceCatalog, "session-a")), 200)
 	publish := func(name string) *httptest.ResponseRecorder {
 		return request(t, s, "POST", serviceCatalog+"/apps", credential.Token,
@@ -167,4 +176,31 @@ func TestPublisherServiceCredentialExpiresDuringEligibilityCheck(t *testing.T) {
 	if count(t, s, `SELECT count(*) FROM lpcc.app_revisions`) != 0 {
 		t.Fatal("an expired credential wrote a revision after authorization waited")
 	}
+}
+
+func TestPublisherServiceCredentialRotationLimit(t *testing.T) {
+	s := newTestServer(t)
+	requireStatus(t, request(t, s, "POST", testPublisherCatalogs, "session-a", map[string]string{"slug": "acme"}), 201)
+	account, first := addPublisherService(t, s, "session-a", "release", false)
+	credentials := serviceCatalog + "/service-accounts/" + account.ID + "/credentials"
+	rotations := make(chan *httptest.ResponseRecorder, 3)
+	for range 3 {
+		go func() { rotations <- request(t, s, "POST", credentials, "session-a", nil) }()
+	}
+	rejected := 0
+	for range 3 {
+		w := <-rotations
+		if w.Code == 409 {
+			rejected++
+			requireCode(t, w, 409, "publisher_credential_limit")
+		} else {
+			requireStatus(t, w, 201)
+		}
+	}
+	if rejected != 1 {
+		t.Fatalf("expected one rotation to reach the limit, got %d", rejected)
+	}
+	requireStatus(t, request(t, s, "GET", serviceCatalog+"/apps", first.Token, nil), 200)
+	requireStatus(t, request(t, s, "DELETE", credentials+"/"+first.ID, "session-a", nil), 204)
+	requireStatus(t, request(t, s, "POST", credentials, "session-a", nil), 201)
 }
