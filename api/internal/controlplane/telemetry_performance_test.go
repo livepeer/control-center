@@ -1064,9 +1064,11 @@ func TestPerformanceChartsAddUpToTheTotals(t *testing.T) {
 // Past the fleet limit, every read covers only the newest machines and says so.
 func TestFleetPerformanceReadsSayWhenMachinesAreLeftOut(t *testing.T) {
 	s, upstream, _ := performanceFixture(t)
-	for i := range telemetryMaxFleetMachines + 1 {
-		enroll(t, s, ownerA, fmt.Sprintf("%064x", i+1))
-	}
+	// Retired machines may remain visible while waiting for host cleanup.
+	execSQL(t, s.db, `INSERT INTO lpcc.enrollments
+ (node_id,orchestrator_address,enrolled_by_user_id,fingerprint,hostname,install_dir,k3s_version,credential_version,retired_at)
+ SELECT lpad(translate(n::text,'0123456789','abcdefghij'),26,'a'),$1,$2,lpad(to_hex(n),64,'0'),'worker','/opt/livepeer','v1.37.2+k3s1',1,now()
+ FROM generate_series(1,$3) n`, orchA, ownerA, telemetryMaxFleetMachines+1)
 	for path, key := range map[string]string{
 		"/api/machines/telemetry/performance?orchestrator_address=" + orchA:                       "extra_filters[]",
 		"/api/machines/telemetry/events?orchestrator_address=" + orchA:                            "extra_stream_filters",

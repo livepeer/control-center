@@ -3,6 +3,7 @@ package controlplane
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
@@ -13,10 +14,73 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 )
 
+func TestOrchestratorMachineLimit(t *testing.T) {
+	s := newTestServer(t)
+	fingerprint := strings.Repeat("a", 64)
+	existing := enroll(t, s, ownerA, fingerprint)
+	// Fill all but one slot with offline machines that have never acquired a tunnel.
+	for n := 1; n <= 3; n++ {
+		enroll(t, s, ownerA, fmt.Sprintf("%064x", n))
+	}
+
+	register := func(server *Server, fingerprint string) *httptest.ResponseRecorder {
+		token, _, err := server.params.signEnrollment(ownerA, orchA, server.currentTime())
+		if err != nil {
+			t.Error(err)
+			return httptest.NewRecorder()
+		}
+		return request(t, server, http.MethodPost, "/v1/nodes/register", token, registrationBody(ownerA, fingerprint, token))
+	}
+	replica := New(s.db, s.params, s.logger)
+	start := make(chan struct{})
+	results := make(chan *httptest.ResponseRecorder, 2)
+	go func() { <-start; results <- register(s, strings.Repeat("b", 64)) }()
+	go func() { <-start; results <- register(replica, strings.Repeat("c", 64)) }()
+	close(start)
+	a, b := <-results, <-results
+	if a.Code == http.StatusOK {
+		a, b = b, a
+	}
+	requireStatus(t, b, http.StatusOK)
+	requireCode(t, a, http.StatusConflict, "orchestrator_machine_limit")
+	if n := count(t, s, `SELECT count(*) FROM lpcc.machines WHERE orchestrator_address=$1`, orchA); n != 5 {
+		t.Fatalf("orchestrator machine count = %d, want 5", n)
+	}
+	enroll(t, s, ownerB, strings.Repeat("f", 64))
+	retry := register(replica, fingerprint)
+	requireStatus(t, retry, http.StatusOK)
+	if got := credentials(t, retry.Body.Bytes()); got["node_id"] != existing["node_id"] || got["token"] != existing["token"] {
+		t.Fatal("registration retry changed credentials at capacity")
+	}
+
+	if err := s.RetireMachine(t.Context(), existing["node_id"]); err != nil {
+		t.Fatal(err)
+	}
+	requireCode(t, register(replica, strings.Repeat("d", 64)), http.StatusConflict, "orchestrator_machine_limit")
+
+	devParams := s.params
+	devParams.DevelopmentHTTP = true
+	dev := New(s.db, devParams, s.logger)
+	tx, err := s.db.BeginTx(t.Context(), nil)
+	requireNoError(t, err)
+	err = dev.checkOrchestratorMachineCapacity(t.Context(), tx, orchA)
+	requireNoError(t, tx.Rollback())
+	requireNoError(t, err)
+
+	// Match the provider reconciliation result while host cleanup is still pending.
+	execSQL(t, s.db, `INSERT INTO lpcc.machine_states(node_id,state) VALUES($1,'{"cleanup_complete":true}')
+ ON CONFLICT(node_id) DO UPDATE SET state=lpcc.machine_states.state || EXCLUDED.state`, existing["node_id"])
+	requireStatus(t, register(replica, strings.Repeat("d", 64)), http.StatusOK)
+	requireCode(t, register(s, strings.Repeat("e", 64)), http.StatusConflict, "orchestrator_machine_limit")
+}
+
 func TestEnrollmentIssuanceCreatesNoEnrollmentState(t *testing.T) {
 	s := newTestServer(t)
+	now := time.Now()
+	s.now = func() time.Time { return now }
 	seen := map[string]bool{}
 	for range 100 {
+		now = now.Add(s.enrollmentGrantBudget.refillEvery)
 		w := request(t, s, "POST", "/api/bootstrap-token", "session-a", map[string]string{"orchestrator_address": orchA})
 		requireStatus(t, w, 200)
 		var out struct {
@@ -56,18 +120,13 @@ func TestEnrollmentIssuanceCreatesNoEnrollmentState(t *testing.T) {
 
 func TestControlGrantRevocationRolloverAndExpiry(t *testing.T) {
 	s := newTestServer(t)
-	var token string
-	for range 10 {
-		w := request(t, s, "POST", "/api/bootstrap-token", "session-a", map[string]string{"orchestrator_address": orchA})
-		requireStatus(t, w, 200)
-		var out struct {
-			Token string `json:"token"`
-		}
-		_ = json.Unmarshal(w.Body.Bytes(), &out)
-		if token == "" {
-			token = out.Token
-		}
-	}
+	body := map[string]string{"orchestrator_address": orchA}
+	w := request(t, s, "POST", "/api/bootstrap-token", "session-a", body)
+	requireStatus(t, w, 200)
+	var out struct{ Token string }
+	requireNoError(t, json.Unmarshal(w.Body.Bytes(), &out))
+	token := out.Token
+	requireStatus(t, request(t, s, "POST", "/api/bootstrap-token", "session-a", body), 200)
 	for _, table := range []string{"enrollments", "revoked_enrollment_grants", "enrollment_audit", "secret_machines"} {
 		if n := count(t, s, "SELECT count(*) FROM lpcc."+table); n != 0 {
 			t.Fatal("issuance persisted state", table, n)
@@ -228,4 +287,28 @@ func TestRevokedGrantAliasMustNotEnroll(t *testing.T) {
 	requireStatus(t, request(t, s, "POST", "/v1/nodes/register", raw, registrationBody(ownerA, strings.Repeat("9", 64), raw)), 401)
 	w := request(t, s, "POST", "/v1/nodes/register", alias, registrationBody(ownerA, strings.Repeat("9", 64), alias))
 	requireStatus(t, w, 401)
+}
+
+func TestRevokedGrantCannotSpendOrchestratorRegistrationBudget(t *testing.T) {
+	s := newTestServer(t)
+	now := s.currentTime()
+	s.now = func() time.Time { return now }
+	sign := func() string {
+		grant, _, err := s.params.signEnrollment(ownerA, orchA, now)
+		requireNoError(t, err)
+		return grant
+	}
+	revoked, live := sign(), sign()
+	requireStatus(t, request(t, s, "POST", "/api/bootstrap-token/revoke", "session-a", map[string]string{"token": revoked}), 200)
+	register := func(grant string) *httptest.ResponseRecorder {
+		return request(t, s, "POST", "/v1/nodes/register", grant, registrationBody(ownerA, strings.Repeat("9", 64), grant))
+	}
+	for range 10 {
+		requireStatus(t, register(revoked), http.StatusUnauthorized)
+	}
+	requireStatus(t, register(revoked), http.StatusTooManyRequests)
+	for range 10 {
+		requireStatus(t, register(live), http.StatusOK)
+	}
+	requireStatus(t, register(sign()), http.StatusTooManyRequests)
 }

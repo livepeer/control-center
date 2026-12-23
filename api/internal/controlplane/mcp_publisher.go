@@ -35,7 +35,7 @@ func (s *Server) addPublisherTools(server *mcp.Server) {
 		})
 	addUserTool(s, server, "create_publisher_catalog", "Create a publisher catalog with an available slug and join its team.", false,
 		func(ctx context.Context, user string, in catalogCreation) (any, error) {
-			apply, err := prepareCatalogCreation(in.Slug)
+			apply, err := s.prepareCatalogCreation(user, in.Slug)
 			if err != nil {
 				return nil, err
 			}
@@ -85,6 +85,9 @@ func (s *Server) addPublisherTools(server *mcp.Server) {
 			Source   string `json:"source_toml" jsonschema:"TOML definition with explicit public app entries"`
 			Expected string `json:"expected_head_revision_id,omitempty" jsonschema:"Current head revision UUID for an update"`
 		}) (any, error) {
+			if err := s.checkRequestBudget(&s.appDefinitionBudget, user); err != nil {
+				return nil, err
+			}
 			slug, path, err := s.publisherPath(ctx, user, in.Catalog, in.Name)
 			if err != nil {
 				return nil, err
@@ -98,6 +101,9 @@ func (s *Server) addPublisherTools(server *mcp.Server) {
 			Source   string `json:"source_toml" jsonschema:"TOML definition with explicit public app entries"`
 			Expected string `json:"expected_head_revision_id,omitempty" jsonschema:"Current head revision UUID for an update"`
 		}) (any, error) {
+			if err := s.checkRequestBudget(&s.appDefinitionBudget, user); err != nil {
+				return nil, err
+			}
 			slug, path, err := s.publisherPath(ctx, user, in.Catalog, in.Name)
 			if err != nil {
 				return nil, err

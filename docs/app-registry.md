@@ -120,6 +120,8 @@ Use a single URL-encoded path segment for `{name}` in admin routes, such as `acm
 
 Signed-in users can list their catalogs with `GET /api/publisher/catalogs` (`limit`, `after_slug`). Those who belong to an active orchestrator can create one with `POST /api/publisher/catalogs` (`slug`). Catalog members can use `/api/publisher/catalogs/{slug}/apps` for the same app operations and pagination as `/api/admin/apps`, using the unqualified workload key for `{name}`. Publish and retire requests use the same fields shown above. Publisher writes are audited with the signed-in actor.
 
+REST and MCP share rate limits on each API instance. A restart resets them. Each account can burst to two catalog creation attempts with valid slugs (refilling one every 12 minutes) and ten combined app validation or publish attempts (refilling one every two seconds). Each catalog can burst to five authorized publication attempts (refilling one every six seconds). Throttled HTTP requests return `429` with `Retry-After`. MCP tool errors report the delay.
+
 | Publisher team route | Purpose | Body |
 | --- | --- | --- |
 | `GET /api/publisher/catalogs/{slug}/members` | List active members | — |

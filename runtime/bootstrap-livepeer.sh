@@ -140,13 +140,18 @@ authenticate_node() {
       --data-binary @<(printf '%s' "$request") "$api/v1/nodes/register") || die 'registration request failed; check LIVEPEER_API_URL and API availability'
     ENROLLMENT_TOKEN=''
     status=${response##*$'\n'}
+    response=${response%$'\n'*}
     case "$status" in
       200) ;;
       401) die 'registration unauthorized; refresh the enrollment token' ;;
-      409) die 'machine already registered to another account or installation; use the original installation settings' ;;
+      409)
+        if jq -e '.code == "orchestrator_machine_limit"' >/dev/null 2>&1 <<< "$response"; then
+          die 'this orchestrator is at its machine enrollment limit; retry when a slot is available'
+        fi
+        die 'machine already registered to another account or installation; use the original installation settings' ;;
+      429) die 'registration rate limit exceeded; wait before retrying' ;;
       *) die 'registration failed: API did not return HTTP 200' ;;
     esac
-    response=${response%$'\n'*}
     NODE_ID=$(printf '%s' "$response" | jq -er '.node_id | select(type == "string")') || die 'invalid enrollment response: node_id'
     SERVICE_TOKEN=$(printf '%s' "$response" | jq -er '.token | select(type == "string")') || die 'invalid enrollment response: token'
     CONFIG_URL=$(printf '%s' "$response" | jq -er '.config_url | select(type == "string")') || die 'invalid enrollment response: config_url'

@@ -567,14 +567,20 @@ prepare_installation
         self.assertNotIn('header.payload.signature', result.stdout + result.stderr)
 
     def test_registration_errors_distinguish_credentials_from_conflicts(self):
-        for status, expected in [(401, 'refresh the enrollment token'), (409, 'already registered'), (503, 'HTTP 200')]:
+        for status, body, expected in [
+            (401, b'private-error-body', 'refresh the enrollment token'),
+            (409, b'private-error-body', 'already registered'),
+            (409, b'{"code":"orchestrator_machine_limit","error":"private-error-body"}', 'orchestrator is at its machine enrollment limit'),
+            (429, b'private-error-body', 'registration rate limit exceeded'),
+            (503, b'private-error-body', 'HTTP 200'),
+        ]:
             class Rejection(http.server.BaseHTTPRequestHandler):
                 def log_message(self, *args):
                     pass
                 def do_POST(self):
                     self.send_response(status)
                     self.end_headers()
-                    self.wfile.write(b'private-error-body')
+                    self.wfile.write(body)
             with serve(Rejection) as url:
                 result = self.shell('''INSTALL_DIR="$1"
 LIVEPEER_API_URL="$2"

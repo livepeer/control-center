@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 	"uuid"
 
 	"github.com/livepeer/control-center/api/internal/controlplane/machineapps"
@@ -18,6 +19,8 @@ const testPublisherCatalogs = "/api/publisher/catalogs"
 
 func TestPublisherCatalogLimitIncludesJoinedCatalogs(t *testing.T) {
 	s := newTestServer(t)
+	now := time.Now()
+	s.now = func() time.Time { return now }
 	adminA(t, s)
 	create := func(session, slug string) *httptest.ResponseRecorder {
 		return request(t, s, "POST", testPublisherCatalogs, session, map[string]string{"slug": slug})
@@ -46,6 +49,7 @@ func TestPublisherCatalogLimitIncludesJoinedCatalogs(t *testing.T) {
 	}
 	requireStatus(t, accepted, 200)
 	requireCode(t, denied, 409, "publisher_catalog_limit")
+	now = now.Add(12 * time.Minute)
 	requireCode(t, create("session-a", "extra"), 409, "publisher_catalog_limit")
 	if n := count(t, s, `SELECT count(*) FROM lpcc.publisher_catalogs WHERE slug='extra'`); n != 0 {
 		t.Fatal("a denied creation reserved the slug")
@@ -126,6 +130,8 @@ func TestPublisherCatalogListing(t *testing.T) {
 
 func TestPublisherCatalogOwnership(t *testing.T) {
 	s := newTestServer(t)
+	now := time.Now()
+	s.now = func() time.Time { return now }
 	adminA(t, s)
 	failedBefore := count(t, s, `SELECT count(*) FROM lpcc.admin_audit_events WHERE outcome='failure'`)
 	create := func(session, slug string) *httptest.ResponseRecorder {
@@ -170,6 +176,7 @@ func TestPublisherCatalogOwnership(t *testing.T) {
 	if count(t, s, `SELECT count(*) FROM lpcc.app_revisions`) != 0 || count(t, s, `SELECT count(*) FROM lpcc.apps`) != 0 {
 		t.Fatal("invalid publication persisted catalog data")
 	}
+	now = now.Add(time.Minute)
 	requireStatus(t, publish(acme+"/validate", "session-b", source), 403)
 	requireStatus(t, publish(acme, "session-b", source), 403)
 	preview := publish(acme+"/validate", "session-a", source)

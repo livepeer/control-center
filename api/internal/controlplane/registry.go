@@ -127,16 +127,26 @@ func registryCatalog(r *http.Request, selected string) (slug string, admin bool,
 	return strings.ToLower(selected), true, nil
 }
 
+func (s *Server) validatePublisherApp(w http.ResponseWriter, r *http.Request) {
+	user, err := s.user(r.Context(), bearer(r))
+	if err != nil {
+		s.respondError(w, err)
+		return
+	}
+	s.validateApp(w, r, user)
+}
+
 func (s *Server) validateApp(w http.ResponseWriter, r *http.Request, user UserIdentity) {
+	if err := s.checkRequestBudget(&s.appDefinitionBudget, user.ID); err != nil {
+		s.respondError(w, err)
+		return
+	}
 	var input registryDraft
 	if err := registryInput(r, &input); err != nil {
 		s.respondError(w, err)
 		return
 	}
-	slug, admin, err := registryCatalog(r, input.Catalog)
-	if err == nil && admin {
-		err = requireCatalogWriter(r.Context(), s.db, slug, user.ID, true)
-	}
+	slug, _, err := s.authorizeRegistryWrite(r, user, input.Catalog)
 	if err != nil {
 		s.respondError(w, err)
 		return
@@ -209,6 +219,9 @@ func (s *Server) authorizeRegistryWrite(r *http.Request, user UserIdentity, sele
 }
 
 func (s *Server) preparePublication(r *http.Request, user UserIdentity) (AdminApply, error) {
+	if err := s.checkRequestBudget(&s.appDefinitionBudget, user.ID); err != nil {
+		return nil, err
+	}
 	var input registryDraft
 	if err := registryInput(r, &input); err != nil {
 		return nil, err
@@ -254,6 +267,9 @@ func (s *Server) prepareRegistryPublication(ctx context.Context, slug, name, sou
 			return AdminChange{}, err
 		}
 		if err := requirePublisherOperator(ctx, tx, u.ID); err != nil {
+			return AdminChange{}, err
+		}
+		if err := s.checkRequestBudget(&s.publicationBudget, slug); err != nil {
 			return AdminChange{}, err
 		}
 		return s.publishRevision(ctx, tx, u, appPath, slug, d, source, expected, create, b)

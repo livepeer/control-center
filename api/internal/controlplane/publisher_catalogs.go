@@ -37,21 +37,24 @@ type publisherCatalog struct {
 	Slug string `json:"slug"`
 }
 
-func (s *Server) prepareCreateCatalog(r *http.Request, _ UserIdentity) (AdminApply, error) {
+func (s *Server) prepareCreateCatalog(r *http.Request, user UserIdentity) (AdminApply, error) {
 	var in catalogCreation
-	if err := registryInput(r, &in); err != nil {
+	if err := boundedInput(r, &in, 4096); err != nil {
 		return nil, err
 	}
-	return prepareCatalogCreation(in.Slug)
+	return s.prepareCatalogCreation(user.ID, in.Slug)
 }
 
 type catalogCreation struct {
 	Slug string `json:"slug" jsonschema:"Available catalog slug"`
 }
 
-func prepareCatalogCreation(slug string) (AdminApply, error) {
+func (s *Server) prepareCatalogCreation(user, slug string) (AdminApply, error) {
 	if !catalogSlugPattern.MatchString(slug) {
 		return nil, problem(400, "invalid_catalog_slug", "Use 1 to 63 letters, digits, periods, underscores, or hyphens, starting with a letter or digit.")
+	}
+	if err := s.checkRequestBudget(&s.catalogCreationBudget, user); err != nil {
+		return nil, err
 	}
 	return func(ctx context.Context, tx *sql.Tx, user UserIdentity) (AdminChange, error) {
 		if err := requirePublisherOperator(ctx, tx, user.ID); err != nil {

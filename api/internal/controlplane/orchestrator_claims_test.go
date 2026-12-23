@@ -5,6 +5,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -137,6 +139,53 @@ func TestConcurrentOrchestratorClaims(t *testing.T) {
 	if seen[201] != 1 || seen[409] != 1 {
 		t.Fatal(seen)
 	}
+}
+
+func TestActiveOrchestratorLimit(t *testing.T) {
+	s := newTestServer(t)
+	execSQL(t, s.db, `INSERT INTO lpcc.orchestrators(address,claimed_by_user_id)
+ SELECT '0x'||lpad(to_hex(n),40,'0'),$1 FROM generate_series(1,97) n`, ownerA)
+
+	claim := func(server *Server, address string) *httptest.ResponseRecorder {
+		return request(t, server, http.MethodPost, "/api/orchestrators", "session-a", map[string]string{"address": address})
+	}
+	addrA := "0x" + strings.Repeat("a", 40)
+	addrB := "0x" + strings.Repeat("b", 40)
+	replica := New(s.db, s.params, s.logger)
+	start := make(chan struct{})
+	results := make(chan *httptest.ResponseRecorder, 2)
+	go func() { <-start; results <- claim(s, addrA) }()
+	go func() { <-start; results <- claim(replica, addrB) }()
+	close(start)
+	a, b := <-results, <-results
+	if a.Code == http.StatusCreated {
+		a, b = b, a
+	}
+	requireStatus(t, b, http.StatusCreated)
+	requireCode(t, a, http.StatusConflict, "orchestrator_limit")
+	if n := count(t, s, `SELECT count(*) FROM lpcc.orchestrators`); n != 100 {
+		t.Fatalf("orchestrator count = %d, want 100", n)
+	}
+	var admitted operatorOrchestrator
+	requireNoError(t, json.Unmarshal(b.Body.Bytes(), &admitted))
+	if admitted.Address == addrA {
+		addrA = addrB
+	}
+
+	retire := request(t, s, http.MethodPost, "/api/orchestrators/"+orchA+"/retirement", "session-a", map[string]string{"mode": "immediate", "reason": "Release capacity"})
+	requireStatus(t, retire, http.StatusOK)
+	requireStatus(t, claim(replica, addrA), http.StatusCreated)
+	if n := count(t, s, `SELECT count(*) FROM lpcc.orchestrators WHERE retirement_requested_at IS NULL`); n != 100 {
+		t.Fatalf("active orchestrator count = %d, want 100", n)
+	}
+
+	s.params.Mode = "onchain"
+	s.activeCheck = func(context.Context, string) (bool, error) {
+		t.Fatal("attempted onchain activity check even though all orchestrator slots are occupied")
+		return false, nil
+	}
+	requireCode(t, request(t, s, http.MethodPost, "/api/orchestrators/challenge", "session-a",
+		map[string]string{"address": "0x" + strings.Repeat("f", 40)}), http.StatusConflict, "orchestrator_limit")
 }
 
 func TestBootstrapRequiresCurrentOnchainActivity(t *testing.T) {

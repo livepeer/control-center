@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/livepeer/control-center/schema"
@@ -14,6 +15,7 @@ type apiProblem struct {
 	status          int
 	reason, message string
 	fields          []schema.FieldError
+	retryAfter      int
 }
 
 func (e *apiProblem) Error() string { return e.reason }
@@ -35,6 +37,9 @@ func (s *Server) respondError(w http.ResponseWriter, err error) {
 		s.logLimited("control plane operation failed", "request.failure", "", err)
 	}
 	p := errorDetails(err)
+	if p.retryAfter > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(p.retryAfter))
+	}
 	respond(w, p.status, struct {
 		Error  string              `json:"error"`
 		Code   string              `json:"code"`
@@ -213,7 +218,8 @@ func (s *Server) auditedMutation(action AdminAction, adminOnly bool, prepare fun
 			return
 		}
 		reject := func(target AdminTarget, err error) {
-			if adminOnly && errorDetails(err).status != http.StatusForbidden {
+			status := errorDetails(err).status
+			if adminOnly && status != http.StatusForbidden && status != http.StatusTooManyRequests {
 				s.failedAdmin(r.Context(), user, action, target, err)
 			} else {
 				s.denied(action, user.ID, err)

@@ -79,6 +79,9 @@ type Server struct {
 	fleetRefreshWake chan struct{}
 	configPass       passTimer
 	activeCheck      func(context.Context, string) (bool, error)
+
+	grantRegistrationBudget, registrationBudget, enrollmentGrantBudget requestBudget
+	catalogCreationBudget, appDefinitionBudget, publicationBudget      requestBudget
 }
 
 func New(db *sql.DB, p Params, logger *slog.Logger) *Server {
@@ -89,6 +92,12 @@ func New(db *sql.DB, p Params, logger *slog.Logger) *Server {
 	}}
 	s.telemetryReads = newTelemetryReader(s.telemetry.transport)
 	s.mcp = newMCPState()
+	s.enrollmentGrantBudget = requestBudget{refillEvery: 12 * time.Second, burst: 5}
+	s.registrationBudget = requestBudget{refillEvery: 30 * time.Second, burst: 10}
+	s.grantRegistrationBudget = requestBudget{refillEvery: 30 * time.Second, burst: 10}
+	s.catalogCreationBudget = requestBudget{refillEvery: 12 * time.Minute, burst: 2}
+	s.appDefinitionBudget = requestBudget{refillEvery: 2 * time.Second, burst: 10}
+	s.publicationBudget = requestBudget{refillEvery: 6 * time.Second, burst: 5}
 	// Use the enclosing request's deadline for telemetry queries.
 	s.mcp.backend = &http.Client{CheckRedirect: s.client.CheckRedirect}
 	s.mcpTelemetry = newMCPTelemetrySigner(p)
@@ -194,8 +203,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET "+publisherCatalogs, s.publisherRead(s.listPublisherCatalogs))
 	mux.HandleFunc("POST "+publisherCatalogs, s.auditedMutation("catalog.create", false, s.prepareCreateCatalog))
 	mux.HandleFunc("GET "+publisherApps, s.publisherRead(s.listApps))
-	mux.HandleFunc("POST "+publisherApps+"/validate", s.publisherRead(s.validateApp))
-	mux.HandleFunc("POST "+publisherApps+"/{name}/validate", s.publisherRead(s.validateApp))
+	mux.HandleFunc("POST "+publisherApps+"/validate", s.validatePublisherApp)
+	mux.HandleFunc("POST "+publisherApps+"/{name}/validate", s.validatePublisherApp)
 	mux.HandleFunc("POST "+publisherApps, s.auditedMutation("app.create", false, s.preparePublication))
 	mux.HandleFunc("GET "+publisherApps+"/{name}", s.publisherRead(s.inspectApp))
 	mux.HandleFunc("GET "+publisherApps+"/{name}/revisions/{revision_id}", s.publisherRead(s.inspectAppRevision))
@@ -248,6 +257,9 @@ func (s *Server) operatorConfig(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) bootstrapToken(w http.ResponseWriter, r *http.Request) {
 	owner, err := s.user(r.Context(), bearer(r))
+	if err == nil {
+		err = s.checkRequestBudget(&s.enrollmentGrantBudget, owner.ID)
+	}
 	if err != nil {
 		s.grantsRejected.Add(1)
 		s.respondError(w, err)
@@ -347,10 +359,32 @@ func validMachine(m Machine) bool {
 	return versionPattern.MatchString(m.K3sVersion)
 }
 
+const orchestratorMachineLimit = 5
+
+func (s *Server) checkOrchestratorMachineCapacity(ctx context.Context, tx *sql.Tx, address string) error {
+	// New enrollments for one orchestrator share this lock across replicas. In
+	// READ COMMITTED the separate count sees enrollments committed while waiting.
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,17243))`, address); err != nil {
+		return err
+	}
+	var used int
+	err := tx.QueryRowContext(ctx, `SELECT count(*) FROM lpcc.enrollments e
+ LEFT JOIN lpcc.machine_states s USING(node_id)
+ WHERE e.orchestrator_address=$1 AND (e.retired_at IS NULL OR (NOT $2 AND s.state->>'cleanup_complete' IS DISTINCT FROM 'true'))`, address, s.params.DevelopmentHTTP).Scan(&used)
+	if err == nil && used >= orchestratorMachineLimit {
+		return problem(http.StatusConflict, "orchestrator_machine_limit", "This orchestrator is at its machine enrollment limit.")
+	}
+	return err
+}
+
 func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 	grant, err := s.params.enrollmentGrant(bearer(r), s.currentTime(), false)
 	if err != nil {
 		fail(w, 401, err.Error())
+		return
+	}
+	if err = s.checkRequestBudget(&s.grantRegistrationBudget, grant.ID); err != nil {
+		s.respondError(w, err)
 		return
 	}
 	var m Machine
@@ -381,13 +415,17 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		fail(w, 403, "runtime key proof required")
 		return
 	}
-	tx, err := s.db.BeginTx(r.Context(), nil)
+	tx, err := s.db.BeginTx(r.Context(), &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		s.databaseError(w, err)
 		return
 	}
 	defer tx.Rollback()
 	if err = s.acceptEnrollmentGrant(r.Context(), tx, grant); err != nil {
+		s.respondError(w, err)
+		return
+	}
+	if err = s.checkRequestBudget(&s.registrationBudget, owner); err != nil {
 		s.respondError(w, err)
 		return
 	}
@@ -407,6 +445,12 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.databaseError(w, err)
 		return
+	}
+	if m.NodeID == newNodeID {
+		if err = s.checkOrchestratorMachineCapacity(r.Context(), tx, owner); err != nil {
+			s.respondError(w, err)
+			return
+		}
 	}
 	// A random collision with a retained node must fail, never reuse cleanup state.
 	if err = tx.QueryRowContext(r.Context(), `INSERT INTO lpcc.enrollments(node_id,orchestrator_address,enrolled_by_user_id,fingerprint,hostname,install_dir,k3s_version,credential_version) VALUES($1,$2,$3,$4,$5,$6,$7,$8)
