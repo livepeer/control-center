@@ -15,7 +15,7 @@ const session = {
 const details = { authorization_id: request, redirect_uri: 'https://grafana.test/login/generic_oauth', scope: 'openid email',
   client: { id: 'client-1', name: 'Grafana', uri: '', logo_uri: '' }, user: { id: user, email: session.user.email } }
 const cors = { 'Access-Control-Allow-Origin': '*' }
-const mcp = { url: 'https://controlcenter-api.livepeer.live/mcp', client_id: '0a1b2c3d-mcp', telemetry_enabled: true, publisher_enabled: true }
+const mcp = { url: 'https://controlcenter-api.livepeer.live/mcp', client_id: '0a1b2c3d-mcp', telemetry_enabled: true }
 
 // consent opens the page another app sends a person to. answers gives the
 // sign-in service's reply to each request about it; calls records them.

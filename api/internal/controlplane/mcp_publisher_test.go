@@ -4,13 +4,13 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
-	"uuid"
 
 	"github.com/golang-jwt/jwt/v5"
 )
 
-func TestMCPPublisherLifecycle(t *testing.T) {
+func TestMCPPublisherLifecycleWithExistingConnection(t *testing.T) {
 	s := newTestServer(t)
+	requireNoError(t, rollbackMigrationsThrough(t.Context(), s.db, 23))
 	adminA(t, s)
 	execSQL(t, s.db, `DELETE FROM lpcc.orchestrator_memberships WHERE user_id=$1`, ownerB)
 
@@ -22,14 +22,15 @@ func TestMCPPublisherLifecycle(t *testing.T) {
 	p.TelemetryEnabled = false
 	server := New(s.db, p, s.logger)
 	requireNoError(t, server.ConfigureMCP(t.Context()))
-	handler := server.PublicHandler()
 	token := func(user string) string {
 		return auth.token(t, "key-1", auth.key("key-1"), jwt.MapClaims{
 			"sub": user, "aud": server.mcpURL(), "client_id": operatorTestClient,
 			"session_id": mcpTestSession(t, s, user, operatorTestClient),
 		})
 	}
+	// Keep the access tokens and OAuth sessions issued before the upgrade.
 	admin, publisher := token(ownerA), token(ownerB)
+	handler := server.PublicHandler()
 	call := func(session, name string, args map[string]any, wantError string) json.RawMessage {
 		t.Helper()
 		body := mcpRPCBody(t, "tools/call", map[string]any{"name": name, "arguments": args})
@@ -56,6 +57,12 @@ func TestMCPPublisherLifecycle(t *testing.T) {
 			t.Fatalf("missing %s in %s", want, body)
 		}
 	}
+	check(call(admin, "list_orchestrators", nil, ""), orchA)
+	requireNoError(t, Migrate(t.Context(), s.db))
+	server = New(s.db, p, s.logger)
+	requireNoError(t, server.ConfigureMCP(t.Context()))
+	handler = server.PublicHandler()
+
 	call(publisher, "create_publisher_catalog", map[string]any{"slug": "Acme"}, "publisher_orchestrator_required")
 	execSQL(t, s.db, `INSERT INTO lpcc.orchestrator_memberships(user_id,orchestrator_address) VALUES($1,$2)`, ownerB, orchB)
 	call(publisher, "create_publisher_catalog", map[string]any{"slug": "Acme"}, "")
@@ -131,31 +138,5 @@ func TestMCPPublisherLifecycle(t *testing.T) {
 		if total != 1 {
 			t.Fatalf("%s recorded %d successful publisher audit events", action, total)
 		}
-	}
-}
-
-func TestMCPPublisherToolsRequireNewOAuthClient(t *testing.T) {
-	s := newTestServer(t)
-	requireNoError(t, rollbackMigrationsThrough(t.Context(), s.db, 23))
-	s.params.PublicAPIURL = "https://api.example"
-	s.params.ControlCenterMCPOAuthClientID = operatorTestClient
-	execSQL(t, s.db, `INSERT INTO lpcc.operator_mcp_oauth(client_id,resource) VALUES($1,$2)`,
-		operatorTestClient, s.mcpURL())
-	execSQL(t, s.db, `CREATE TABLE auth.oauth_clients(id uuid PRIMARY KEY)`)
-	execSQL(t, s.db, `INSERT INTO auth.oauth_clients(id) VALUES($1)`, mcpClient)
-	requireNoError(t, Migrate(t.Context(), s.db))
-	requireNoError(t, s.ConfigureMCP(t.Context()))
-	if s.mcp.publisherTools {
-		t.Fatal("the previously configured client gained publisher access")
-	}
-	s.params.ControlCenterMCPOAuthClientID = mcpClient
-	requireNoError(t, s.ConfigureMCP(t.Context()))
-	if s.mcp.publisherTools {
-		t.Fatal("a previously registered inactive client gained publisher access")
-	}
-	s.params.ControlCenterMCPOAuthClientID = uuid.New().String()
-	requireNoError(t, s.ConfigureMCP(t.Context()))
-	if !s.mcp.publisherTools {
-		t.Fatal("the new OAuth client cannot access publisher tools")
 	}
 }

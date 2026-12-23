@@ -2,8 +2,9 @@
 
 Open **Connect to MCP** in the console for the MCP address
 and OAuth client ID. Connect to `<API address>/mcp` and sign in once to check
-machine status, query metrics and logs, and manage app policy. You can
-publish apps when the connection includes publisher tools.
+machine status, query metrics and logs, manage app policy, and publish apps.
+Existing connections can use publisher tools with the signed-in account’s
+catalog permissions.
 
 If you previously added separate metrics or logs connections, replace them
 with the unified address and sign in using the client ID shown in the console.

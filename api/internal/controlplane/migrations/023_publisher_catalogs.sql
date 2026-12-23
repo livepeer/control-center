@@ -26,18 +26,6 @@ CREATE TABLE lpcc.publisher_invitation_acceptances (
 );
 ALTER TABLE lpcc.publisher_invitation_acceptances ENABLE ROW LEVEL SECURITY;
 
--- Existing MCP grants did not include publisher access. A newly registered
--- OAuth client keeps the expanded grant separate from the prior client.
-CREATE TABLE lpcc.publisher_mcp_prior_clients (client_id TEXT PRIMARY KEY);
-ALTER TABLE lpcc.publisher_mcp_prior_clients ENABLE ROW LEVEL SECURITY;
-INSERT INTO lpcc.publisher_mcp_prior_clients SELECT client_id FROM lpcc.operator_mcp_oauth;
-DO $$ BEGIN
- IF to_regclass('auth.oauth_clients') IS NOT NULL THEN
-  INSERT INTO lpcc.publisher_mcp_prior_clients
-  SELECT id::text FROM auth.oauth_clients ON CONFLICT DO NOTHING;
- END IF;
-END $$;
-
 CREATE FUNCTION lpcc.publisher_catalog_prefixes(definition BYTEA) RETURNS SETOF TEXT
 LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
  SELECT CASE WHEN strpos(app->>'name','/')>0 AND prefix ~ '^[a-z0-9][a-z0-9._-]{0,62}$' THEN prefix END
@@ -51,13 +39,13 @@ LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
  FROM lpcc.publisher_catalog_prefixes(definition) AS prefix
 $$;
 
-REVOKE ALL ON lpcc.publisher_catalogs,lpcc.publisher_memberships,lpcc.publisher_invitation_acceptances,lpcc.publisher_mcp_prior_clients FROM PUBLIC;
+REVOKE ALL ON lpcc.publisher_catalogs,lpcc.publisher_memberships,lpcc.publisher_invitation_acceptances FROM PUBLIC;
 REVOKE ALL ON FUNCTION lpcc.publisher_catalog_prefixes(BYTEA),lpcc.publisher_catalog_slug(BYTEA) FROM PUBLIC;
 DO $$ DECLARE browser_role TEXT;
 BEGIN
  FOREACH browser_role IN ARRAY ARRAY['anon','authenticated'] LOOP
   IF EXISTS(SELECT FROM pg_roles WHERE rolname=browser_role) THEN
-   EXECUTE format('REVOKE ALL ON lpcc.publisher_catalogs,lpcc.publisher_memberships,lpcc.publisher_invitation_acceptances,lpcc.publisher_mcp_prior_clients FROM %I',browser_role);
+   EXECUTE format('REVOKE ALL ON lpcc.publisher_catalogs,lpcc.publisher_memberships,lpcc.publisher_invitation_acceptances FROM %I',browser_role);
    EXECUTE format('REVOKE ALL ON FUNCTION lpcc.publisher_catalog_prefixes(BYTEA),lpcc.publisher_catalog_slug(BYTEA) FROM %I',browser_role);
   END IF;
  END LOOP;
@@ -142,4 +130,4 @@ ALTER TABLE lpcc.apps
  ADD CONSTRAINT apps_name_check CHECK(name ~ '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$'),
  ADD CONSTRAINT app_head_same_app FOREIGN KEY(name,head_revision_id) REFERENCES lpcc.app_revisions(app_name,revision_id);
 DROP FUNCTION lpcc.publisher_catalog_slug(BYTEA),lpcc.publisher_catalog_prefixes(BYTEA);
-DROP TABLE lpcc.publisher_mcp_prior_clients,lpcc.publisher_invitation_acceptances,lpcc.publisher_memberships,lpcc.publisher_catalogs;
+DROP TABLE lpcc.publisher_invitation_acceptances,lpcc.publisher_memberships,lpcc.publisher_catalogs;

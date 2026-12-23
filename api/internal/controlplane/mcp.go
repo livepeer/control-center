@@ -33,17 +33,13 @@ func (s *Server) mcpURL() string {
 // this deployment's OAuth client to its public MCP resource.
 func (s *Server) ConfigureMCP(ctx context.Context) error {
 	if s.params.ControlCenterMCPOAuthClientID == "" {
-		s.mcp.publisherTools = false
 		_, err := s.db.ExecContext(ctx, `DELETE FROM lpcc.operator_mcp_oauth WHERE singleton`)
 		return err
 	}
-	return s.db.QueryRowContext(ctx, `WITH configured AS (
- INSERT INTO lpcc.operator_mcp_oauth(singleton,client_id,resource)
- VALUES(true,$1,$2) ON CONFLICT(singleton) DO UPDATE SET client_id=EXCLUDED.client_id,resource=EXCLUDED.resource
- RETURNING client_id
- )
- SELECT NOT EXISTS(SELECT FROM configured JOIN lpcc.publisher_mcp_prior_clients USING(client_id))`,
-		s.params.ControlCenterMCPOAuthClientID, s.mcpURL()).Scan(&s.mcp.publisherTools)
+	_, err := s.db.ExecContext(ctx, `INSERT INTO lpcc.operator_mcp_oauth(singleton,client_id,resource)
+ VALUES(true,$1,$2) ON CONFLICT(singleton) DO UPDATE SET client_id=EXCLUDED.client_id,resource=EXCLUDED.resource`,
+		s.params.ControlCenterMCPOAuthClientID, s.mcpURL())
+	return err
 }
 
 func (s *Server) mcpMetadata(w http.ResponseWriter, _ *http.Request) {
@@ -292,9 +288,7 @@ func (s *Server) mcpServer() *mcp.Server {
 				Denied: in.Denied, Expected: in.ExpectedGeneration,
 			})
 		})
-	if s.mcp.publisherTools {
-		s.addPublisherTools(server)
-	}
+	s.addPublisherTools(server)
 	if s.params.TelemetryEnabled {
 		server.AddReceivingMiddleware(s.mcpTelemetryTools)
 	}

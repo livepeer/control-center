@@ -120,7 +120,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/config", func(w http.ResponseWriter, r *http.Request) {
 		settings := map[string]any{"supabase_url": s.params.SupabaseURL, "supabase_publishable_key": s.params.SupabasePublishableKey}
 		if clientID := s.params.ControlCenterMCPOAuthClientID; clientID != "" {
-			settings["mcp"] = map[string]any{"url": s.mcpURL(), "client_id": clientID, "telemetry_enabled": s.params.TelemetryEnabled, "publisher_enabled": s.mcp.publisherTools}
+			settings["mcp"] = map[string]any{"url": s.mcpURL(), "client_id": clientID, "telemetry_enabled": s.params.TelemetryEnabled}
 		}
 		respond(w, 200, settings)
 	})

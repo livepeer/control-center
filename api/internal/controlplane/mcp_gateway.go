@@ -76,7 +76,6 @@ var mcpResults = []string{"forwarded", "unauthorized", "forbidden", "rate_limite
 // mcpState holds what the gateway keeps between requests: Auth's
 // signing keys, each person's budget and the counters in /metrics.
 type mcpState struct {
-	publisherTools bool // Set during ConfigureMCP, before serving requests.
 	// clock is the time, which a test can hold still.
 	clock   func() time.Time
 	backend *http.Client

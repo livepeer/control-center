@@ -2,9 +2,9 @@
 const callbackPort = 3118
 const serverName = 'livepeer-control-center'
 
-export type MCPConfig = { url: string; client_id: string; telemetry_enabled: boolean; publisher_enabled: boolean }
+export type MCPConfig = { url: string; client_id: string; telemetry_enabled: boolean }
 
-export function MCPAccess({ url: address, client_id: client, telemetry_enabled: telemetry, publisher_enabled: publisher }: MCPConfig) {
+export function MCPAccess({ url: address, client_id: client, telemetry_enabled: telemetry }: MCPConfig) {
   const claudeCommand = `claude mcp add --transport http --client-id ${client} --callback-port ${callbackPort} ${serverName} ${address}`
   const codexOAuth = `-c mcp_oauth_callback_port=${callbackPort} -c 'mcp_oauth_callback_url="http://127.0.0.1:${callbackPort}/callback"'`
   const codexCommand = `codex ${codexOAuth} mcp add ${serverName} --url ${address} --oauth-client-id ${client}`
@@ -14,7 +14,7 @@ export function MCPAccess({ url: address, client_id: client, telemetry_enabled: 
   return <details className="machine-panel mcp-panel">
     <summary>Connect to MCP</summary>
     <div className="mcp-body">
-      <p>{telemetry ? 'Use one sign-in to check machine status, query metrics and logs, and manage app policy.' : 'Use one sign-in to check machine status and manage app policy.'}{publisher && ' You can also manage publisher catalogs and app revisions.'}</p>
+      <p>{telemetry ? 'Use one sign-in to check machine status, query metrics and logs, and manage app policy.' : 'Use one sign-in to check machine status and manage app policy.'} You can also manage publisher catalogs and app revisions.</p>
       <dl className="mcp-values">
         <div><dt>MCP address</dt><dd><code>{address}</code></dd></div>
         <div><dt>OAuth client ID</dt><dd><code>{client}</code></dd></div>
