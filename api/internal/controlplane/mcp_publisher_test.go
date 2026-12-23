@@ -20,6 +20,7 @@ func TestMCPPublisherLifecycle(t *testing.T) {
 	p.ControlCenterMCPOAuthClientID = operatorTestClient
 	p.TelemetryEnabled = false
 	server := New(s.db, p, s.logger)
+	requireNoError(t, server.ConfigureMCP(t.Context()))
 	handler := server.PublicHandler()
 	token := func(user string) string {
 		return auth.token(t, "key-1", auth.key("key-1"), jwt.MapClaims{
@@ -71,6 +72,9 @@ func TestMCPPublisherLifecycle(t *testing.T) {
 		"catalog": "acme", "source_toml": publisherFixture(t, "Music", "other/visual"),
 	}, "apps[0].name")
 	check(call(publisher, "validate_publisher_app", args, ""), `"name":"acme/visual"`)
+	large := source + "\n#"
+	large += strings.Repeat("<", (256<<10)-len(large))
+	check(call(publisher, "validate_publisher_app", map[string]any{"catalog": "acme", "source_toml": large}, ""), `"name":"acme/visual"`)
 
 	readChange := func(data json.RawMessage) CatalogRevision {
 		t.Helper()
@@ -124,5 +128,24 @@ func TestMCPPublisherLifecycle(t *testing.T) {
 		if total != 1 {
 			t.Fatalf("%s recorded %d successful publisher audit events", action, total)
 		}
+	}
+}
+
+func TestMCPPublisherToolsRequireNewOAuthClient(t *testing.T) {
+	s := newTestServer(t)
+	requireNoError(t, rollbackMigrationsThrough(t.Context(), s.db, 23))
+	s.params.PublicAPIURL = "https://api.example"
+	s.params.ControlCenterMCPOAuthClientID = operatorTestClient
+	execSQL(t, s.db, `INSERT INTO lpcc.operator_mcp_oauth(client_id,resource) VALUES($1,$2)`,
+		operatorTestClient, s.mcpURL())
+	requireNoError(t, Migrate(t.Context(), s.db))
+	requireNoError(t, s.ConfigureMCP(t.Context()))
+	if s.mcp.publisherTools {
+		t.Fatal("the previously configured client gained publisher access")
+	}
+	s.params.ControlCenterMCPOAuthClientID = mcpClient
+	requireNoError(t, s.ConfigureMCP(t.Context()))
+	if !s.mcp.publisherTools {
+		t.Fatal("the new OAuth client cannot access publisher tools")
 	}
 }

@@ -22,6 +22,7 @@ const (
 	mcpPath         = "/mcp"
 	mcpMetadataRoot = "/.well-known/oauth-protected-resource"
 	mcpMetadataPath = mcpMetadataRoot + mcpPath
+	mcpRequestLimit = 2 << 20
 )
 
 func (s *Server) mcpURL() string {
@@ -32,13 +33,17 @@ func (s *Server) mcpURL() string {
 // this deployment's OAuth client to its public MCP resource.
 func (s *Server) ConfigureMCP(ctx context.Context) error {
 	if s.params.ControlCenterMCPOAuthClientID == "" {
+		s.mcp.publisherTools = false
 		_, err := s.db.ExecContext(ctx, `DELETE FROM lpcc.operator_mcp_oauth WHERE singleton`)
 		return err
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO lpcc.operator_mcp_oauth(singleton,client_id,resource)
- VALUES(true,$1,$2) ON CONFLICT(singleton) DO UPDATE SET client_id=EXCLUDED.client_id,resource=EXCLUDED.resource`,
-		s.params.ControlCenterMCPOAuthClientID, s.mcpURL())
-	return err
+	return s.db.QueryRowContext(ctx, `WITH configured AS (
+ INSERT INTO lpcc.operator_mcp_oauth(singleton,client_id,resource)
+ VALUES(true,$1,$2) ON CONFLICT(singleton) DO UPDATE SET client_id=EXCLUDED.client_id,resource=EXCLUDED.resource
+ RETURNING client_id
+ )
+ SELECT NOT EXISTS(SELECT FROM configured JOIN lpcc.publisher_mcp_prior_clients USING(client_id))`,
+		s.params.ControlCenterMCPOAuthClientID, s.mcpURL()).Scan(&s.mcp.publisherTools)
 }
 
 func (s *Server) mcpMetadata(w http.ResponseWriter, _ *http.Request) {
@@ -129,7 +134,7 @@ func (s *Server) mcpHandler() http.Handler {
 	transport := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{
 		Stateless:                  true,
 		JSONResponse:               true,
-		MaxRequestBodyBytes:        mcpMaxBody,
+		MaxRequestBodyBytes:        mcpRequestLimit,
 		DisableLocalhostProtection: true, // The host check below also allows the configured HTTPS proxy.
 	})
 	challenge := `Bearer resource_metadata="` + origin + mcpMetadataPath + `"`
@@ -195,7 +200,7 @@ func (s *Server) mcpHandler() http.Handler {
 		}
 		// Older MCP versions allowed batches. Keep one request per budget charge.
 		if r.Method == http.MethodPost && r.Header.Get("MCP-Protocol-Version") < "2025-06-18" {
-			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, mcpMaxBody))
+			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, mcpRequestLimit))
 			var tooLarge *http.MaxBytesError
 			switch {
 			case errors.As(err, &tooLarge):
@@ -287,7 +292,9 @@ func (s *Server) mcpServer() *mcp.Server {
 				Denied: in.Denied, Expected: in.ExpectedGeneration,
 			})
 		})
-	s.addPublisherTools(server)
+	if s.mcp.publisherTools {
+		s.addPublisherTools(server)
+	}
 	if s.params.TelemetryEnabled {
 		server.AddReceivingMiddleware(s.mcpTelemetryTools)
 	}

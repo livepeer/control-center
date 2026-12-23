@@ -100,7 +100,7 @@ export function Catalog({ session, authorityFailure, publisherSlug }: { session:
   function validate() {
     const version = draft.current; setMessage(''); setProblem(''); setFields([]); setPreview(null)
     const path = !creating && selectedApp ? appURL(selectedApp.name) : base
-    void run('validation', signal => api<Preview>(session, `${path}/validate`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal, body: JSON.stringify({ source_toml: source, ...(!publisherSlug && creating ? { catalog } : {}) }) }), data => { if (version === draft.current) { setPreview(data) } })
+    void run('validation', signal => api<Preview>(session, `${path}/validate`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal, body: JSON.stringify({ source_toml: source, ...(creating ? (!publisherSlug ? { catalog } : {}) : { expected_head_revision_id: expectedHead }) }) }), data => { if (version === draft.current) { setPreview(data) } })
   }
   function publish() {
     if (changing.current || !preview || (!creating && (!selectedApp || !expectedHead))) return

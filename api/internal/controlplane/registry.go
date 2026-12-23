@@ -6,7 +6,6 @@ import (
 	"errors"
 	"math"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"uuid"
@@ -37,27 +36,45 @@ func registryDefinition(source, slug string, previous *schema.DefinitionV1) (sch
 		return d, nil, definitionProblem(&schema.ValidationError{Fields: []schema.FieldError{{Path: "apps", Code: "invalid_field", Message: "Include at least one explicit public app."}}})
 	}
 	var fields []schema.FieldError
-	for i := range d.Apps {
-		app := &d.Apps[i]
-		local := strings.TrimPrefix(strings.ToLower(app.Name), slug+"/")
-		// A published app can retain its public names when its catalog changes.
-		if previous != nil {
-			i := slices.IndexFunc(previous.Apps, func(prior schema.App) bool { return strings.EqualFold(prior.Name, app.Name) })
-			if i >= 0 {
-				app.Name = previous.Apps[i].Name
-				continue
+	exact, folded, seen := map[string]bool{}, map[string]string{}, map[string]bool{}
+	if previous != nil {
+		for _, app := range previous.Apps {
+			exact[app.Name] = true
+			key := strings.ToLower(app.Name)
+			if _, exists := folded[key]; exists {
+				folded[key] = "" // Ambiguous. An exact spelling is required.
+			} else {
+				folded[key] = app.Name
 			}
 		}
-		if !schema.ValidName(local) {
-			fields = append(fields, schema.FieldError{Path: "apps[" + strconv.Itoa(i) + "].name", Code: "invalid_field", Message: "Use a local app name or qualify it with this catalog slug."})
-			continue
+	}
+	for i := range d.Apps {
+		app := &d.Apps[i]
+		field := "apps[" + strconv.Itoa(i) + "].name"
+		key := strings.ToLower(app.Name)
+		if retained, exists := folded[key]; !exact[app.Name] && exists {
+			if retained == "" {
+				fields = append(fields, schema.FieldError{Path: field, Code: "invalid_field", Message: "Use the exact spelling of the existing public app name."})
+				continue
+			}
+			app.Name = retained
+		} else if !exact[app.Name] {
+			local := strings.TrimPrefix(key, slug+"/")
+			if !schema.ValidName(local) {
+				fields = append(fields, schema.FieldError{Path: field, Code: "invalid_field", Message: "Use a local app name or qualify it with this catalog slug."})
+				continue
+			}
+			app.Name = qualifyCatalogApp(slug, local)
 		}
-		app.Name = qualifyCatalogApp(slug, local)
+		if seen[strings.ToLower(app.Name)] {
+			fields = append(fields, schema.FieldError{Path: field, Code: "invalid_field", Message: "Public app names must be unique regardless of case."})
+		}
+		seen[strings.ToLower(app.Name)] = true
 	}
 	if len(fields) > 0 {
 		return d, nil, definitionProblem(&schema.ValidationError{Fields: fields})
 	}
-	// Validate again after qualification, including case collisions and length.
+	// Validate again after qualification to enforce the canonical size and name limits.
 	b, err := schema.CanonicalBytes(d)
 	return d, b, definitionProblem(err)
 }
@@ -101,7 +118,7 @@ func (s *Server) validateApp(w http.ResponseWriter, r *http.Request, user UserId
 		s.respondError(w, err)
 		return
 	}
-	result, err := s.validateRegistryDefinition(r.Context(), input.Source, slug, r.PathValue("name"))
+	result, err := s.validateRegistryDefinition(r.Context(), input.Source, slug, r.PathValue("name"), input.Expected)
 	s.respondRegistry(w, result, err)
 }
 
@@ -122,8 +139,26 @@ func (s *Server) priorDefinition(ctx context.Context, name, revision string) (*s
 	return &d, err
 }
 
-func (s *Server) validateRegistryDefinition(ctx context.Context, source, slug, name string) (map[string]any, error) {
-	previous, err := s.priorDefinition(ctx, name, "")
+func (s *Server) validateRegistryDefinition(ctx context.Context, source, slug, name, expected string) (map[string]any, error) {
+	if expected != "" {
+		id, err := uuid.Parse(expected)
+		if err != nil || id == uuid.Nil() || name == "" {
+			return nil, problem(400, "invalid_precondition", "Provide the workload name and expected_head_revision_id.")
+		}
+		expected = id.String()
+		var head string
+		err = s.db.QueryRowContext(ctx, `SELECT head_revision_id::text FROM lpcc.apps WHERE name=lower($1 COLLATE "C")`, name).Scan(&head)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, problem(404, "app_not_found", "App not found.")
+		}
+		if err != nil {
+			return nil, err
+		}
+		if head != expected {
+			return nil, staleRegistryHead()
+		}
+	}
+	previous, err := s.priorDefinition(ctx, name, expected)
 	if err != nil {
 		return nil, err
 	}
@@ -171,6 +206,10 @@ func (s *Server) preparePublication(r *http.Request, user UserIdentity, create b
 		}
 	}
 	return s.prepareRegistryPublication(r.Context(), slug, r.PathValue("name"), input.Source, input.Expected, create, admin)
+}
+
+func staleRegistryHead() error {
+	return problem(409, "stale_head", "Another revision has been published. Refresh before publishing.")
 }
 
 func (s *Server) prepareRegistryPublication(ctx context.Context, slug, name, source, expected string, create, admin bool) (AdminApply, error) {

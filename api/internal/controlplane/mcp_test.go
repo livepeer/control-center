@@ -373,6 +373,7 @@ func TestMCPTools(t *testing.T) {
 	p.ControlCenterMCPOAuthClientID = operatorTestClient
 	p.TelemetryEnabled = false
 	operator := New(s.db, p, s.logger)
+	requireNoError(t, operator.ConfigureMCP(t.Context()))
 	handler := operator.PublicHandler()
 	session := mcpTestSession(t, s, ownerA, operatorTestClient)
 	token := auth.token(t, "key-1", auth.key("key-1"), jwt.MapClaims{

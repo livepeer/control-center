@@ -163,7 +163,7 @@ func (s *Server) publishRevision(ctx context.Context, tx *sql.Tx, user UserIdent
 	} else if create {
 		return AdminChange{}, problem(409, "app_exists", "App already exists; publish a new revision.")
 	} else if head == nil || *head != expected {
-		return AdminChange{}, problem(409, "stale_head", "Another revision has been published. Refresh before publishing.")
+		return AdminChange{}, staleRegistryHead()
 	}
 
 	id := uuid.New().String()

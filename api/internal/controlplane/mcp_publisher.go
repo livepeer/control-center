@@ -81,14 +81,15 @@ func (s *Server) addPublisherTools(server *mcp.Server) {
 	addUserTool(s, server, "validate_publisher_app", "Validate publisher TOML and return the normalized definition and digest.", true,
 		func(ctx context.Context, user string, in struct {
 			mcpPublisherCatalog
-			Name   string `json:"name,omitempty" jsonschema:"Existing unqualified workload name for an update"`
-			Source string `json:"source_toml" jsonschema:"TOML definition with explicit public app entries"`
+			Name     string `json:"name,omitempty" jsonschema:"Existing unqualified workload name for an update"`
+			Source   string `json:"source_toml" jsonschema:"TOML definition with explicit public app entries"`
+			Expected string `json:"expected_head_revision_id,omitempty" jsonschema:"Current head revision UUID for an update"`
 		}) (any, error) {
 			slug, path, err := s.publisherPath(ctx, user, in.Catalog, in.Name)
 			if err != nil {
 				return nil, err
 			}
-			return s.validateRegistryDefinition(ctx, in.Source, slug, path)
+			return s.validateRegistryDefinition(ctx, in.Source, slug, path, in.Expected)
 		})
 	addUserTool(s, server, "publish_publisher_app", "Publish a new workload or revision. For an update, supply the workload name and its current head revision ID.", false,
 		func(ctx context.Context, user string, in struct {

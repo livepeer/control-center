@@ -224,7 +224,7 @@ func (s *Server) operatorApps(w http.ResponseWriter, r *http.Request) {
 		requestedMachines := []string{}
 		seenMachines := map[string]bool{}
 		seenRequested := map[string]bool{}
-		aliases := append([]schema.App(nil), d.Apps...)
+		aliases := append([]schema.App(nil), publicDiscoveryAliases(d)...)
 		references := []schema.SecretEnvironment{}
 		for _, item := range usageByApp[name] {
 			node, consuming := item.node, item.consuming
@@ -252,7 +252,7 @@ func (s *Server) operatorApps(w http.ResponseWriter, r *http.Request) {
 					references = append(references, ref)
 				}
 			}
-			for _, alias := range pinned.Apps {
+			for _, alias := range publicDiscoveryAliases(pinned) {
 				duplicate := false
 				for _, a := range aliases {
 					if a.Name == alias.Name {
@@ -271,6 +271,13 @@ func (s *Server) operatorApps(w http.ResponseWriter, r *http.Request) {
 		out = append(out, map[string]any{"machines": machines, "requested_machines": requestedMachines, "name": name, "aliases": aliases, "secrets": references, "catalog_secrets": d.Container.Secrets, "denied": denied, "generation": gen})
 	}
 	respond(w, 200, map[string]any{"apps": out})
+}
+
+func publicDiscoveryAliases(d schema.DefinitionV1) []schema.App {
+	if len(d.Apps) != 0 {
+		return d.Apps
+	}
+	return []schema.App{{Name: d.Name, Capacity: d.Instances.CapacityPerInstance, Price: d.Price}}
 }
 
 type operatorCatalogApp struct {

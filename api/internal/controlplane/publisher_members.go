@@ -234,6 +234,9 @@ func (s *Server) preparePublisherRecovery(r *http.Request, _ UserIdentity) (Admi
 		if err != nil {
 			return AdminChange{}, err
 		}
+		if err := lockPublisherAccount(ctx, tx, userID); err != nil {
+			return AdminChange{}, err
+		}
 		if _, err = tx.ExecContext(ctx, `INSERT INTO lpcc.publisher_memberships(catalog_id,user_id) VALUES($1,$2)`, catalogID, userID); err != nil {
 			return AdminChange{}, err
 		}

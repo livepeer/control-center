@@ -152,10 +152,12 @@ func requireCatalogWriter(ctx context.Context, q rowQuerier, slug, userID string
 	return err
 }
 
+const activePublisherAccount = `u.deleted_at IS NULL AND NOT u.is_anonymous AND (u.banned_until IS NULL OR u.banned_until<=now())`
+
 const livePublisherMembers = ` FROM lpcc.publisher_memberships m
  JOIN lpcc.publisher_catalogs c USING(catalog_id)
  JOIN auth.users u ON u.id=m.user_id
- WHERE u.deleted_at IS NULL`
+ WHERE ` + activePublisherAccount
 
 func publisherMembership(ctx context.Context, q rowQuerier, slug, userID string) (publisherCatalog, error) {
 	var catalog publisherCatalog
@@ -169,7 +171,7 @@ func publisherMembership(ctx context.Context, q rowQuerier, slug, userID string)
 
 func lockPublisherAccount(ctx context.Context, tx *sql.Tx, userID string) error {
 	var id string
-	err := tx.QueryRowContext(ctx, `SELECT id::text FROM auth.users WHERE id=$1 AND deleted_at IS NULL FOR SHARE`, userID).Scan(&id)
+	err := tx.QueryRowContext(ctx, `SELECT u.id::text FROM auth.users u WHERE u.id=$1 AND `+activePublisherAccount+` FOR SHARE`, userID).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return problem(403, "publisher_account_unavailable", "This account cannot manage a publisher catalog.")
 	}

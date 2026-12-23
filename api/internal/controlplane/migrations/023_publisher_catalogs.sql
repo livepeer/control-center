@@ -25,12 +25,30 @@ CREATE TABLE lpcc.publisher_invitation_acceptances (
 );
 ALTER TABLE lpcc.publisher_invitation_acceptances ENABLE ROW LEVEL SECURITY;
 
-REVOKE ALL ON lpcc.publisher_catalogs,lpcc.publisher_memberships,lpcc.publisher_invitation_acceptances FROM PUBLIC;
+-- Existing MCP grants did not include publisher access. A newly registered
+-- OAuth client keeps the expanded grant separate from the prior client.
+CREATE TABLE lpcc.publisher_mcp_prior_clients (client_id TEXT PRIMARY KEY);
+ALTER TABLE lpcc.publisher_mcp_prior_clients ENABLE ROW LEVEL SECURITY;
+INSERT INTO lpcc.publisher_mcp_prior_clients SELECT client_id FROM lpcc.operator_mcp_oauth;
+
+CREATE FUNCTION lpcc.publisher_catalog_slug(definition BYTEA) RETURNS TEXT
+LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
+ SELECT COALESCE(CASE WHEN count(*)=count(prefix) AND count(DISTINCT prefix)=1 THEN min(prefix) END,'control-center')
+ FROM (
+  SELECT CASE WHEN strpos(app->>'name','/')>0 AND prefix ~ '^[a-z0-9][a-z0-9._-]{0,62}$' THEN prefix END AS prefix
+  FROM jsonb_array_elements(NULLIF(convert_from(definition,'UTF8')::jsonb->'apps','null'::jsonb)) AS a(app)
+  CROSS JOIN LATERAL (SELECT lower(split_part(app->>'name','/',1) COLLATE "C") AS prefix) normalized
+ ) prefixes
+$$;
+
+REVOKE ALL ON lpcc.publisher_catalogs,lpcc.publisher_memberships,lpcc.publisher_invitation_acceptances,lpcc.publisher_mcp_prior_clients FROM PUBLIC;
+REVOKE ALL ON FUNCTION lpcc.publisher_catalog_slug(BYTEA) FROM PUBLIC;
 DO $$ DECLARE browser_role TEXT;
 BEGIN
  FOREACH browser_role IN ARRAY ARRAY['anon','authenticated'] LOOP
   IF EXISTS(SELECT FROM pg_roles WHERE rolname=browser_role) THEN
-   EXECUTE format('REVOKE ALL ON lpcc.publisher_catalogs,lpcc.publisher_memberships,lpcc.publisher_invitation_acceptances FROM %I',browser_role);
+   EXECUTE format('REVOKE ALL ON lpcc.publisher_catalogs,lpcc.publisher_memberships,lpcc.publisher_invitation_acceptances,lpcc.publisher_mcp_prior_clients FROM %I',browser_role);
+   EXECUTE format('REVOKE ALL ON FUNCTION lpcc.publisher_catalog_slug(BYTEA) FROM %I',browser_role);
   END IF;
  END LOOP;
 END $$;
@@ -51,15 +69,7 @@ CREATE TEMP TABLE app_catalog_backfill ON COMMIT DROP AS
 SELECT a.name AS old_name,c.catalog_id,c.slug || '/' || lower(a.name COLLATE "C") AS catalog_path
 FROM lpcc.apps a
 LEFT JOIN lpcc.app_revisions r ON r.revision_id=a.head_revision_id
-CROSS JOIN LATERAL (
- SELECT CASE WHEN count(*)=count(prefix) AND count(DISTINCT prefix)=1 THEN min(prefix) END AS slug
- FROM (
-  SELECT CASE WHEN strpos(app->>'name','/')>0 THEN lower(split_part(app->>'name','/',1) COLLATE "C") END AS prefix
-  FROM jsonb_array_elements(NULLIF(convert_from(r.canonical,'UTF8')::jsonb->'apps','null'::jsonb)) AS a(app)
- ) prefixes
-) advertised
-JOIN lpcc.publisher_catalogs c ON c.slug=CASE
- WHEN advertised.slug ~ '^[a-z0-9][a-z0-9._-]{0,62}$' THEN advertised.slug ELSE 'control-center' END;
+JOIN lpcc.publisher_catalogs c ON c.slug=lpcc.publisher_catalog_slug(r.canonical);
 
 ALTER TABLE lpcc.apps DROP CONSTRAINT apps_name_check,DROP CONSTRAINT app_head_same_app,ADD COLUMN catalog_id UUID;
 ALTER TABLE lpcc.app_revisions DROP CONSTRAINT app_revisions_app_name_fkey,DISABLE TRIGGER immutable_revision;
@@ -84,6 +94,12 @@ DO $$ BEGIN
  OR EXISTS(SELECT app_name FROM lpcc.apps GROUP BY app_name HAVING count(*)>1) THEN
   RAISE EXCEPTION 'retain publisher catalog schema while teams or conflicting app names exist';
  END IF;
+ IF EXISTS(
+  SELECT FROM lpcc.apps a LEFT JOIN lpcc.app_revisions r ON r.revision_id=a.head_revision_id
+  WHERE a.catalog_slug<>lpcc.publisher_catalog_slug(r.canonical)
+ ) THEN
+  RAISE EXCEPTION 'retain publisher catalog schema when rollback would change a workload catalog';
+ END IF;
 END $$;
 CREATE TEMP TABLE app_catalog_backfill ON COMMIT DROP AS SELECT name AS catalog_path,app_name FROM lpcc.apps;
 ALTER TABLE lpcc.apps DROP CONSTRAINT app_head_same_app,DROP CONSTRAINT apps_catalog_name,
@@ -97,4 +113,5 @@ ALTER TABLE lpcc.app_revisions ENABLE TRIGGER immutable_revision,
 ALTER TABLE lpcc.apps
  ADD CONSTRAINT apps_name_check CHECK(name ~ '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$'),
  ADD CONSTRAINT app_head_same_app FOREIGN KEY(name,head_revision_id) REFERENCES lpcc.app_revisions(app_name,revision_id);
-DROP TABLE lpcc.publisher_invitation_acceptances,lpcc.publisher_memberships,lpcc.publisher_catalogs;
+DROP FUNCTION lpcc.publisher_catalog_slug(BYTEA);
+DROP TABLE lpcc.publisher_mcp_prior_clients,lpcc.publisher_invitation_acceptances,lpcc.publisher_memberships,lpcc.publisher_catalogs;

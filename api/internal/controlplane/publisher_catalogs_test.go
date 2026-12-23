@@ -254,10 +254,20 @@ func TestPublisherMigrationCatalogsExistingWorkloads(t *testing.T) {
 	path := "/api/admin/apps/current%2Faudio/revisions"
 	updated := map[string]string{"source_toml": strings.Replace(current.source, `app_version = "2"`, `app_version = "3"`, 1), "expected_head_revision_id": current.id}
 	requireStatus(t, request(t, s, "POST", path, "session-b", updated), 403)
+	duplicate := map[string]string{"source_toml": updated["source_toml"] + "\n[[apps]]\nname = \"music\"\npath = \"/duplicate\"\n", "expected_head_revision_id": current.id}
+	validate := "/api/admin/apps/current%2Faudio/validate"
+	for _, endpoint := range []string{validate, path} {
+		got := request(t, s, "POST", endpoint, "session-a", duplicate)
+		requireStatus(t, got, 400)
+		if !strings.Contains(got.Body.String(), `"path":"apps[1].name"`) {
+			t.Fatal(got.Body.String())
+		}
+	}
 	revision := readPublished(t, request(t, s, "POST", path, "session-a", updated), 201)
 	if revision.Definition.Apps[0].Name != "Current/Music" {
 		t.Fatal("admin publication changed the discovery name")
 	}
+	requireStatus(t, request(t, s, "POST", validate, "session-a", updated), 409)
 	bareSource := strings.Replace(bare.source, `app_version = "1"`, `app_version = "2"`, 1)
 	bareRevision := readPublished(t, request(t, s, "POST", "/api/admin/apps/control-center%2Fwhoami/revisions", "session-a",
 		map[string]string{"source_toml": bareSource, "expected_head_revision_id": bare.id}), 201)
@@ -272,6 +282,29 @@ func TestPublisherMigrationCatalogsExistingWorkloads(t *testing.T) {
 	mixedRevision := readPublished(t, request(t, s, "POST", path, "session-a", updated), 201)
 	if mixedRevision.Definition.Apps[0].Name != "Existing/Music" || mixedRevision.Definition.Apps[1].Name != "Current/Video" {
 		t.Fatal("admin publication changed mixed public names")
+	}
+	singlePrefix := strings.Replace(publisherFixture(t, "mixed", "Existing/Music"), `app_version = "1"`, `app_version = "3"`, 1)
+	readPublished(t, request(t, s, "POST", path, "session-a", map[string]string{
+		"source_toml": singlePrefix, "expected_head_revision_id": mixedRevision.RevisionID,
+	}), 201)
+	if err := rollbackMigrationsThrough(t.Context(), s.db, 23); err == nil || !strings.Contains(err.Error(), "rollback would change a workload catalog") {
+		t.Fatalf("catalog-changing rollback returned %v", err)
+	}
+	requireStatus(t, request(t, s, "GET", "/api/admin/apps/control-center%2Fmixed", "session-a", nil), 200)
+}
+
+func TestRegistryRetainsExactPublicAppSpelling(t *testing.T) {
+	current := publisherFixture(t, "music", "Acme/Music")
+	prior, err := schema.ParseTOML([]byte(current + "\n[[apps]]\nname = \"acme/music\"\npath = \"/another\"\n"))
+	requireNoError(t, err)
+	d, _, err := registryDefinition(strings.Replace(current, "Acme/Music", "acme/music", 1), "acme", &prior)
+	requireNoError(t, err)
+	if d.Apps[0].Name != "acme/music" {
+		t.Fatal(d.Apps[0].Name)
+	}
+	_, _, err = registryDefinition(strings.Replace(current, "Acme/Music", "ACME/music", 1), "acme", &prior)
+	if errorDetails(err).reason != "invalid_definition" {
+		t.Fatalf("ambiguous spelling returned %v", err)
 	}
 }
 

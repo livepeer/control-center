@@ -22,9 +22,13 @@ memory = "1GiB"
 
 [http]
 port = 8080
+
+[[apps]]
+name = "my-app"
+path = "/my-app"
 ```
 
-Run images as a non-root user. If the image defaults to root, set `container.user` to a nonzero numeric `UID:GID`. Test pulls and startup during deployment. Onchain apps require a positive price. See [the full example](../runtime/tests/fixtures/whoami.toml).
+Run images as a non-root user. If the image defaults to root, set `container.user` to a nonzero numeric `UID:GID`. Test pulls and startup during deployment. Onchain apps require a positive price.
 
 ### Definition settings
 
@@ -75,15 +79,15 @@ Catalog prices stay generic and immutable. Assignment and registration check com
 
 Open an app to inspect history, original TOML, normalized settings, and publication details. **Retire revision** permanently retires a revision while keeping history.
 
-Every workload belongs to one catalog. Administrators can publish and retire revisions for catalogs with no active members. In catalogs with active members, only members can publish and retire revisions. Catalog paths are lowercase and match case-insensitively. Different workloads in one catalog can expose the same public `[[apps]]` name.
+Every workload belongs to one catalog. Administrators can publish and retire revisions for catalogs with no active members; otherwise, catalog members have those rights. Catalog membership is separate from orchestrator membership. Catalog paths are lowercase and match case-insensitively. Different workloads in one catalog can expose the same public `[[apps]]` name.
 
 Publishing a definition that matches an active revision returns that revision, including after formatting-only edits. A match to a retired revision returns `409 revision_retired`. Change the definition to publish a new revision. The latest revision can be retired.
 
 ### Publish from a publisher catalog
 
 1. Sign in, open **Publisher catalogs**, and create a catalog with an available slug. The slug is lowercased and your account becomes the first member.
-2. Select **Create app** in your catalog and provide TOML with one or more `[[apps]]`. Use a local workload key for the top-level `name`. For example, `music` in catalog `acme` has the catalog path `acme/music`, and a public entry named `visualizer` or `Acme/Visualizer` becomes `acme/visualizer`. New public names use the catalog prefix. An update can retain public names from its publication base. Names that collide after normalization invalidate the definition.
-3. Validate and publish the definition. Every member can publish or retire any revision in the catalog. Revisions are attributed to the publisher. An administrator assigns a revision and replica count to serve it. Discovery matches public app names case-insensitively and can return multiple registered endpoints with the same name.
+2. Select **Create app** in your catalog and provide TOML with one or more `[[apps]]`. Use a local workload key for the top-level `name`. For example, `music` in catalog `acme` has the catalog path `acme/music`, and a public entry named `visualizer` or `Acme/Visualizer` becomes `acme/visualizer`. New public names use the catalog prefix. An update can retain public names from its publication base. Names within a definition that collide case-insensitively after normalization invalidate the definition.
+3. Validate and publish the definition. All catalog members have equal rights to publish or retire any revision in the catalog. Revisions are attributed to the publisher. An administrator assigns a revision and replica count to serve it. Discovery matches public app names case-insensitively and can return multiple registered endpoints with the same name.
 
 Open **Members** in the catalog to invite a teammate, remove a member, or leave. An invitation link expires after 24 hours and one signed-in account can accept it while the inviter still has access. The last active member must wait until someone else joins before leaving.
 
@@ -96,7 +100,7 @@ Routes under `/api/admin/apps` require administrator authorization.
 | Route | Purpose | Body |
 | --- | --- | --- |
 | `POST /api/admin/apps/validate` | Validate a new app | `source_toml`, optional `catalog` |
-| `POST /api/admin/apps/{name}/validate` | Validate an update within the app's catalog | `source_toml` |
+| `POST /api/admin/apps/{name}/validate` | Validate an update within the app's catalog | `source_toml`, optional `expected_head_revision_id` |
 | `GET /api/admin/apps` | List apps | — |
 | `GET /api/admin/apps/{name}` | View app and revisions | — |
 | `GET /api/admin/apps/{name}/revisions/{id}` | View revision and TOML | — |
