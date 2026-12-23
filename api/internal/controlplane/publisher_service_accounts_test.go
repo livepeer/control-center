@@ -203,4 +203,9 @@ func TestPublisherServiceCredentialRotationLimit(t *testing.T) {
 	requireStatus(t, request(t, s, "GET", serviceCatalog+"/apps", first.Token, nil), 200)
 	requireStatus(t, request(t, s, "DELETE", credentials+"/"+first.ID, "session-a", nil), 204)
 	requireStatus(t, request(t, s, "POST", credentials, "session-a", nil), 201)
+
+	execSQL(t, s.db, `UPDATE lpcc.publisher_service_credentials SET expires_at=clock_timestamp()
+	 WHERE credential_id=(SELECT credential_id FROM lpcc.publisher_service_credentials
+	 WHERE account_id=$1 AND revoked_at IS NULL ORDER BY expires_at,credential_id LIMIT 1)`, account.ID)
+	requireStatus(t, request(t, s, "POST", credentials, "session-a", nil), 201)
 }

@@ -377,6 +377,8 @@ func TestPublisherMigrationCatalogsExistingWorkloads(t *testing.T) {
 	if err := rollbackMigrationsThrough(t.Context(), s.db, 23); err == nil || !strings.Contains(err.Error(), "rollback would change a workload catalog") {
 		t.Fatalf("catalog-changing rollback returned %v", err)
 	}
+	// Reapply migrations that rolled back before the catalog migration stopped.
+	requireNoError(t, Migrate(t.Context(), s.db))
 	requireStatus(t, request(t, s, "GET", "/api/admin/apps/control-center%2Fmixed", "session-a", nil), 200)
 	requireStatus(t, request(t, s, "POST", "/api/admin/publisher/catalogs/existing/recover", "session-a",
 		map[string]string{"email": "b@example.invalid"}), 204)

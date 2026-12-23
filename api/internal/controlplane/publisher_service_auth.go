@@ -9,7 +9,6 @@ import (
 	"errors"
 	"net/http"
 	"strings"
-	"uuid"
 )
 
 const publisherTokenPrefix = "lpcc_pub_"
@@ -45,7 +44,7 @@ func (apply registryApply) forUser() AdminApply {
 func (s *Server) publisherServiceActor(ctx context.Context, token string) (registryActor, error) {
 	invalid := problem(401, "invalid_publisher_credential", "The publishing credential is invalid or expired.")
 	id, encoded, found := strings.Cut(strings.TrimPrefix(token, publisherTokenPrefix), ".")
-	if !found || len(encoded) != base64.RawURLEncoding.EncodedLen(32) || !validCredentialID(id) {
+	if !found || len(encoded) != base64.RawURLEncoding.EncodedLen(32) || !appID(id) {
 		return registryActor{}, invalid
 	}
 	secret, err := base64.RawURLEncoding.Strict().DecodeString(encoded)
@@ -63,11 +62,6 @@ func (s *Server) publisherServiceActor(ctx context.Context, token string) (regis
 		return registryActor{}, err
 	}
 	return actor, nil
-}
-
-func validCredentialID(raw string) bool {
-	id, err := uuid.Parse(raw)
-	return err == nil && id != uuid.Nil() && id.String() == raw
 }
 
 func (a registryActor) requireCatalogAccess(ctx context.Context, q rowQuerier, slug string, admin, retire bool) error {
@@ -119,27 +113,6 @@ func (a registryActor) requirePublishingEligibility(ctx context.Context, tx *sql
 		return problem(403, "publisher_orchestrator_required", "A catalog member must belong to an active orchestrator to publish.")
 	}
 	return err
-}
-
-func (s *Server) publisherAppRead(next func(http.ResponseWriter, *http.Request, UserIdentity)) http.HandlerFunc {
-	userRead := s.publisherRead(next)
-	return func(w http.ResponseWriter, r *http.Request) {
-		token := bearer(r)
-		if !strings.HasPrefix(token, publisherTokenPrefix) {
-			userRead(w, r)
-			return
-		}
-		actor, err := s.publisherServiceActor(r.Context(), token)
-		if err == nil {
-			_, err = s.authorizePublisherAppPath(r, actor, false)
-		}
-		if err != nil {
-			s.respondError(w, err)
-			return
-		}
-		// These catalog handlers derive their scope from the authorized path.
-		next(w, r, UserIdentity{})
-	}
 }
 
 func (s *Server) publisherAppMutation(action AdminAction, prepare func(*http.Request, registryActor) (registryApply, error)) http.HandlerFunc {

@@ -17,10 +17,11 @@ import (
 const maxLivePublisherCredentials = 3
 
 type publisherServiceAccount struct {
-	ID         string     `json:"account_id"`
-	Name       string     `json:"name"`
-	CanRetire  bool       `json:"can_retire"`
-	DisabledAt *time.Time `json:"disabled_at,omitempty"`
+	ID          string          `json:"account_id"`
+	Name        string          `json:"name"`
+	CanRetire   bool            `json:"can_retire"`
+	DisabledAt  *time.Time      `json:"disabled_at,omitempty"`
+	Credentials json.RawMessage `json:"credentials,omitempty"`
 }
 
 type publisherServiceCredential struct {
@@ -36,7 +37,7 @@ func (s *Server) listPublisherServiceAccounts(w http.ResponseWriter, r *http.Req
 		return
 	}
 	after := r.URL.Query().Get("after_id")
-	if after != "" && !validCredentialID(after) {
+	if after != "" && !appID(after) {
 		s.respondError(w, problem(400, "invalid_page", "Use an account UUID as the cursor."))
 		return
 	}
@@ -52,13 +53,9 @@ func (s *Server) listPublisherServiceAccounts(w http.ResponseWriter, r *http.Req
 		return
 	}
 	defer rows.Close()
-	type entry struct {
-		publisherServiceAccount
-		Credentials json.RawMessage `json:"credentials"`
-	}
-	accounts := []entry{}
+	accounts := []publisherServiceAccount{}
 	for rows.Next() {
-		var account entry
+		var account publisherServiceAccount
 		if err := rows.Scan(&account.ID, &account.Name, &account.CanRetire, &account.DisabledAt, &account.Credentials); err != nil {
 			s.respondError(w, err)
 			return
@@ -135,7 +132,7 @@ func (s *Server) preparePublisherServiceChange(r *http.Request, user UserIdentit
 	}
 	id := r.PathValue("account_id")
 	missing := problem(404, "publisher_service_account_not_found", "Service account not found.")
-	if !validCredentialID(id) {
+	if !appID(id) {
 		return nil, missing
 	}
 	return func(ctx context.Context, tx *sql.Tx, actor UserIdentity) (AdminChange, error) {
@@ -194,7 +191,7 @@ func (s *Server) preparePublisherServiceDisable(r *http.Request, user UserIdenti
 
 func (s *Server) preparePublisherCredentialRevocation(r *http.Request, user UserIdentity) (AdminApply, error) {
 	id := r.PathValue("credential_id")
-	if !validCredentialID(id) {
+	if !appID(id) {
 		return nil, problem(404, "publisher_credential_not_found", "Publishing credential not found.")
 	}
 	return s.preparePublisherServiceChange(r, user, func(ctx context.Context, tx *sql.Tx, _ UserIdentity, account publisherServiceAccount) (AdminChange, error) {

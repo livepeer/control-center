@@ -161,7 +161,7 @@ printf '%s' "$draft" | curl -fsS -H "$auth" -H 'Content-Type: application/json' 
 printf '%s' "$draft" | curl -fsS -H "$auth" -H 'Content-Type: application/json' --data-binary @- "$app/revisions"
 ```
 
-For a new workload, validate at the catalog's `/apps/validate` route and submit the same draft to `/apps`.
+For a new workload, send only `source_toml` to the catalog's `/apps/validate` route and then to `/apps`.
 
 ## Assign revisions to machines
 
