@@ -226,4 +226,12 @@ func TestPublisherRecoveryPreservesCatalog(t *testing.T) {
 	 WHERE action='publisher.member.recover' AND outcome='success' AND actor_id=$1`, ownerA) != 1 {
 		t.Fatal("recovery must be audited once")
 	}
+	assertRetirement(t, request(t, s, "POST", "/api/orchestrators/"+orchA+"/retirement", "session-a", map[string]string{
+		"mode": "immediate", "reason": "Test publisher eligibility after retirement",
+	}), "retired", 0, 0)
+	denied := request(t, s, "POST", "/api/admin/apps", "session-a", map[string]string{"source_toml": publisherFixture(t, "music", "music")})
+	requireStatus(t, denied, 403)
+	if !strings.Contains(denied.Body.String(), "publisher_orchestrator_required") {
+		t.Fatal(denied.Body.String())
+	}
 }

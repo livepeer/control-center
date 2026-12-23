@@ -18,6 +18,7 @@ const testPublisherCatalogs = "/api/publisher/catalogs"
 
 func TestPublisherCatalogLimitIncludesJoinedCatalogs(t *testing.T) {
 	s := newTestServer(t)
+	adminA(t, s)
 	create := func(session, slug string) *httptest.ResponseRecorder {
 		return request(t, s, "POST", testPublisherCatalogs, session, map[string]string{"slug": slug})
 	}
@@ -58,6 +59,12 @@ func TestPublisherCatalogLimitIncludesJoinedCatalogs(t *testing.T) {
 		joined, waiting = delta, gammaInvite
 	}
 	requireStatus(t, request(t, s, "DELETE", joined+"/members/"+ownerA, "session-a", nil), 204)
+	requireStatus(t, create("session-b", "epsilon"), 201)
+	recovery := request(t, s, "POST", "/api/admin/publisher/catalogs/control-center/recover", "session-a", map[string]string{"email": "b@example.invalid"})
+	requireStatus(t, recovery, 409)
+	if !strings.Contains(recovery.Body.String(), "publisher_catalog_limit") {
+		t.Fatal(recovery.Body.String())
+	}
 	requireStatus(t, accept(waiting), 200)
 }
 
@@ -324,6 +331,17 @@ func TestPublisherMigrationCatalogsExistingWorkloads(t *testing.T) {
 	path := "/api/admin/apps/current%2Faudio/revisions"
 	updated := map[string]string{"source_toml": strings.Replace(current.source, `app_version = "2"`, `app_version = "3"`, 1), "expected_head_revision_id": current.id}
 	requireStatus(t, request(t, s, "POST", path, "session-b", updated), 403)
+	collision := map[string]string{
+		"source_toml":               updated["source_toml"] + "\n[[apps]]\nname = \"music\"\npath = \"/duplicate\"\n",
+		"expected_head_revision_id": current.id,
+	}
+	for _, endpoint := range []string{path, "/api/admin/apps/current%2Faudio/validate"} {
+		denied := request(t, s, "POST", endpoint, "session-a", collision)
+		requireStatus(t, denied, 400)
+		if !strings.Contains(denied.Body.String(), `"path":"apps[1].name"`) {
+			t.Fatal(denied.Body.String())
+		}
+	}
 	revision := readPublished(t, request(t, s, "POST", path, "session-a", updated), 201)
 	if revision.Definition.Apps[0].Name != "Current/Music" {
 		t.Fatal("admin publication changed the discovery name")

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"math"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"uuid"
@@ -36,28 +35,40 @@ func registryDefinition(source, slug string, previous *schema.DefinitionV1) (sch
 	if len(d.Apps) == 0 && (previous == nil || len(previous.Apps) != 0) {
 		return d, nil, definitionProblem(&schema.ValidationError{Fields: []schema.FieldError{{Path: "apps", Code: "invalid_field", Message: "Include at least one explicit public app."}}})
 	}
+	retained := map[string]string{}
+	if previous != nil {
+		for _, app := range previous.Apps {
+			name := strings.ToLower(app.Name)
+			if retained[name] == "" {
+				retained[name] = app.Name
+			}
+		}
+	}
+	seen := make(map[string]bool, len(d.Apps))
 	var fields []schema.FieldError
 	for i := range d.Apps {
 		app := &d.Apps[i]
-		local := strings.TrimPrefix(strings.ToLower(app.Name), slug+"/")
+		name := strings.ToLower(app.Name)
 		// A published app can retain its public names when its catalog changes.
-		if previous != nil {
-			i := slices.IndexFunc(previous.Apps, func(prior schema.App) bool { return strings.EqualFold(prior.Name, app.Name) })
-			if i >= 0 {
-				app.Name = previous.Apps[i].Name
+		if spelling := retained[name]; spelling != "" {
+			app.Name = spelling
+		} else {
+			local := strings.TrimPrefix(name, slug+"/")
+			if !schema.ValidName(local) {
+				fields = append(fields, schema.FieldError{Path: "apps[" + strconv.Itoa(i) + "].name", Code: "invalid_field", Message: "Use a local app name or qualify it with this catalog slug."})
 				continue
 			}
+			name = qualifyCatalogApp(slug, local)
+			app.Name = name
 		}
-		if !schema.ValidName(local) {
-			fields = append(fields, schema.FieldError{Path: "apps[" + strconv.Itoa(i) + "].name", Code: "invalid_field", Message: "Use a local app name or qualify it with this catalog slug."})
-			continue
+		if seen[name] {
+			fields = append(fields, schema.FieldError{Path: "apps[" + strconv.Itoa(i) + "].name", Code: "invalid_field", Message: "Use a unique public app name."})
 		}
-		app.Name = qualifyCatalogApp(slug, local)
+		seen[name] = true
 	}
 	if len(fields) > 0 {
 		return d, nil, definitionProblem(&schema.ValidationError{Fields: fields})
 	}
-	// Validate again after qualification, including case collisions and length.
 	b, err := schema.CanonicalBytes(d)
 	return d, b, definitionProblem(err)
 }
