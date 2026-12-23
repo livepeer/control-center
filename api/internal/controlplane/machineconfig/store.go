@@ -5,8 +5,11 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 	"uuid"
+
+	"github.com/livepeer/control-center/runtime/contract"
 )
 
 var ErrFenced = errors.New("machine lease or generation superseded")
@@ -121,6 +124,47 @@ func (l *Lease) Finish(ctx context.Context, failed bool, delay, jitter time.Dura
  ELSE GREATEST($7::timestamptz,now()+make_interval(secs=>LEAST(300,5*power(2,LEAST(failures,6)))+random())) END
  WHERE node_id=$1 AND lease_id=$2`, l.Machine.NodeID, l.ID, failed, delay.Seconds(), jitter.Seconds(), l.Revision, retryAt)
 }
+
+// HostReport is what a runtime report says about the host: its software,
+// including host features, and its GPUs.
+type HostReport struct {
+	Software []contract.SoftwareIdentity `json:"software"`
+	GPUs     *contract.GPUs              `json:"gpus"`
+}
+
+// LatestHost returns what the machine's runtime report from the current or an
+// earlier credential says about the host. Host features and the driver stay
+// with the host across credential refreshes, which cannot change them, so
+// until the new credential reports, the last report still describes them.
+// The current credential's report counts too, since it can arrive after
+// Report found none. Re-enrollment creates a new machine.
+func (s Store) LatestHost(ctx context.Context, m Machine) (HostReport, error) {
+	var raw []byte
+	var host HostReport
+	err := s.DB.QueryRowContext(ctx, `SELECT jsonb_build_object('software',COALESCE(r->'software','[]'::jsonb),'gpus',r->'gpus') FROM (SELECT report || COALESCE(observation,'{}'::jsonb) AS r FROM lpcc.machine_reports WHERE node_id=$1 AND component='runtime' AND credential_version<=$2) latest`, m.NodeID, m.CredentialVersion).Scan(&raw)
+	if err != nil {
+		return host, err
+	}
+	var parts struct {
+		Software json.RawMessage `json:"software"`
+		GPUs     json.RawMessage `json:"gpus"`
+	}
+	if err = json.Unmarshal(raw, &parts); err == nil {
+		err = json.Unmarshal(parts.Software, &host.Software)
+	}
+	if err != nil {
+		return HostReport{}, fmt.Errorf("%w: %v", ErrUnreadableReport, err)
+	}
+	// An unreadable inventory only leaves the driver unknown.
+	if json.Unmarshal(parts.GPUs, &host.GPUs) != nil {
+		host.GPUs = nil
+	}
+	return host, nil
+}
+
+// ErrUnreadableReport is a report row whose host details this API cannot
+// decode.
+var ErrUnreadableReport = errors.New("unreadable report")
 
 func (s Store) Report(ctx context.Context, m Machine, component string) (Report, time.Time, error) {
 	var r Report

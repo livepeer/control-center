@@ -43,8 +43,12 @@ type reportCounter struct {
 }
 
 func (r *Reports) Request(ctx context.Context, endpoint string, payload any, limit int64) ([]byte, http.Header, error) {
+	return r.request(ctx, r.Client, endpoint, payload, limit)
+}
+
+func (r *Reports) request(ctx context.Context, client Requester, endpoint string, payload any, limit int64) ([]byte, http.Header, error) {
 	if endpoint != "status" {
-		return r.Client.Request(ctx, endpoint, payload, limit)
+		return client.Request(ctx, endpoint, payload, limit)
 	}
 	b, err := json.Marshal(payload)
 	if err != nil {
@@ -59,13 +63,16 @@ func (r *Reports) Request(ctx context.Context, endpoint string, payload any, lim
 		return nil, nil, errors.New("report_identity")
 	}
 	if identity.Component == "runner" {
-		return r.Client.Request(ctx, endpoint, payload, limit)
+		return client.Request(ctx, endpoint, payload, limit)
 	}
 	if identity.Component != "runtime" && identity.Component != "connector" && identity.Component != "app-reconciler" {
 		return nil, nil, errors.New("report_component")
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
 	if os.MkdirAll(r.Directory, 0700) != nil {
 		return nil, nil, errors.New("report_state_unavailable")
 	}
@@ -103,7 +110,7 @@ func (r *Reports) Request(ctx context.Context, endpoint string, payload any, lim
 		if sample.Sequence != counter.Sequence {
 			return nil, nil, errors.New("report_state_regression")
 		}
-		return r.send(ctx, sample.Body, limit, name, counter)
+		return r.send(ctx, client, sample.Body, limit, name, counter)
 	}
 	input := append([]byte(nil), b...)
 	counter.Sequence++
@@ -136,12 +143,12 @@ func (r *Reports) Request(ctx context.Context, endpoint string, payload any, lim
 		r.pending = map[string]reportSample{}
 	}
 	r.pending[name] = reportSample{input, append([]byte(nil), b...), counter.Sequence}
-	return r.send(ctx, b, limit, name, counter)
+	return r.send(ctx, client, b, limit, name, counter)
 }
 
 // The caller holds mu and the counter file lock, including for exact retries.
-func (r *Reports) send(ctx context.Context, body []byte, limit int64, name string, counter reportCounter) ([]byte, http.Header, error) {
-	result, headers, err := r.Client.Request(ctx, "status", json.RawMessage(body), limit)
+func (r *Reports) send(ctx context.Context, client Requester, body []byte, limit int64, name string, counter reportCounter) ([]byte, http.Header, error) {
+	result, headers, err := client.Request(ctx, "status", json.RawMessage(body), limit)
 	// A lost ordering file must not count upward until the server accepts it.
 	// An authorized credential change starts a new scope; terminal recovery needs restored state.
 	if IsStatus(err, http.StatusPreconditionFailed) {
@@ -165,8 +172,14 @@ func ReportErrorCode(err error) string {
 	if IsStatus(err, http.StatusPreconditionFailed) {
 		return "report_order_unavailable"
 	}
+	var remote *HTTPError
+	if errors.As(err, &remote) && ValidCode(remote.Code) {
+		return remote.Code
+	}
 	if err != nil {
 		switch code := err.Error(); code {
+		case "control_unavailable", "control_timeout", "upstream_http_error", "check_in_response", "check_in_unsupported":
+			return code
 		case "report_state_unavailable", "report_state_corrupt", "report_order_unavailable", "report_owner_conflict", "report_state_regression", "report_credential_regression", "report_identity_unavailable":
 			return code
 		}

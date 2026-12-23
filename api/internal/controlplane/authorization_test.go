@@ -389,6 +389,7 @@ func TestAuditRollbackAndDeniedTraffic(t *testing.T) {
 }
 
 func TestBootstrapAuditFailureAndLockTimeout(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	s.params.DefaultAdminEmail = "a@example.invalid"
 	execSQL(t, s.db, `ALTER TABLE lpcc.admin_audit_events ADD CONSTRAINT reject_bootstrap CHECK(action<>'administrator.bootstrap')`)
@@ -510,6 +511,7 @@ func TestAccountEmailChangedBeforeBinding(t *testing.T) {
 }
 
 func TestMembershipRecheckFailureAudited(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	adminA(t, s)
 	var logs bytes.Buffer

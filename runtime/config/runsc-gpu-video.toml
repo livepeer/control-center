@@ -1,0 +1,5 @@
+binary_name = "@INSTALL_DIR@/bin/runsc"
+[runsc_config]
+  platform = "systrap"
+  nvproxy = "true"
+  nvproxy-allowed-driver-capabilities = "compute,utility,video"

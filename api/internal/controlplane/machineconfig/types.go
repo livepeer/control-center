@@ -93,6 +93,9 @@ type Desired struct {
 	TelemetryEnabled        bool
 	TelemetryAppLogs        bool
 	TelemetryCapable        bool
+	// GPUCapable is whether the GPU workloads are delivered: the machine
+	// offers its GPUs, and its driver is not one that gVisor does not support.
+	GPUCapable bool
 	// TelemetryMaxBody is Control Center's ingest body limit; agents size
 	// their writes below it.
 	TelemetryMaxBody int64
@@ -110,6 +113,7 @@ type Report struct {
 	IngressReady        bool                        `json:"ingress_ready,omitempty"`
 	Software            []contract.SoftwareIdentity `json:"software,omitempty"`
 	GPUs                *contract.GPUs              `json:"gpus,omitempty"`
+	GPUSupport          *contract.GPUSupport        `json:"gpu_support,omitempty"`
 
 	Onchain             *onchain.Observation    `json:"onchain,omitempty"`
 	ObserverID          string                  `json:"observer_id,omitempty"`
@@ -121,6 +125,7 @@ type Report struct {
 	ConnectorExpiresAt  time.Time               `json:"connector_expires_at,omitempty"`
 	ReportVersion       int                     `json:"report_version,omitempty"`
 	ObservedAt          time.Time               `json:"observed_at,omitempty"`
+	CheckInSentAt       time.Time               `json:"-"`
 	Downloaded          *contract.StageIdentity `json:"downloaded,omitempty"`
 	NodeID              string                  `json:"node_id"`
 	CredentialVersion   int64                   `json:"credential_version"`

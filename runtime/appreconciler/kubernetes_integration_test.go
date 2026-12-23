@@ -50,7 +50,7 @@ func TestLinuxFluxGvisorCleanup(t *testing.T) {
 		}
 		return err
 	}
-	c, input, _, owner, _, _ := fixtureController(t)
+	c, input, _, owner, _, _ := controllerFixture(t, OpenJournal)
 	c.Now = nil
 	if err := kube.Request(ctx, "PATCH", "/api/v1/nodes/"+nodes.Items[0].Metadata.Name, map[string]any{"metadata": map[string]any{"labels": map[string]string{"livepeer.io/node-id": input.value.Metadata.NodeID}}}, nil); err != nil {
 		t.Fatal(err)

@@ -49,8 +49,11 @@ type Metadata struct {
 	// Older APIs refuse reports with unknown fields.
 	AppBudget bool `json:"app_budget,omitempty"`
 	// MachineGPUs says Control Center accepts gpus in Runtime status reports.
-	MachineGPUs    bool   `json:"machine_gpus,omitempty"`
-	UpgradeVersion string `json:"upgrade_version,omitempty"`
+	MachineGPUs bool `json:"machine_gpus,omitempty"`
+	// MachineGPUSupport says Control Center accepts gpu_support in Runtime
+	// status reports.
+	MachineGPUSupport bool   `json:"machine_gpu_support,omitempty"`
+	UpgradeVersion    string `json:"upgrade_version,omitempty"`
 }
 
 type Evidence struct {

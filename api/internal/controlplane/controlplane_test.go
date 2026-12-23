@@ -9,12 +9,14 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/livepeer/control-center/runtime/artifact"
 	protocol "github.com/livepeer/control-center/secrets"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -108,11 +110,19 @@ func requireNoError(t *testing.T, err error) {
 	}
 }
 
-func newTestServer(t *testing.T) *Server {
-	db := testdb.Open(t)
-	if err := Migrate(t.Context(), db); err != nil {
-		t.Fatal(err)
+var controlplaneDatabase = testdb.Template{Prepare: Migrate}
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if err := controlplaneDatabase.Close(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		code = 1
 	}
+	os.Exit(code)
+}
+
+func newTestServer(t *testing.T) *Server {
+	db := controlplaneDatabase.Open(t)
 	if _, err := db.Exec(`INSERT INTO auth.users(id,email,email_confirmed_at) VALUES($1,'a@example.invalid',now()),($2,'b@example.invalid',now())`, ownerA, ownerB); err != nil {
 		t.Fatal(err)
 	}

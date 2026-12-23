@@ -1,0 +1,8 @@
+# The device plugin talks to the kubelet only through its socket, so nothing
+# may connect to it and it connects nowhere.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: livepeer-gpu-device-plugin, namespace: livepeer-gpu}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]

@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -280,14 +281,18 @@ func TestCacheRetainsPeerAppliedAndAttemptedInputs(t *testing.T) {
 }
 
 type sourceFixture struct {
-	source       *Source
-	kube         *fakeKube
-	mu           sync.Mutex
-	data         []byte
-	status       int
-	meta         contract.Metadata
-	reports      []map[string]any
-	cleanupReady bool
+	source         *Source
+	kube           *fakeKube
+	mu             sync.Mutex
+	data           []byte
+	status         int
+	meta           contract.Metadata
+	reports        []map[string]any
+	cleanupReady   bool
+	checkInVersion string
+	checkInReply   string
+	fetches        int
+	configChecks   int
 }
 
 func newFixture(t *testing.T) *sourceFixture {
@@ -301,6 +306,9 @@ func newFixture(t *testing.T) *sourceFixture {
 			t.Error("wrong service credential")
 		}
 		if r.Method == "GET" {
+			f.fetches++
+			w.Header().Set("ETag", `"`+strings.TrimPrefix(artifact.Digest(f.data), "sha256:")+`"`)
+			w.Header().Set(contract.CheckInHeader, f.checkInVersion)
 			if f.cleanupReady {
 				w.Header().Set("X-Livepeer-App-Cleanup-Ready", "true")
 			}
@@ -308,6 +316,28 @@ func newFixture(t *testing.T) *sourceFixture {
 			w.Header().Set("X-Livepeer-Credential-Version", "1")
 			w.WriteHeader(f.status)
 			w.Write(f.data)
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/check-in") {
+			var in struct {
+				Config *contract.CheckInConfig `json:"config"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.Config == nil {
+				t.Error("invalid config check", err)
+				w.WriteHeader(400)
+				return
+			}
+			f.configChecks++
+			if f.checkInReply != "" {
+				w.Write([]byte(f.checkInReply))
+				return
+			}
+			json.NewEncoder(w).Encode(contract.CheckInResponse{
+				Config: &contract.CheckInConfigResult{
+					CheckInResult: contract.CheckInResult{HTTPStatus: 200},
+					Changed:       in.Config.PublishedSHA256 != strings.TrimPrefix(artifact.Digest(f.data), "sha256:"),
+				},
+			})
 			return
 		}
 		var report map[string]any
@@ -331,6 +361,106 @@ func newFixture(t *testing.T) *sourceFixture {
 	f.source = &Source{Control: control, Kube: f.kube, Store: artifact.Store{Directory: filepath.Join(root, "cache")}, ArtifactURL: "http://artifacts.private:8080", IdentityFile: identity}
 	f.set(t, map[string][]byte{"kustomization.yaml": []byte("resources: []\n"), "orchestrator.yaml": []byte("node")}, f.meta)
 	return f
+}
+
+func TestConfigDigestCheckRepairsLocalPublicationAndFetchesChanges(t *testing.T) {
+	f := newFixture(t)
+	set := testutil.Assignment(t)
+	apps, err := appbundle.Render(set, appbundle.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta := f.meta
+	meta.AppsGeneration = set.Generation
+	meta.AppsDigest = apps.Index.IntentDigest
+	meta.AppsPayloadDigest = apps.Digest()
+	files := map[string][]byte{"kustomization.yaml": []byte("resources: []\n")}
+	maps.Copy(files, apps.Files)
+	f.set(t, files, meta)
+	f.checkInVersion = contract.CheckInVersion
+	f.source.CheckIn = transport.NewCheckIn(f.source.Control)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go f.source.CheckIn.Run(ctx)
+
+	sync := func() {
+		t.Helper()
+		if err := f.source.Sync(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertRequests := func(fetches, checks int) {
+		t.Helper()
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if f.fetches != fetches || f.configChecks != checks {
+			t.Fatalf("config fetches/checks = %d/%d, want %d/%d", f.fetches, f.configChecks, fetches, checks)
+		}
+	}
+
+	sync()
+	first := f.kube.last.Digest
+	f.kube.last = nil
+	sync()
+	assertRequests(1, 1)
+	if f.kube.last == nil || f.kube.last.Digest != first {
+		t.Fatal("matching digest did not republish the cached artifact")
+	}
+
+	if err := os.WriteFile(filepath.Join(f.source.Store.Directory, first[7:]+".tar.gz"), []byte("corrupt"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	sync()
+	assertRequests(2, 1)
+	if _, err := f.source.Store.Get(first); err != nil {
+		t.Fatal("corrupt artifact was not recovered", err)
+	}
+
+	badWatermark := meta
+	badWatermark.AppsGeneration--
+	raw, err := json.Marshal(badWatermark)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.source.Store.Directory, "enrollment.json"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	sync()
+	assertRequests(3, 1)
+
+	meta.Generation++
+	f.set(t, files, meta)
+	sync()
+	assertRequests(4, 2)
+	if f.kube.last.Digest == first {
+		t.Fatal("changed bundle was not published")
+	}
+	f.mu.Lock()
+	f.checkInReply = `{"config":{"http_status":503,"code":"database_unavailable"}}`
+	f.mu.Unlock()
+	if err := f.source.Sync(ctx); transport.ErrorCode(err) != "database_unavailable" {
+		t.Fatalf("explicit API refusal was lost: %v", err)
+	}
+	assertRequests(4, 3)
+	sync()
+	assertRequests(5, 3)
+	for i, reply := range []string{"invalid check-in response", strings.Repeat("x", 16385)} {
+		f.mu.Lock()
+		f.checkInReply = reply
+		f.mu.Unlock()
+		sync()
+		assertRequests(6+i, 4+i)
+		if f.source.deliveryFailure.Load() {
+			t.Fatal("successful GET fallback marked configuration delivery failed")
+		}
+	}
+	f.mu.Lock()
+	f.status = http.StatusServiceUnavailable
+	f.mu.Unlock()
+	if err := f.source.Sync(ctx); !transport.IsStatus(err, http.StatusServiceUnavailable) || !f.source.deliveryFailure.Load() {
+		t.Fatalf("failed GET fallback was not reported: %v", err)
+	}
+	assertRequests(8, 6)
 }
 
 func TestTerminalSelectionIsGatedAndNeverRepublishesRetainedWorkload(t *testing.T) {
@@ -817,5 +947,143 @@ func TestGPUInventoryIsReportedOnlyToAPIsThatAcceptIt(t *testing.T) {
 	gpus = contract.GPUs{}
 	if err := json.Unmarshal(b, &gpus); err != nil || gpus.DriverVersion != "550.54.15" || len(gpus.Devices) != 1 || gpus.Devices[0].KernelDriver != "nvidia" {
 		t.Fatalf("driver change not reported: %s", b)
+	}
+}
+
+func TestGPUSupportIsReportedOnlyToAPIsThatAcceptIt(t *testing.T) {
+	f := newFixture(t)
+	f.source.GPUSupportFile = filepath.Join(t.TempDir(), "gpu.json")
+	allocatable := "1"
+	// rewrite, when set, is written to gpu.json while the report lists Pods.
+	rewrite := ""
+	f.kube.reply = func(path string) any {
+		if rewrite != "" && strings.Contains(path, "/pods?") {
+			if err := os.WriteFile(f.source.GPUSupportFile, []byte(rewrite), 0o644); err != nil {
+				t.Error(err)
+			}
+			rewrite = ""
+		}
+		switch {
+		case strings.HasPrefix(path, "/api/v1/nodes?labelSelector="):
+			if path != "/api/v1/nodes?labelSelector="+url.QueryEscape("livepeer.io/node-id="+f.meta.NodeID) {
+				t.Error("another node read", path)
+			}
+			status := map[string]any{"allocatable": map[string]string{"cpu": "4"}}
+			if allocatable != "" {
+				status["allocatable"] = map[string]string{"cpu": "4", "nvidia.com/gpu": allocatable}
+			}
+			return map[string]any{"items": []any{map[string]any{"status": status}}}
+		case strings.Contains(path, "/pods?"):
+			return json.RawMessage(`{"items":[]}`)
+		}
+		return nil
+	}
+	report := func(meta contract.Metadata) (contract.GPUSupport, bool) {
+		t.Helper()
+		if err := f.source.report(t.Context(), &delivery{Metadata: meta}); err != nil {
+			t.Fatal(err)
+		}
+		raw, ok := f.lastReport()["gpu_support"]
+		var g contract.GPUSupport
+		if ok {
+			b, _ := json.Marshal(raw)
+			if err := json.Unmarshal(b, &g); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return g, ok
+	}
+	// As bootstrap writes it.
+	recorded := time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
+	record := `{"recorded_at":"` + recorded + `","state":"offered","smoke":"passed","smoke_at":"2026-12-22T11:07:07Z"}`
+	if err := os.WriteFile(f.source.GPUSupportFile, []byte(record), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := report(f.meta); ok {
+		t.Fatal("GPU support sent to an API that rejects unknown fields")
+	}
+	meta := f.meta
+	meta.MachineGPUSupport = true
+	g, ok := report(meta)
+	if !ok || g.State != contract.GPUSupportOffered || g.Smoke != "passed" || g.SmokeAt == nil || !g.SmokeAt.Equal(time.Date(2026, 12, 22, 11, 7, 7, 0, time.UTC)) ||
+		g.Allocatable == nil || *g.Allocatable != 1 {
+		t.Fatalf("GPU support: %+v", g)
+	}
+	// A bootstrap write while the report reads the host features leaves the
+	// record out of that report; the next one has it.
+	rewrite = `{"recorded_at":"` + recorded + `","state":"withdrawn","reason":"smoke_failed"}`
+	if _, ok := report(meta); ok {
+		t.Fatal("GPU support changed during the report was sent")
+	}
+	if g, ok := report(meta); !ok || g.State != contract.GPUSupportWithdrawn {
+		t.Fatalf("next report: %+v", g)
+	}
+	if err := os.WriteFile(f.source.GPUSupportFile, []byte(record), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// No GPU registered is zero; an unreadable node is unknown.
+	allocatable = ""
+	if g, _ := report(meta); g.Allocatable == nil || *g.Allocatable != 0 {
+		t.Fatalf("no registered GPU: %+v", g)
+	}
+	allocatable = "lots"
+	if g, ok := report(meta); !ok || g.Allocatable != nil {
+		t.Fatalf("unreadable allocatable: %+v", g)
+	}
+	allocatable = "1"
+	// A host with GPU support off has nothing to allocate; its node is not read.
+	nodeReads := 0
+	reply := f.kube.reply
+	f.kube.reply = func(path string) any {
+		if strings.HasPrefix(path, "/api/v1/nodes?") {
+			nodeReads++
+		}
+		return reply(path)
+	}
+	if err := os.WriteFile(f.source.GPUSupportFile, []byte(`{"recorded_at":"`+recorded+`","state":"off"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if g, ok := report(meta); !ok || g.State != contract.GPUSupportOff || g.Allocatable != nil || nodeReads != 0 {
+		t.Fatalf("GPU support off: %+v, %d node reads", g, nodeReads)
+	}
+	// A report that reads the node for a K3s upgrade reads it once.
+	if err := os.WriteFile(f.source.GPUSupportFile, []byte(record), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	upgrading := meta
+	upgrading.UpgradeVersion = "v1.37.4+k3s1"
+	if g, _ := report(upgrading); g.Allocatable == nil || *g.Allocatable != 1 || nodeReads != 1 {
+		t.Fatalf("node read twice: %+v, %d node reads", g, nodeReads)
+	}
+	// When that read fails, the count is unknown, not read again.
+	counting := f.kube.reply
+	f.kube.reply = func(path string) any {
+		if strings.HasPrefix(path, "/api/v1/nodes?") {
+			nodeReads++
+			return json.RawMessage(`{"items":[]}`)
+		}
+		return reply(path)
+	}
+	nodeReads = 0
+	if g, ok := report(upgrading); !ok || g.State != contract.GPUSupportOffered || g.Allocatable != nil || nodeReads != 1 {
+		t.Fatalf("failed upgrade node read: %+v, %d node reads", g, nodeReads)
+	}
+	f.kube.reply = counting
+	// A missing, future, unknown or inconsistent record is not reported.
+	for _, invalid := range []string{`{}`, `{"recorded_at":"2999-01-01T00:00:00Z","state":"offered"}`,
+		`{"recorded_at":"` + recorded + `","state":"on"}`, `{"recorded_at":"` + recorded + `","state":"withdrawn"}`,
+		`{"recorded_at":"` + recorded + `","state":"offered","smoke":"passed"}`, `not json`} {
+		if err := os.WriteFile(f.source.GPUSupportFile, []byte(invalid), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := report(meta); ok {
+			t.Fatal("invalid GPU support reported", invalid)
+		}
+	}
+	if err := os.Remove(f.source.GPUSupportFile); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := report(meta); ok {
+		t.Fatal("GPU support reported without a record")
 	}
 }

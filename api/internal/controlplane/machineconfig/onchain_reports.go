@@ -65,7 +65,7 @@ func prepareOnchainReport(ctx context.Context, tx *sql.Tx, m Machine, r Report) 
 		if errors.Is(err, sql.ErrNoRows) {
 			err = rejected("onchain_grant_unknown")
 		}
-		return prepared, err
+		return prepared, reportDBError(err, "onchain_grant")
 	}
 	return prepared, nil
 }
@@ -80,7 +80,7 @@ func (s *Manager) acceptOnchainReport(ctx context.Context, tx *sql.Tx, m Machine
 		if errors.Is(err, sql.ErrNoRows) {
 			err = rejected("bundle_changed")
 		}
-		return err
+		return reportDBError(err, "onchain_bundle")
 	}
 	if r.ClockUncertain || time.Since(r.ObservedAt) > s.config.StatusTTL {
 		return nil
@@ -88,7 +88,7 @@ func (s *Manager) acceptOnchainReport(ctx context.Context, tx *sql.Tx, m Machine
 	p := r.Onchain
 	if p.Ready && prepared.needsReady {
 		if _, err := tx.ExecContext(ctx, `UPDATE lpcc.onchain_grants SET ready_at=now() WHERE grant_id=$1::uuid`, p.GrantID); err != nil {
-			return err
+			return reportDBError(err, "onchain_ready")
 		}
 	}
 	// Keep the machine lock out of any grant or initialization wait.
@@ -96,11 +96,14 @@ func (s *Manager) acceptOnchainReport(ctx context.Context, tx *sql.Tx, m Machine
  FROM (SELECT grant_id FROM lpcc.onchain_grants WHERE node_id=$1 AND revoked_at IS NULL
  AND ($2::bigint IS NULL OR issued_sequence<$2) FOR NO KEY UPDATE NOWAIT) predecessor
  WHERE g.grant_id=predecessor.grant_id`, m.NodeID, prepared.issuedSequence)
-	if err == nil && prepared.issuedSequence.Valid && p.Ready {
+	if err != nil {
+		return reportDBError(err, "onchain_predecessor")
+	}
+	if prepared.issuedSequence.Valid && p.Ready {
 		_, err = tx.ExecContext(ctx, `UPDATE lpcc.onchain_state s SET initialized=true
  FROM (SELECT fingerprint FROM lpcc.onchain_state
  WHERE fingerprint=(SELECT fingerprint FROM lpcc.enrollments WHERE node_id=$1) AND NOT initialized
  FOR NO KEY UPDATE NOWAIT) uninitialized WHERE s.fingerprint=uninitialized.fingerprint`, m.NodeID)
 	}
-	return err
+	return reportDBError(err, "onchain_initialization")
 }

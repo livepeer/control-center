@@ -37,13 +37,16 @@ check_host_paths() {
 }
 
 check_resources() {
-  local parent="$INSTALL_DIR" memory free
+  local parent="$INSTALL_DIR" memory free need=10485760 purpose=''
   (( $(nproc --all) >= 2 )) || die 'at least 2 CPUs are required'
   memory=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)
   (( memory >= 3800000 )) || die 'at least 4 GiB physical RAM is required'
   while [[ ! -e "$parent" ]]; do parent=${parent%/*}; [[ -n "$parent" ]] || parent=/; done
   free=$(df -Pk "$parent" | awk 'NR == 2 {print $4}')
-  (( free >= 10485760 )) || die 'at least 10 GiB free disk is required'
+  # GPU app images carry CUDA libraries and model files. Once GPU support is
+  # on, they fill the disk, so later runs keep the usual minimum.
+  if gpu_turning_on; then need=41943040; purpose=' for GPU app images'; fi
+  (( free >= need )) || die "at least $(( need / 1048576 )) GiB free disk is required$purpose"
 }
 
 check_kernel() {
@@ -193,9 +196,11 @@ preflight() {
   if [[ ! -d /run/systemd/system ]] || ! systemctl show-environment >/dev/null; then die 'systemd must be running on the host'; fi
   [[ ! -e "$INSTALL_DIR" || -d "$INSTALL_DIR" ]] || die 'installation root must be a directory'
   check_host_paths bin bin/k3s runtimes runtimes/gvisor download download/k3s \
-    download/gvisor "download/gvisor/$GVISOR_VERSION" download/flux "download/flux/$FLUX_VERSION"
+    download/gvisor "download/gvisor/$GVISOR_VERSION" download/flux "download/flux/$FLUX_VERSION" \
+    download/nvidia-toolkit "download/nvidia-toolkit/$NVIDIA_TOOLKIT_VERSION"
   check_resources
   check_kernel
+  preflight_gpu
   check_existing_installation
   nft list tables >/dev/null || die 'nftables kernel support and CAP_NET_ADMIN are required'
   if (( ! MANAGED )) && nft list table inet livepeer_bootstrap >/dev/null 2>&1; then

@@ -2,6 +2,7 @@
 package httpsource
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -33,6 +34,7 @@ type Kubernetes interface {
 type Source struct {
 	Onchain         func(context.Context, contract.Metadata, bool, bool, string) *onchain.Observation
 	Control         *transport.Control
+	CheckIn         *transport.CheckIn
 	Reporter        transport.Requester
 	Kube            Kubernetes
 	Store           artifact.Store
@@ -50,14 +52,18 @@ type Source struct {
 	NodeName         string
 	// GPUs reads the host's GPU inventory for reports.
 	GPUs hardware.GPUReader
+	// GPUSupportFile is the GPU support that bootstrap recorded.
+	GPUSupportFile string
 }
 
 type delivery struct {
-	Metadata     contract.Metadata
-	Digest       string
-	AppError     string
-	Downloaded   *contract.StageIdentity
-	DownloadedAt time.Time
+	Metadata      contract.Metadata
+	Digest        string
+	ArchiveSHA256 string
+	Artifact      transport.Artifact
+	AppError      string
+	Downloaded    *contract.StageIdentity
+	DownloadedAt  time.Time
 }
 
 // Desired never lends authority from a different installed enrollment.
@@ -94,6 +100,24 @@ func (s *Source) Sync(ctx context.Context) error {
 	return err
 }
 func (s *Source) sync(ctx context.Context) error {
+	if d := s.published.Load(); s.CheckIn != nil && s.CheckIn.Enabled() && d != nil &&
+		!d.Metadata.Terminal && d.ArchiveSHA256 != "" && d.AppError == "" && !s.deliveryFailure.Load() && s.installed(d.Metadata) {
+		if s.cachedPublication(d) {
+			changed, err := s.CheckIn.CheckConfig(ctx, d.ArchiveSHA256)
+			switch {
+			case err == nil && !changed:
+				if err := s.Kube.Publish(ctx, SourceName, &d.Artifact, true, "Succeeded"); err != nil {
+					return err
+				}
+				s.gc(ctx, d.Digest)
+				return nil
+			case err != nil && ctx.Err() != nil:
+				return ctx.Err()
+			case err != nil && s.CheckIn.Enabled() && !recoverableConfigCheck(err):
+				return err
+			}
+		}
+	}
 	data, headers, err := s.Control.Request(ctx, "config", nil, artifact.MaxArchive)
 	if err != nil {
 		return err
@@ -189,7 +213,10 @@ func (s *Source) sync(ctx context.Context) error {
 		return err
 	}
 	a := transport.Artifact{Digest: digest, Revision: digest, Path: "artifacts/" + digest[7:] + ".tar.gz", URL: strings.TrimRight(s.ArtifactURL, "/") + "/artifacts/" + digest[7:] + ".tar.gz", Size: len(data), LastUpdateTime: info.ModTime().UTC().Format(time.RFC3339)}
-	d := &delivery{Metadata: m, Digest: digest, AppError: delivered.AppsError}
+	d := &delivery{Metadata: m, Digest: digest, Artifact: a, AppError: delivered.AppsError}
+	if !m.Terminal && headers.Get("ETag") == `"`+strings.TrimPrefix(inputDigest, "sha256:")+`"` {
+		d.ArchiveSHA256 = strings.TrimPrefix(inputDigest, "sha256:")
+	}
 	if appErr == nil {
 		d.Downloaded = &contract.StageIdentity{Generation: m.AppsGeneration, AppsDigest: m.AppsDigest, ArtifactDigest: inputDigest}
 		d.DownloadedAt = time.Now().UTC()
@@ -208,8 +235,39 @@ func (s *Source) sync(ctx context.Context) error {
 	}
 	s.published.Store(d)
 	s.reporting.Store(d)
+	if s.CheckIn != nil {
+		s.CheckIn.SetEnabled(!m.Terminal && headers.Get(contract.CheckInHeader) == contract.CheckInVersion)
+	}
 	s.gc(ctx, digest)
 	return nil
+}
+
+func recoverableConfigCheck(err error) bool {
+	switch transport.ErrorCode(err) {
+	case "control_timeout", "control_unavailable", "check_in_response":
+		return true
+	}
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, transport.ErrCheckInUnsupported) ||
+		transport.IsStatus(err, http.StatusNotFound)
+}
+
+func (s *Source) cachedPublication(d *delivery) bool {
+	seen, err := os.ReadFile(filepath.Join(s.Store.Directory, strings.TrimPrefix(d.Digest, "sha256:")+".seen"))
+	if err != nil || string(seen) != d.Digest {
+		return false
+	}
+	raw, err := os.ReadFile(filepath.Join(s.Store.Directory, "enrollment.json"))
+	if err != nil {
+		return false
+	}
+	m, err := transport.ReadMetadata(raw)
+	if err != nil || m.NodeID != d.Metadata.NodeID || m.CredentialVersion != d.Metadata.CredentialVersion ||
+		m.Generation != d.Metadata.Generation || m.AppsGeneration != d.Metadata.AppsGeneration ||
+		m.AppsDigest != d.Metadata.AppsDigest || m.Terminal {
+		return false
+	}
+	_, err = s.Store.Get(d.Digest)
+	return err == nil
 }
 func formatInt(n int64) string { b, _ := json.Marshal(n); return string(b) }
 
@@ -380,6 +438,8 @@ func (s *Source) report(ctx context.Context, d *delivery) error {
 	}
 	var k3sVersion string
 	var hostUpgradeHash string
+	// GPU support reuses this node read when there is one.
+	var node *nodeGPUs
 	if m.UpgradeVersion != "" {
 		var nodes struct {
 			Items []struct {
@@ -390,13 +450,17 @@ func (s *Source) report(ctx context.Context, d *delivery) error {
 					NodeInfo struct {
 						Version string `json:"kubeletVersion"`
 					} `json:"nodeInfo"`
+					Allocatable map[string]string `json:"allocatable"`
 				} `json:"status"`
 			} `json:"items"`
 		}
 		err := s.Kube.Request(ctx, http.MethodGet, "/api/v1/nodes?labelSelector="+url.QueryEscape("livepeer.io/node-id="+m.NodeID), nil, &nodes)
+		// A failed read leaves the count unknown rather than reading again.
+		node = &nodeGPUs{}
 		if err == nil && len(nodes.Items) == 1 {
 			k3sVersion = nodes.Items[0].Status.NodeInfo.Version
 			hostUpgradeHash = nodes.Items[0].Metadata.Labels["plan.upgrade.cattle.io/livepeer-host-components"]
+			node.count, node.known = allocatableGPUCount(nodes.Items[0].Status.Allocatable)
 		}
 		ready = ready && k3sVersion == m.UpgradeVersion
 	}
@@ -411,13 +475,30 @@ func (s *Source) report(ctx context.Context, d *delivery) error {
 	if reporter == nil {
 		reporter = s.Control
 	}
+	// Bootstrap writes gpu.json and the host features one after the other, so
+	// gpu.json is read before and after the features, and a change in between
+	// leaves it out of this report. Bootstrap withdraws GPUs in gpu.json first
+	// and offers them in the features first, so the features are never behind
+	// gpu.json; while they are ahead, Control Center's status follows them.
+	var gpuRecord []byte
+	if m.MachineGPUSupport {
+		gpuRecord = s.readGPUSupport()
+	}
+	software := s.software(ctx, s.NodeName)
+	var gpuSupport *contract.GPUSupport
+	if gpuRecord != nil && bytes.Equal(gpuRecord, s.readGPUSupport()) {
+		gpuSupport = s.gpuSupport(ctx, m.NodeID, node, gpuRecord)
+	}
 	payload := map[string]any{"node_id": m.NodeID, "credential_version": m.CredentialVersion, "component": "runtime", "generation": m.Generation,
-		"ingress_ready": ingressReady, "ingress_config_digest": ingressDigest, "bundle_sha256": strings.TrimPrefix(revision, "sha256:"), "config_digest": actual, "k3s_version": k3sVersion, "ready": ready, "https": strings.HasPrefix(s.Control.ConfigURL, "https://"), "reason": reason, "bundle_format": contract.BundleFormat, "apps_error": appErrorReason(d.AppError), "observed_at": observedAt, "software": s.software(ctx, s.NodeName)}
+		"ingress_ready": ingressReady, "ingress_config_digest": ingressDigest, "bundle_sha256": strings.TrimPrefix(revision, "sha256:"), "config_digest": actual, "k3s_version": k3sVersion, "ready": ready, "https": strings.HasPrefix(s.Control.ConfigURL, "https://"), "reason": reason, "bundle_format": contract.BundleFormat, "apps_error": appErrorReason(d.AppError), "observed_at": observedAt, "software": software}
 	if hostUpgradeHash != "" {
 		payload["host_upgrade_hash"] = hostUpgradeHash
 	}
 	if m.MachineGPUs {
 		payload["gpus"] = s.GPUs.Read()
+	}
+	if gpuSupport != nil {
+		payload["gpu_support"] = gpuSupport
 	}
 	if s.Onchain != nil {
 		payload["onchain"] = s.Onchain(ctx, m, applied && actual == m.ConfigDigest && podUID != "", ready, podUID)
@@ -446,6 +527,9 @@ func (s *Source) gc(ctx context.Context, current string) {
 	for _, c := range []string{"node", "connector", "ingress", "app-reconciler", "upgrade-controller"} {
 		names = append(names, "livepeer-"+c)
 	}
+	// livepeer-gpu is left out: these pins keep the archives that applied()
+	// compares, which never include it, and Flux fetches only the current
+	// revision.
 	// Only hosts that applied the telemetry RBAC may read its Kustomization.
 	if s.hostFeatures()["telemetry"] >= 1 {
 		names = append(names, "livepeer-telemetry")

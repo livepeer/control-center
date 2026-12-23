@@ -174,7 +174,7 @@ export function Administration({ session, machineView }: { session: Session; mac
     <PublisherRecovery session={session} />
     <h3 id="machine-fleet" ref={fleetHeading} tabIndex={-1}>Machine fleet <span className="count">{machines.length}</span></h3>
     <div className="machine-panel table-scroll">
-      <table><thead><tr><th>MACHINE</th><th>ORCHESTRATOR</th><th>K3S VERSION</th><th>LAST CONFIG REQUEST</th><th>APPS</th><th>RUNTIME</th></tr></thead>
+      <table><thead><tr><th>MACHINE</th><th>ORCHESTRATOR</th><th>K3S VERSION</th><th>LAST BUNDLE REQUEST</th><th>APPS</th><th>RUNTIME</th></tr></thead>
         <tbody>{machines.map(machine => {
           const machinePath = `/admin/machines/${machine.node_id}`
           const appsAction = machine.terminal ? 'Inspect cleanup' : 'Manage apps'
@@ -182,7 +182,7 @@ export function Administration({ session, machineView }: { session: Session; mac
             <td><strong>{machine.hostname}</strong><code>{machine.node_id}</code></td>
             <td><code>{machine.orchestrator_address}</code></td>
             <td>{machine.k3s_version}</td>
-            <td>{machine.last_config_fetch_at ? new Date(machine.last_config_fetch_at).toLocaleString() : 'Awaiting first request'}</td>
+            <td>{machine.last_config_fetch_at ? new Date(machine.last_config_fetch_at).toLocaleString() : 'Awaiting first bundle request'}</td>
             <td><a className="button fleet-action" href={`${machinePath}/${machine.terminal ? 'status' : 'apps'}`} aria-label={`${appsAction} for ${machine.hostname}`}>{appsAction}</a>{machine.terminal && <p>Retired — cleanup pending</p>}</td>
             <td><a className="button fleet-action" href={`${machinePath}/status`} aria-label={`Runtime status for ${machine.hostname}`}>Runtime status</a><MachineReadinessBadge machine={machine} /></td>
           </tr>

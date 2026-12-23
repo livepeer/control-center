@@ -19,6 +19,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -32,8 +33,9 @@ var appReportPath = regexp.MustCompile(`^apps/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4
 // HTTPError is a refused request. Code is the reason the server gave, when
 // it sent one. Error stays a fixed classification, since callers report it.
 type HTTPError struct {
-	Status int
-	Code   string
+	Status     int
+	Code       string
+	RetryAfter int
 }
 
 func (e *HTTPError) Error() string { return fmt.Sprintf("http_status_%d", e.Status) }
@@ -70,6 +72,9 @@ func ValidCode(s string) bool { return errorCodePattern.MatchString(s) }
 // {"error":"stale status","code":"drain_target_mismatch"}.
 func responseError(resp *http.Response) *HTTPError {
 	e := &HTTPError{Status: resp.StatusCode}
+	if seconds, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && seconds > 0 {
+		e.RetryAfter = seconds
+	}
 	var body struct {
 		Code string `json:"code"`
 	}
@@ -113,7 +118,7 @@ func (c *Control) Request(ctx context.Context, endpoint string, payload any, lim
 	if c.ConfigURL != c.approvedURL || c.Base != c.approvedBase {
 		return nil, nil, errors.New("control_origin_changed")
 	}
-	if endpoint != "config" && endpoint != "status" && endpoint != "removal-ack" && endpoint != "tunnel/connector-token" && endpoint != "onchain/credentials" && endpoint != "telemetry/token" && !appReportPath.MatchString(endpoint) {
+	if endpoint != "config" && endpoint != "check-in" && endpoint != "status" && endpoint != "removal-ack" && endpoint != "tunnel/connector-token" && endpoint != "onchain/credentials" && endpoint != "telemetry/token" && !appReportPath.MatchString(endpoint) {
 		return nil, nil, errors.New("control_endpoint")
 	}
 	token, err := os.ReadFile(c.TokenFile)
@@ -143,6 +148,9 @@ func (c *Control) Request(ctx context.Context, endpoint string, payload any, lim
 	}
 	resp, err := c.Client.Do(req)
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, nil, errors.New("control_timeout")
+		}
 		return nil, nil, errors.New("control_unavailable")
 	}
 	defer resp.Body.Close()
@@ -150,7 +158,13 @@ func (c *Control) Request(ctx context.Context, endpoint string, payload any, lim
 		return nil, nil, responseError(resp)
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	if err != nil || int64(len(b)) > limit {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return nil, nil, errors.New("control_timeout")
+	}
+	if err != nil {
+		return nil, nil, errors.New("control_unavailable")
+	}
+	if int64(len(b)) > limit {
 		return nil, nil, errors.New("control_response_size")
 	}
 	return b, resp.Header, nil
