@@ -245,26 +245,32 @@ func (s *Server) auditedMutation(action AdminAction, adminOnly bool, prepare fun
 }
 
 func (s *Server) applyAuditedMutation(ctx context.Context, user UserIdentity, action AdminAction, adminOnly bool, apply AdminApply) (AdminChange, error) {
+	return s.applyAuditedChange(ctx, "user", user.ID, action, func(ctx context.Context, tx *sql.Tx) (AdminChange, error) {
+		if adminOnly {
+			yes, err := hasAdmin(ctx, tx, user.ID)
+			if err != nil {
+				return AdminChange{}, err
+			}
+			if !yes {
+				return AdminChange{}, problem(403, "administrator_required", "Administrator access is required.")
+			}
+		}
+		return apply(ctx, tx, user)
+	})
+}
+
+func (s *Server) applyAuditedChange(ctx context.Context, actorKind, actorID string, action AdminAction, apply func(context.Context, *sql.Tx) (AdminChange, error)) (AdminChange, error) {
 	tx, err := s.policyTx(ctx)
 	if err != nil {
 		return AdminChange{}, err
 	}
 	defer tx.Rollback()
-	if adminOnly {
-		yes, err := hasAdmin(ctx, tx, user.ID)
-		if err == nil && !yes {
-			err = problem(403, "administrator_required", "Administrator access is required.")
-		}
-		if err != nil {
-			return AdminChange{}, err
-		}
-	}
-	change, err := apply(ctx, tx, user)
+	change, err := apply(ctx, tx)
 	if err == nil && (change.Status < 200 || change.Status > 299 || !validTarget(change.Target) || change.Target.Revision == "") {
 		err = errors.New("invalid administrative result")
 	}
 	if err == nil && change.Changed {
-		err = writeAudit(ctx, tx, "user", user.ID, action, change.Target, "success", "changed")
+		err = writeAudit(ctx, tx, actorKind, actorID, action, change.Target, "success", "changed")
 	}
 	if err == nil {
 		err = tx.Commit()

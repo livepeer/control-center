@@ -196,24 +196,29 @@ func (s *Server) respondRegistry(w http.ResponseWriter, result any, err error) {
 	respond(w, 200, result)
 }
 
-func (s *Server) authorizeRegistryWrite(r *http.Request, user UserIdentity, selected string) (string, bool, error) {
+func (s *Server) authorizeRegistryWrite(r *http.Request, actor registryActor, selected string, retire bool) (string, bool, error) {
 	if r.PathValue("catalog") != "" {
-		slug, err := s.authorizeCatalogPath(r, user)
+		slug, err := s.authorizePublisherAppPath(r, actor, retire)
 		return slug, false, err
 	}
 	slug, admin, err := registryCatalog(r, selected)
 	if err == nil {
-		err = requireCatalogWriter(r.Context(), s.db, slug, user.ID, true)
+		err = actor.requireCatalogAccess(r.Context(), s.db, slug, true, retire)
 	}
 	return slug, admin, err
 }
 
 func (s *Server) preparePublication(r *http.Request, user UserIdentity) (AdminApply, error) {
+	apply, err := s.preparePublicationFor(r, registryActor{id: user.ID})
+	return apply.forUser(), err
+}
+
+func (s *Server) preparePublicationFor(r *http.Request, actor registryActor) (registryApply, error) {
 	var input registryDraft
 	if err := registryInput(r, &input); err != nil {
 		return nil, err
 	}
-	slug, admin, err := s.authorizeRegistryWrite(r, user, input.Catalog)
+	slug, admin, err := s.authorizeRegistryWrite(r, actor, input.Catalog, false)
 	if err != nil {
 		return nil, err
 	}
@@ -224,7 +229,7 @@ func staleRegistryHead() error {
 	return problem(409, "stale_head", "Another revision has been published. Refresh before publishing.")
 }
 
-func (s *Server) prepareRegistryPublication(ctx context.Context, slug, name, source, expected string, admin bool) (AdminApply, error) {
+func (s *Server) prepareRegistryPublication(ctx context.Context, slug, name, source, expected string, admin bool) (registryApply, error) {
 	create := name == ""
 	if create && expected != "" {
 		return nil, problem(400, "invalid_precondition", "Provide a workload name when updating a revision.")
@@ -249,18 +254,26 @@ func (s *Server) prepareRegistryPublication(ctx context.Context, slug, name, sou
 		return nil, problem(400, "app_name_mismatch", "Definition name must match the app path.")
 	}
 
-	return func(ctx context.Context, tx *sql.Tx, u UserIdentity) (AdminChange, error) {
-		if err := requireCatalogWriter(ctx, tx, slug, u.ID, admin); err != nil {
+	return func(ctx context.Context, tx *sql.Tx, actor registryActor) (AdminChange, error) {
+		if err := actor.requireCatalogAccess(ctx, tx, slug, admin, false); err != nil {
 			return AdminChange{}, err
 		}
-		if err := requirePublisherOperator(ctx, tx, u.ID); err != nil {
+		if err := actor.requirePublishingEligibility(ctx, tx, slug); err != nil {
 			return AdminChange{}, err
 		}
-		return s.publishRevision(ctx, tx, u, appPath, slug, d, source, expected, create, b)
+		if err := actor.requireLiveCredential(ctx, tx); err != nil {
+			return AdminChange{}, err
+		}
+		return s.publishRevision(ctx, tx, actor, appPath, slug, d, source, expected, create, b)
 	}, nil
 }
 func (s *Server) prepareRetireApp(r *http.Request, user UserIdentity) (AdminApply, error) {
-	slug, admin, err := s.authorizeRegistryWrite(r, user, "")
+	apply, err := s.prepareRetirementFor(r, registryActor{id: user.ID})
+	return apply.forUser(), err
+}
+
+func (s *Server) prepareRetirementFor(r *http.Request, actor registryActor) (registryApply, error) {
+	slug, admin, err := s.authorizeRegistryWrite(r, actor, "", true)
 	if err != nil {
 		return nil, err
 	}
@@ -274,13 +287,13 @@ func (s *Server) prepareRetireApp(r *http.Request, user UserIdentity) (AdminAppl
 	return prepareRegistryRetirement(slug, r.PathValue("name"), r.PathValue("revision_id"), input.Expected, admin)
 }
 
-func prepareRegistryRetirement(slug, name, revisionID string, expected int64, admin bool) (AdminApply, error) {
+func prepareRegistryRetirement(slug, name, revisionID string, expected int64, admin bool) (registryApply, error) {
 	id, err := uuid.Parse(revisionID)
 	if err != nil || expected < 1 {
 		return nil, problem(400, "invalid_precondition", "Provide a revision UUID and positive expected_state_version.")
 	}
-	return func(ctx context.Context, tx *sql.Tx, u UserIdentity) (AdminChange, error) {
-		if err := requireCatalogWriter(ctx, tx, slug, u.ID, admin); err != nil {
+	return func(ctx context.Context, tx *sql.Tx, actor registryActor) (AdminChange, error) {
+		if err := actor.requireCatalogAccess(ctx, tx, slug, admin, true); err != nil {
 			return AdminChange{}, err
 		}
 		rev, err := loadRevision(ctx, tx, name, id.String())
@@ -292,7 +305,10 @@ func prepareRegistryRetirement(slug, name, revisionID string, expected int64, ad
 			if rev.Lifecycle.Version != expected {
 				return AdminChange{}, problem(409, "stale_revision_state", "Revision state changed. Refresh before retiring.")
 			}
-			if _, err = tx.ExecContext(ctx, `UPDATE lpcc.app_revision_state SET version=2,retired_at=now(),retired_by=$2 WHERE revision_id=$1`, id.String(), u.ID); err != nil {
+			if err := actor.requireLiveCredential(ctx, tx); err != nil {
+				return AdminChange{}, err
+			}
+			if _, err = tx.ExecContext(ctx, `UPDATE lpcc.app_revision_state SET version=2,retired_at=now(),retired_by=$2,retired_by_kind=$3 WHERE revision_id=$1`, id.String(), actor.id, actor.kind()); err != nil {
 				return AdminChange{}, err
 			}
 			rev, err = loadRevision(ctx, tx, name, id.String())

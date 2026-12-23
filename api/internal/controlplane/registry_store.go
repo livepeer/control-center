@@ -121,7 +121,7 @@ func revisionForBinding(ctx context.Context, tx *sql.Tx, current *schema.Revisio
 
 const maxWorkloadsPerCatalog = 20
 
-func (s *Server) publishRevision(ctx context.Context, tx *sql.Tx, user UserIdentity, appPath, slug string, d schema.DefinitionV1, source, expected string, create bool, b []byte) (AdminChange, error) {
+func (s *Server) publishRevision(ctx context.Context, tx *sql.Tx, actor registryActor, appPath, slug string, d schema.DefinitionV1, source, expected string, create bool, b []byte) (AdminChange, error) {
 	digest := schema.Digest(b)
 	old, err := readRevision(tx.QueryRowContext(ctx, `SELECT `+revisionColumns+revisionFrom+`WHERE r.app_name=$1 AND r.digest=$2`, appPath, digest))
 	if err == nil {
@@ -162,7 +162,7 @@ func (s *Server) publishRevision(ctx context.Context, tx *sql.Tx, user UserIdent
 	}
 
 	id := uuid.New().String()
-	_, err = tx.ExecContext(ctx, `INSERT INTO lpcc.app_revisions(revision_id,app_name,revision,app_version,schema_version,canonical_format,canonical,digest,source_toml,published_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, id, appPath, next, d.AppVersion, d.SchemaVersion, schema.CanonicalFormat, b, digest, source, user.ID)
+	_, err = tx.ExecContext(ctx, `INSERT INTO lpcc.app_revisions(revision_id,app_name,revision,app_version,schema_version,canonical_format,canonical,digest,source_toml,published_by,published_by_kind) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`, id, appPath, next, d.AppVersion, d.SchemaVersion, schema.CanonicalFormat, b, digest, source, actor.id, actor.kind())
 	if err == nil {
 		_, err = tx.ExecContext(ctx, `INSERT INTO lpcc.app_revision_state(revision_id) VALUES($1)`, id)
 	}

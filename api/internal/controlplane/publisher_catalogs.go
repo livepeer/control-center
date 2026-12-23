@@ -112,9 +112,8 @@ func (s *Server) publisherCatalogList(ctx context.Context, userID, after string,
 	return map[string]any{"catalogs": catalogs, "next_after_slug": next}, nil
 }
 
-func (s *Server) authorizeCatalogPath(r *http.Request, user UserIdentity) (string, error) {
-	slug, name := r.PathValue("catalog"), r.PathValue("name")
-	slug, path, err := s.publisherPath(r.Context(), user.ID, slug, name)
+func (s *Server) authorizePublisherAppPath(r *http.Request, actor registryActor, retire bool) (string, error) {
+	slug, path, err := s.publisherActorPath(r.Context(), actor, r.PathValue("catalog"), r.PathValue("name"), retire)
 	if err != nil {
 		return "", err
 	}
@@ -124,6 +123,18 @@ func (s *Server) authorizeCatalogPath(r *http.Request, user UserIdentity) (strin
 }
 
 func (s *Server) publisherPath(ctx context.Context, userID, slug, name string) (string, string, error) {
+	return s.publisherActorPath(ctx, registryActor{id: userID}, slug, name, false)
+}
+
+func (s *Server) publisherActorPath(ctx context.Context, actor registryActor, slug, name string, retire bool) (string, string, error) {
+	slug, name, err := normalizePublisherPath(slug, name)
+	if err == nil {
+		err = actor.requireCatalogAccess(ctx, s.db, slug, false, retire)
+	}
+	return slug, name, err
+}
+
+func normalizePublisherPath(slug, name string) (string, string, error) {
 	if !catalogSlugPattern.MatchString(slug) {
 		return "", "", problem(404, "catalog_not_found", "Catalog not found.")
 	}
@@ -134,7 +145,7 @@ func (s *Server) publisherPath(ctx context.Context, userID, slug, name string) (
 		}
 		name = qualifyCatalogApp(slug, strings.ToLower(name))
 	}
-	return slug, name, requireCatalogWriter(ctx, s.db, slug, userID, false)
+	return slug, name, nil
 }
 
 func requireCatalogWriter(ctx context.Context, q rowQuerier, slug, userID string, admin bool) error {
@@ -218,11 +229,20 @@ func addPublisherMember(ctx context.Context, tx *sql.Tx, catalogID, userID strin
 	return nil
 }
 
-func (s *Server) publisherRead(next func(http.ResponseWriter, *http.Request, UserIdentity)) http.HandlerFunc {
+func (s *Server) publisherRead(next func(http.ResponseWriter, *http.Request, UserIdentity), allowService bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		user, err := s.user(r.Context(), bearer(r))
+		var actor registryActor
+		var user UserIdentity
+		var err error
+		token := bearer(r)
+		if allowService && r.PathValue("catalog") != "" && strings.HasPrefix(token, publisherTokenPrefix) {
+			actor, err = s.publisherServiceActor(r.Context(), token)
+		} else {
+			user, err = s.user(r.Context(), token)
+			actor.id = user.ID
+		}
 		if err == nil && r.PathValue("catalog") != "" {
-			_, err = s.authorizeCatalogPath(r, user)
+			_, err = s.authorizePublisherAppPath(r, actor, false)
 		}
 		if err != nil {
 			s.respondError(w, err)
