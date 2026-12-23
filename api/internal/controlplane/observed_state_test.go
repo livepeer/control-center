@@ -830,9 +830,17 @@ func (s statusDiscoverySource) Sources(context.Context) ([]fleet.Source, error) 
 	return []fleet.Source{s.source}, nil
 }
 
+func TestObservedImplicitAppUsesLocalDiscoveryName(t *testing.T) {
+	a := observedAssignment{Name: "control-center/whoami", Version: "1"}
+	queries := a.membershipQueries(contract.InstanceStatus{AppID: "id", InstanceID: "instance"}, "https://orch.example", "")
+	if len(queries) != 1 || queries[0].App != "whoami" || queries[0].Endpoint != "https://orch.example/apps/id/session" {
+		t.Fatal(queries)
+	}
+}
+
 func TestObservedStateComposesExactDiscoveryMembership(t *testing.T) {
 	s, c, m, shot := observationFixture(t)
-	source := strings.Replace(registryFixture(t), `name = "whoami"`, `name = "whoami-persistent"`, 1)
+	source := strings.ReplaceAll(registryFixture(t), `name = "whoami"`, `name = "whoami-persistent"`)
 	source = strings.Replace(source, `mode = "single-shot"`, `mode = "persistent"`, 1)
 	revision := publishAssignmentRevision(t, s, source, "")
 	requireStatus(t, putApp(t, s, c, revision, 0, 1), 202)
@@ -877,7 +885,7 @@ func TestObservedStateComposesExactDiscoveryMembership(t *testing.T) {
 	f, err := fleet.New(fleet.Config{RefreshInterval: time.Second, ReconcileInterval: time.Minute}, fleet.Dependencies{
 		Store: statusDiscoverySource{fleet.Source{NodeID: m.NodeID, URL: "https://source.example/discovery", ServiceURL: route.ServiceURL, ProxyURLTemplate: route.ProxyURLTemplate, AuthMode: fleet.AuthNone, Lifecycle: "active", Ready: true, Generation: 1, VerifiedGeneration: 1}}, Logger: s.logger,
 		Transport: fleetRoundTripFunc(func(*http.Request) (*http.Response, error) {
-			body := `[{"address":"https://orch.example","runners":[{"url":"https://shot-app.apps.example","app":"whoami","version":"1","observed_at":"` + time.Now().UTC().Format(time.RFC3339Nano) + `"},{"url":"https://orch.example/apps/persistent-app/session","app":"whoami-persistent","version":"` + version.Load().(string) + `","observed_at":"` + time.Now().UTC().Format(time.RFC3339Nano) + `"}]}]`
+			body := `[{"address":"https://orch.example","runners":[{"url":"https://r-shot-instance-0.apps.example","app":"control-center/whoami","version":"1","observed_at":"` + time.Now().UTC().Format(time.RFC3339Nano) + `"},{"url":"https://orch.example/apps/r-persistent-instance-0/session","app":"control-center/whoami-persistent","version":"` + version.Load().(string) + `","observed_at":"` + time.Now().UTC().Format(time.RFC3339Nano) + `"}]}]`
 			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
 		}),
 	})

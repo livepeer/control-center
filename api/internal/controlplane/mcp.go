@@ -14,7 +14,6 @@ import (
 	"uuid"
 
 	"github.com/golang-jwt/jwt/v5"
-	"github.com/livepeer/control-center/schema"
 	protocol "github.com/livepeer/control-center/secrets"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -23,6 +22,7 @@ const (
 	mcpPath         = "/mcp"
 	mcpMetadataRoot = "/.well-known/oauth-protected-resource"
 	mcpMetadataPath = mcpMetadataRoot + mcpPath
+	mcpRequestLimit = 2 << 20
 )
 
 func (s *Server) mcpURL() string {
@@ -130,7 +130,7 @@ func (s *Server) mcpHandler() http.Handler {
 	transport := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{
 		Stateless:                  true,
 		JSONResponse:               true,
-		MaxRequestBodyBytes:        mcpMaxBody,
+		MaxRequestBodyBytes:        mcpRequestLimit,
 		DisableLocalhostProtection: true, // The host check below also allows the configured HTTPS proxy.
 	})
 	challenge := `Bearer resource_metadata="` + origin + mcpMetadataPath + `"`
@@ -196,7 +196,7 @@ func (s *Server) mcpHandler() http.Handler {
 		}
 		// Older MCP versions allowed batches. Keep one request per budget charge.
 		if r.Method == http.MethodPost && r.Header.Get("MCP-Protocol-Version") < "2025-06-18" {
-			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, mcpMaxBody))
+			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, mcpRequestLimit))
 			var tooLarge *http.MaxBytesError
 			switch {
 			case errors.As(err, &tooLarge):
@@ -236,12 +236,12 @@ type operatorPolicyInput struct {
 func (s *Server) mcpServer() *mcp.Server {
 	server := mcp.NewServer(&mcp.Implementation{Name: "livepeer-control-center", Version: "1.0.0"}, nil)
 
-	addOperatorTool(s, server, "list_orchestrators", "List your orchestrators.", true,
+	addUserTool(s, server, "list_orchestrators", "List your orchestrators.", true,
 		func(ctx context.Context, user string, _ struct{}) (any, error) {
 			list, err := s.userOrchestrators(ctx, user)
 			return map[string]any{"orchestrators": list}, err
 		})
-	addOperatorTool(s, server, "list_members", "List the members and their email addresses for an orchestrator.", true,
+	addUserTool(s, server, "list_members", "List the members and their email addresses for an orchestrator.", true,
 		func(ctx context.Context, user string, in operatorScope) (any, error) {
 			address, err := s.requireOrchestrator(ctx, user, in.OrchestratorAddress)
 			if err != nil {
@@ -250,7 +250,7 @@ func (s *Server) mcpServer() *mcp.Server {
 			members, err := s.orchestratorMembers(ctx, address)
 			return map[string]any{"members": members}, err
 		})
-	addOperatorTool(s, server, "list_machines", "List machines and their readiness for an orchestrator.", true,
+	addUserTool(s, server, "list_machines", "List machines and their readiness for an orchestrator.", true,
 		func(ctx context.Context, user string, in operatorScope) (any, error) {
 			address, err := s.requireOrchestrator(ctx, user, in.OrchestratorAddress)
 			if err != nil {
@@ -259,14 +259,14 @@ func (s *Server) mcpServer() *mcp.Server {
 			machines, err := s.observedMachineList(ctx, address, false)
 			return map[string]any{"machines": machines}, err
 		})
-	addOperatorTool(s, server, "get_machine_status", "Read rollout, readiness, tunnel, and discovery status for a machine.", true,
+	addUserTool(s, server, "get_machine_status", "Read rollout, readiness, tunnel, and discovery status for a machine.", true,
 		func(ctx context.Context, user string, in operatorMachineInput) (any, error) {
 			if !nodeIDPattern.MatchString(in.NodeID) {
 				return nil, problem(http.StatusNotFound, "machine_not_found", "Machine enrollment not found.")
 			}
 			return s.readMachineObservation(ctx, UserIdentity{ID: user}, in.NodeID, false)
 		})
-	addOperatorTool(s, server, "list_apps", "List available apps and their current policy and generation for an orchestrator.", true,
+	addUserTool(s, server, "list_apps", "List available apps and their current policy and generation for an orchestrator.", true,
 		func(ctx context.Context, user string, in operatorScope) (any, error) {
 			address, err := s.requireOrchestrator(ctx, user, in.OrchestratorAddress)
 			if err != nil {
@@ -275,19 +275,20 @@ func (s *Server) mcpServer() *mcp.Server {
 			apps, err := s.operatorAppCatalog(ctx, address, false)
 			return map[string]any{"apps": apps}, err
 		})
-	addOperatorTool(s, server, "set_app_policy", "Allow or deny an app for an orchestrator. Denial can stop the app on its machines.", false,
+	addUserTool(s, server, "set_app_policy", "Allow or deny an app for an orchestrator. Denial can stop the app on its machines.", false,
 		func(ctx context.Context, user string, in operatorPolicyInput) (any, error) {
 			address, err := protocol.OrchestratorAddress(in.OrchestratorAddress)
 			if err != nil {
 				return nil, problem(http.StatusBadRequest, "invalid_orchestrator", "Choose an orchestrator.")
 			}
-			if !schema.ValidName(in.Name) || in.ExpectedGeneration < 0 {
+			if !validCatalogApp(in.Name) || in.ExpectedGeneration < 0 {
 				return nil, problem(http.StatusBadRequest, "invalid_policy", "Choose an app and its current policy generation.")
 			}
 			return s.setOperatorAppPolicy(ctx, user, address, in.Name, operatorPolicyChange{
 				Denied: in.Denied, Expected: in.ExpectedGeneration,
 			})
 		})
+	s.addPublisherTools(server)
 	if s.params.TelemetryEnabled {
 		server.AddReceivingMiddleware(s.mcpTelemetryTools)
 	}
@@ -295,7 +296,7 @@ func (s *Server) mcpServer() *mcp.Server {
 	return server
 }
 
-func addOperatorTool[In any](s *Server, server *mcp.Server, name, description string, readOnly bool, call func(context.Context, string, In) (any, error)) {
+func addUserTool[In any](s *Server, server *mcp.Server, name, description string, readOnly bool, call func(context.Context, string, In) (any, error)) {
 	mcp.AddTool(server, &mcp.Tool{
 		Name: name, Description: description,
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: readOnly, OpenWorldHint: new(false)},
@@ -311,8 +312,13 @@ func addOperatorTool[In any](s *Server, server *mcp.Server, name, description st
 		p := errorDetails(err)
 		var expected *apiProblem
 		if !errors.As(err, &expected) {
-			s.logLimited("operator MCP tool failed", "mcp.operator.tool", user, err)
+			s.logLimited("MCP tool failed", "mcp.tool", user, err)
 		}
-		return nil, nil, errors.New(p.reason + ": " + p.message)
+		var message strings.Builder
+		message.WriteString(p.reason + ": " + p.message)
+		for _, field := range p.fields {
+			message.WriteString("\n" + field.Path + ": " + field.Message)
+		}
+		return nil, nil, errors.New(message.String())
 	})
 }

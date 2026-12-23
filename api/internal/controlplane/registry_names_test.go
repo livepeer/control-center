@@ -34,7 +34,7 @@ func TestCatalogNamesIgnoreCase(t *testing.T) {
 	if draft.Definition.Name != "caption" {
 		t.Fatal(preview.Body.String())
 	}
-	path := "/api/admin/apps/cApTiOn"
+	path := "/api/admin/apps/control-center%2FcApTiOn"
 	publication := request(t, s, "POST", path+"/revisions", "session-a", map[string]string{
 		"source_toml": newSource, "expected_head_revision_id": first.RevisionID,
 	})
@@ -47,7 +47,7 @@ func TestCatalogNamesIgnoreCase(t *testing.T) {
 	if count(t, s, `SELECT count(*) FROM lpcc.apps`) != 1 {
 		t.Fatal("case variant created another entry")
 	}
-	if _, err := s.db.Exec(`INSERT INTO lpcc.apps(name) VALUES('Uppercase')`); err == nil {
+	if _, err := s.db.Exec(`INSERT INTO lpcc.apps(name,catalog_id) SELECT 'control-center/Uppercase',catalog_id FROM lpcc.publisher_catalogs WHERE slug='control-center'`); err == nil {
 		t.Fatal("database accepted an uppercase catalog name")
 	}
 	for _, suffix := range []string{"", "/revisions/" + first.RevisionID} {
@@ -58,8 +58,8 @@ func TestCatalogNamesIgnoreCase(t *testing.T) {
 		}
 	}
 	requireStatus(t, request(t, s, "POST", path+"/revisions/"+first.RevisionID+"/retire", "session-a", map[string]int{"expected_state_version": 1}), 200)
-	requireStatus(t, request(t, s, "PUT", "/api/operator/apps/CAPTION/policy?orchestrator_address="+orchA, "session-a", map[string]any{"denied": true, "expected_generation": 0}), 200)
-	if count(t, s, `SELECT count(*) FROM lpcc.operator_app_policy WHERE app_name='caption' AND denied`) != 1 {
+	requireStatus(t, request(t, s, "PUT", "/api/operator/apps/control-center%2FCAPTION/policy?orchestrator_address="+orchA, "session-a", map[string]any{"denied": true, "expected_generation": 0}), 200)
+	if count(t, s, `SELECT count(*) FROM lpcc.operator_app_policy WHERE app_name='control-center/caption' AND denied`) != 1 {
 		t.Fatal("policy did not use the canonical catalog name")
 	}
 	head, err := machineapps.Head(t.Context(), s.db, machine["node_id"], first.RevisionID)
@@ -72,11 +72,11 @@ func TestCatalogNamesIgnoreCase(t *testing.T) {
 func TestCatalogEntriesCanSharePublicAppNames(t *testing.T) {
 	s := newTestServer(t)
 	adminA(t, s)
-	source := registryFixture(t) + "\n[[apps]]\nname = \"Caption\"\npath = \"/caption\"\ncapacity = 1\n"
+	source := implicitRegistryFixture(t) + "\n[[apps]]\nname = \"Caption\"\npath = \"/caption\"\ncapacity = 1\n"
 	for _, name := range []string{"caption", "another-provider"} {
 		definition := strings.Replace(source, `name = "whoami"`, `name = "`+name+`"`, 1)
 		revision := publishAssignmentRevision(t, s, definition, "")
-		if apps := revision.Definition.Apps; len(apps) != 1 || apps[0].Name != "Caption" {
+		if apps := revision.Definition.Apps; len(apps) != 1 || apps[0].Name != "control-center/caption" {
 			t.Fatal("public app name changed", apps)
 		}
 	}

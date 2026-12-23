@@ -77,7 +77,7 @@ test('machine apps assign, scale and replace only after cleanup', async ({ page 
   await page.route('**/api/admin/apps/whoami**', route => { held.push(route) })
   await page.getByLabel('Catalog app for machine').selectOption('whoami')
   await expect(page.getByLabel('Catalog revision for machine')).toHaveValue(r2)
-  await expect(page.getByRole('button', { name: 'Assign selected revision', exact: true })).toBeEnabled()
+  await expect(page.getByRole('button', { name: 'Assign selected revision', exact: true })).toBeDisabled()
   await page.unroute('**/api/admin/apps/whoami**')
   for (const route of held) await route.fallback()
   await page.getByLabel('Catalog revision for machine').selectOption(r1)
@@ -96,6 +96,37 @@ test('machine apps assign, scale and replace only after cleanup', async ({ page 
   expect(state.posts.at(-1)?.body).toMatchObject({ expected_generation: 2, target: { revision_id: r2, expected_generation: 0 } })
   await page.getByRole('button', { name: 'Remove revision 2', exact: true }).click()
   await expect.poll(() => state.assignments[1].desired).toBe('absent')
+})
+
+test('replacement requires the same qualified catalog app', async ({ page }) => {
+  const state = await setup(page)
+  const scoped = (id: string, number: number, slug: string) => {
+    const value = revision(id, number)
+    return { ...value, name: 'music', catalog_path: `${slug}/music`, definition: { ...value.definition, name: 'music' } }
+  }
+  const source = scoped(r1, 1, 'acme')
+  const target = scoped(r2, 2, 'acme')
+  const other = scoped('cccccccc-cccc-4ccc-8ccc-cccccccccccc', 1, 'other')
+  const catalogs = [target, other]
+  const summarize = ({ definition: _, ...item }: typeof target) => item
+  state.assignments.push({ ...assignment(r1, 1), app_name: source.catalog_path, revision: source })
+  await page.route('**/api/admin/apps**', route => {
+    const path = decodeURIComponent(new URL(route.request().url()).pathname)
+    if (path === '/api/admin/apps') return route.fulfill({ json: { apps: catalogs.map(head => ({ name: head.catalog_path, head: summarize(head) })), next_after_name: null } })
+    const head = catalogs.find(item => path.startsWith(`/api/admin/apps/${item.catalog_path}`))
+    if (!head) return route.fallback()
+    return route.fulfill({ json: path.endsWith(head.revision_id) ? head : { revisions: [summarize(head)], next_before_revision: null } })
+  })
+  await page.getByRole('button', { name: 'Refresh assignments' }).click()
+  const select = page.getByLabel('Catalog app for machine')
+  const replace = page.getByRole('button', { name: 'Replace revision 1', exact: true })
+  await select.selectOption('other/music')
+  await expect(page.getByRole('button', { name: 'Assign selected revision' })).toBeEnabled()
+  await expect(replace).toBeDisabled()
+  await select.selectOption('acme/music')
+  await expect(replace).toBeEnabled()
+  await replace.click()
+  await expect.poll(() => state.posts[0]).toMatchObject({ method: 'POST', path: `${base}/${r1}/replace`, body: { target: { revision_id: r2 } } })
 })
 
 test('assignment errors show field details and clear them on retry', async ({ page }) => {
@@ -276,17 +307,24 @@ test('an operator-denied assignment keeps its reservation when assigned again', 
   await expect(assign).toBeDisabled()
 })
 
-test('with a known budget, assignment waits for the selected definition', async ({ page }) => {
-  await setup(page, { cpu_millicores: 8000, memory_bytes: 8 * 2 ** 30, ephemeral_storage_bytes: 100 * 2 ** 30 })
-  await expect(page.getByText('App resource limits assigned: 0 CPU of 8 CPU')).toBeVisible()
+for (const budget of [null, { cpu_millicores: 8000, memory_bytes: 8 * 2 ** 30, ephemeral_storage_bytes: 100 * 2 ** 30 }]) test(`assignment waits for requested secrets through token renewal with ${budget ? 'a known' : 'an unknown'} budget`, async ({ page }) => {
+  await setup(page, budget)
   const held: Route[] = []
   await page.route('**/api/admin/apps/whoami/revisions/**', route => { held.push(route) })
   await page.getByLabel('Catalog app for machine').selectOption('whoami')
   const assign = page.getByRole('button', { name: 'Assign selected revision', exact: true })
   await expect.poll(() => held.length).toBeGreaterThan(0)
   await expect(assign).toBeDisabled()
+  await page.evaluate(session => {
+    const renewed = { ...session, access_token: session.access_token.replace('.fixture', '.renewed') }
+    localStorage.setItem('sb-auth-auth-token', JSON.stringify(renewed))
+    new BroadcastChannel('sb-auth-auth-token').postMessage({ event: 'TOKEN_REFRESHED', session: renewed })
+  }, saved)
+  await expect.poll(() => held.length).toBeGreaterThan(1)
   await page.unroute('**/api/admin/apps/whoami/revisions/**')
-  for (const route of held) await route.fallback()
+  const selected = revision(r2, 2)
+  for (const route of held) await route.fulfill({ json: { ...selected, definition: { ...selected.definition, container: { secrets: [{ secret: 'lp-app-example', key: 'token' }] } } } })
+  await expect(page.getByText('lp-app-example/token')).toBeVisible()
   await expect(assign).toBeEnabled()
 })
 

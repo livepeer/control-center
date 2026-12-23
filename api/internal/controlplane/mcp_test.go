@@ -373,6 +373,7 @@ func TestMCPTools(t *testing.T) {
 	p.ControlCenterMCPOAuthClientID = operatorTestClient
 	p.TelemetryEnabled = false
 	operator := New(s.db, p, s.logger)
+	requireNoError(t, operator.ConfigureMCP(t.Context()))
 	handler := operator.PublicHandler()
 	session := mcpTestSession(t, s, ownerA, operatorTestClient)
 	token := auth.token(t, "key-1", auth.key("key-1"), jwt.MapClaims{
@@ -426,15 +427,20 @@ func TestMCPTools(t *testing.T) {
 		} `json:"tools"`
 	}
 	requireNoError(t, json.Unmarshal(rpc("tools/list", map[string]any{}), &list))
+	writeTools := []string{"create_publisher_catalog", "publish_publisher_app", "retire_publisher_app_revision", "set_app_policy"}
 	var names []string
 	for _, tool := range list.Tools {
 		names = append(names, tool.Name)
-		if tool.Annotations.ReadOnly != (tool.Name != "set_app_policy") {
+		if tool.Annotations.ReadOnly == slices.Contains(writeTools, tool.Name) {
 			t.Fatalf("unexpected read-only hint for %s", tool.Name)
 		}
 	}
 	slices.Sort(names)
-	if !slices.Equal(names, []string{"get_machine_status", "list_apps", "list_machines", "list_members", "list_orchestrators", "set_app_policy"}) {
+	if !slices.Equal(names, []string{
+		"create_publisher_catalog", "get_machine_status", "get_publisher_app", "get_publisher_app_revision",
+		"list_apps", "list_machines", "list_members", "list_orchestrators", "list_publisher_apps", "list_publisher_catalogs", "list_publisher_members",
+		"publish_publisher_app", "retire_publisher_app_revision", "set_app_policy", "validate_publisher_app",
+	}) {
 		t.Fatalf("tools = %v", names)
 	}
 	ownScope := map[string]any{"orchestrator_address": orchA}
@@ -448,7 +454,7 @@ func TestMCPTools(t *testing.T) {
 		{"list_members", ownScope, ownerA},
 		{"list_machines", ownScope, own},
 		{"get_machine_status", map[string]any{"node_id": own}, own},
-		{"list_apps", ownScope, app.Name},
+		{"list_apps", ownScope, app.CatalogPath},
 		{"list_members", foreignScope, "orchestrator_access_required"},
 		{"list_machines", foreignScope, "orchestrator_access_required"},
 		{"list_apps", foreignScope, "orchestrator_access_required"},
@@ -465,9 +471,9 @@ func TestMCPTools(t *testing.T) {
 	requireContent(call("get_machine_status", map[string]any{"node_id": own}), "machine_not_found")
 	token = adminToken
 	requireContent(call("set_app_policy", map[string]any{
-		"orchestrator_address": orchA, "name": app.Name, "denied": true,
+		"orchestrator_address": orchA, "name": app.CatalogPath, "denied": true,
 	}), "expected_generation")
-	change := map[string]any{"orchestrator_address": orchB, "name": app.Name, "denied": true, "expected_generation": 0}
+	change := map[string]any{"orchestrator_address": orchB, "name": app.CatalogPath, "denied": true, "expected_generation": 0}
 	requireContent(call("set_app_policy", change), "orchestrator_access_required")
 	change["orchestrator_address"] = orchA
 	policyBody := mcpRPCBody(t, "tools/call", map[string]any{"name": "set_app_policy", "arguments": change})
@@ -532,7 +538,7 @@ func TestMCPTools(t *testing.T) {
 	var audited int
 	requireNoError(t, s.db.QueryRow(`SELECT count(*) FROM lpcc.admin_audit_events
  WHERE actor_id=$1 AND target_id=$2 AND action IN ('orchestrator.policy.deny','orchestrator.policy.allow')`,
-		ownerA, orchA+"/"+app.Name).Scan(&audited))
+		ownerA, orchA+"/"+app.CatalogPath).Scan(&audited))
 	if audited != 2 {
 		t.Fatalf("policy audit events for the signed-in actor = %d", audited)
 	}

@@ -3,6 +3,7 @@ import type { Session } from '@supabase/supabase-js'
 import { ArrowLeft } from 'lucide-react'
 import { api, APIError } from './api'
 import { Catalog } from './catalog'
+import { PublisherRecovery } from './publisher-catalogs'
 import { MachineApps } from './machine-apps'
 import { MachineStatus, MachineReadinessBadge, type MachineReadinessSummary } from './machine-status'
 import { MachineTelemetry } from './telemetry-lazy'
@@ -170,6 +171,7 @@ export function Administration({ session, machineView }: { session: Session; mac
       <ul className="admin-list">{grants.map(grant => <li key={grant.grant_id}><div><strong>{grant.current_email || grant.email}</strong><span className="muted">{grant.user_id === session.user.id ? 'You' : grant.state === 'pending' ? 'Pending verified sign-in' : grant.state === 'account_missing' ? 'Account deleted or unavailable' : 'Administrator'}</span>{grant.user_id && <code>{grant.user_id}</code>}</div><button className="button" disabled={busy || grant.user_id === session.user.id} title={grant.user_id === session.user.id ? 'Another administrator must revoke your access.' : undefined} onClick={() => void change(`/api/admin/administrators/${grant.grant_id}`, 'DELETE')}>Revoke</button></li>)}</ul>
     </div>
     <Catalog session={session} authorityFailure={error => { invalidate(error.status === 503 ? 'unavailable' : 'ordinary'); setAccessProblem(error.message) }} />
+    <PublisherRecovery session={session} />
     <h3 id="machine-fleet" ref={fleetHeading} tabIndex={-1}>Machine fleet <span className="count">{machines.length}</span></h3>
     <div className="machine-panel table-scroll">
       <table><thead><tr><th>MACHINE</th><th>ORCHESTRATOR</th><th>K3S VERSION</th><th>LAST BUNDLE REQUEST</th><th>APPS</th><th>RUNTIME</th></tr></thead>

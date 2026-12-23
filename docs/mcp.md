@@ -2,7 +2,9 @@
 
 Open **Connect to MCP** in the console for the MCP address
 and OAuth client ID. Connect to `<API address>/mcp` and sign in once to check
-machine status, query metrics and logs, and manage app policy.
+machine status, query metrics and logs, manage app policy, and publish apps.
+Existing connections can use publisher tools with the signed-in account’s
+catalog permissions.
 
 If you previously added separate metrics or logs connections, replace them
 with the unified address and sign in using the client ID shown in the console.
@@ -74,6 +76,27 @@ address and OAuth client ID. [Antigravity MCP setup](https://antigravity.google/
 Choose **Authenticate** for the server and paste the authorization code from
 your browser into Antigravity. In the CLI, run `/mcp` to open the server's
 actions. [Antigravity OAuth setup](https://antigravity.google/docs/mcp/#authenticate-a-server)
+
+## Publish apps
+
+Use `create_publisher_catalog` to create a catalog and join as its first
+member. Use `list_publisher_catalogs` to find your catalogs and
+`list_publisher_members` to see a catalog’s roster. Use
+`list_publisher_apps` and `get_publisher_app` to inspect workloads and their
+revision history. Use `get_publisher_app_revision` to read a revision's
+original TOML.
+
+Validate the TOML with `validate_publisher_app`, then call
+`publish_publisher_app`. For a new workload, pass the catalog and TOML.
+For an update, also pass the unqualified workload name and the current head
+revision ID from `get_publisher_app`. To retire a revision, pass its ID and
+current lifecycle version to `retire_publisher_app_revision`.
+
+Publisher tools use the signed-in account’s catalog membership. Creating a
+catalog or publishing also requires membership in an active orchestrator. Manage
+memberships and invitations in the console or REST API. Administrators assign
+revisions to machines in Control Center. See [App registry](app-registry.md#publish-from-a-publisher-catalog)
+for catalog and workload limits.
 
 ## Permissions
 

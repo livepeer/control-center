@@ -1,6 +1,6 @@
 # App registry
 
-The app registry is Control Center's catalog of HTTP applications. App authors use TOML to define HTTP apps. Administrators publish immutable catalog revisions and assign them to machines.
+The app registry holds immutable revisions of HTTP workloads. Administrators manage the registry and assign revisions to machines.
 
 ## Write a definition
 
@@ -22,9 +22,13 @@ memory = "1GiB"
 
 [http]
 port = 8080
+
+[[apps]]
+name = "my-app"
+path = "/my-app"
 ```
 
-Run images as a non-root user. If the image defaults to root, set `container.user` to a nonzero numeric `UID:GID`. Test pulls and startup during deployment. Onchain apps require a positive price. See [the full example](../runtime/tests/fixtures/whoami.toml).
+Run images as a non-root user. If the image defaults to root, set `container.user` to a nonzero numeric `UID:GID`. Test pulls and startup during deployment. Onchain apps require a positive price.
 
 ### Definition settings
 
@@ -69,35 +73,65 @@ Catalog prices stay generic and immutable. Assignment and registration check com
 
 ## Publish and retire revisions
 
-1. Sign in as admin, open **Administration → App catalog**, and select **Create app**.
+Publishing requires membership in an active orchestrator, including for administrators.
+
+1. Sign in as an administrator, open **Administration → App catalog**, and select **Create app**. Choose the slug of an existing catalog you can publish to. The default is `control-center`.
 2. Paste TOML, select **Validate definition**, fix field errors, review normalized output, and select **Publish definition**.
 3. For updates, select the app and choose **Publish new revision** (refresh base and revalidate on conflicts).
 
 Open an app to inspect history, original TOML, normalized settings, and publication details. **Retire revision** permanently retires a revision while keeping history.
 
-The catalog stores app `name` in lowercase and matches it case-insensitively. Different catalog entries can expose the same public `[[apps]]` name.
+Every workload belongs to one catalog. Administrators can publish and retire revisions for catalogs with no active members; otherwise, catalog members have those rights. Catalog membership is separate from orchestrator membership. Catalog paths are lowercase and match case-insensitively. Different workloads in one catalog can expose the same public `[[apps]]` name.
 
 Publishing a definition that matches an active revision returns that revision, including after formatting-only edits. A match to a retired revision returns `409 revision_retired`. Change the definition to publish a new revision. The latest revision can be retired.
 
+### Publish from a publisher catalog
+
+1. Sign in, open **Publisher catalogs**, and create a catalog with an available slug. The slug is lowercased and your account becomes the first member.
+2. Select **Create app** in your catalog and provide TOML with one or more `[[apps]]`. Use a local workload key for the top-level `name`. For example, `music` in catalog `acme` has the catalog path `acme/music`, and a public entry named `visualizer` or `Acme/Visualizer` becomes `acme/visualizer`. New public names use the catalog prefix. An update can retain public names from its publication base. Names within a definition that collide case-insensitively after normalization invalidate the definition. Public names already reserved by another catalog remain with the workloads that use them.
+3. Validate and publish the definition. All catalog members have equal rights to publish or retire any revision in the catalog. Revisions are attributed to the publisher. An administrator assigns a revision and replica count to serve it. Discovery matches public app names case-insensitively and can return multiple registered endpoints with the same name.
+
+Open **Members** in the catalog to invite a teammate, remove a member, or leave. An invitation link expires after 24 hours and one signed-in account can accept it while the inviter still has access. The last active member must wait until someone else joins before leaving.
+
+You must belong to an active orchestrator to create or join a catalog. Each account can belong to three catalogs, including those it creates. You can add named workloads until a catalog has 20, including in `control-center` and migrated catalogs. You can publish new revisions of existing workloads at the limit. Retiring a revision keeps the workload slot and its history. One TOML workload can expose up to 1,024 public `[[apps]]` entries, such as separate FFmpeg endpoints.
+
+For a publisher catalog with no active members, open **Administration → Recover publisher membership**. The `control-center` catalog is managed by administrators. An administrator can restore access to a verified account that belongs to an active orchestrator and has a free catalog slot. The catalog keeps its revisions and assignments.
+
 ### Catalog API
 
-JSON routes require administrator authorization, and machine credentials are denied.
+Routes under `/api/admin/apps` require administrator authorization.
 
 | Route | Purpose | Body |
 | --- | --- | --- |
-| `POST /api/admin/apps/validate` | Validate only | `source_toml` |
+| `POST /api/admin/apps/validate` | Validate a new app | `source_toml`, optional `catalog` |
+| `POST /api/admin/apps/{name}/validate` | Validate an update within the app's catalog | `source_toml`, optional `expected_head_revision_id` |
 | `GET /api/admin/apps` | List apps | — |
 | `GET /api/admin/apps/{name}` | View app and revisions | — |
 | `GET /api/admin/apps/{name}/revisions/{id}` | View revision and TOML | — |
-| `POST /api/admin/apps` | Publish new app | `source_toml` |
+| `POST /api/admin/apps` | Publish a new app | `source_toml`, optional `catalog` |
 | `POST /api/admin/apps/{name}/revisions` | Publish revision | `source_toml`, `expected_head_revision_id` |
 | `POST /api/admin/apps/{name}/revisions/{id}/retire` | Retire revision | `expected_state_version` |
 
+For new administrator submissions, `catalog` defaults to `control-center`. New definitions include at least one explicit `[[apps]]` entry.
+
 List routes accept `limit` (default `50`, max `100`) and exclusive cursors `after_name` and `before_revision`. Mutations return the revision and `changed`, stale preconditions return `409`, and validation errors report fields.
+
+Use a single URL-encoded path segment for `{name}` in admin routes, such as `acme%2Fmusic`. A revision's `catalog_path` is its lookup path. The revision's `name` is the local workload key used by Runtime.
+
+Signed-in users can list their catalogs with `GET /api/publisher/catalogs` (`limit`, `after_slug`). Those who belong to an active orchestrator can create one with `POST /api/publisher/catalogs` (`slug`). Catalog members can use `/api/publisher/catalogs/{slug}/apps` for the same app operations and pagination as `/api/admin/apps`, using the unqualified workload key for `{name}`. Publish and retire requests use the same fields shown above. Publisher writes are audited with the signed-in actor.
+
+| Publisher team route | Purpose | Body |
+| --- | --- | --- |
+| `GET /api/publisher/catalogs/{slug}/members` | List active members | — |
+| `POST /api/publisher/catalogs/{slug}/invitations` | Issue a link token and expiration | — |
+| `POST /api/publisher-invitations/preview` | Show the catalog and expiration | `token` |
+| `POST /api/publisher-invitations/accept` | Join the catalog | `token` |
+| `DELETE /api/publisher/catalogs/{slug}/members/{user_id}` | Remove a member or leave | — |
+| `POST /api/admin/publisher/catalogs/{slug}/recover` | Restore access for an existing verified account when no active members remain | `email` |
 
 ## Assign revisions to machines
 
-Open **Administration → Machine fleet**, choose **Manage apps**, pick an app, explicit revision, and replicas, and assign it.
+Open **Administration → Machine fleet**, choose **Manage apps**, and pick an app, revision, and replica count. Review the listed secret names and keys before assigning or replacing the revision. Placement lets the workload receive those operator secrets under the orchestrator's app policy.
 
 Multiple revisions coexist with one assignment per revision and enrollment. New catalog revisions keep existing assignments unchanged, and scaling keeps the pinned definition and digest. New assignments reject retired revisions and policy-incompatible prices, while existing ones can scale or recover. Rollback assigns or replaces with an eligible prior revision.
 

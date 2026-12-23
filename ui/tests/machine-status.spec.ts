@@ -174,6 +174,7 @@ for (const { view, bookmark, heading, admin } of [
   { view: 'admin apps', bookmark: `/admin/machines/${node}/apps`, heading: 'Apps on worker-status', admin: true },
   { view: 'admin status', bookmark: `/admin/machines/${node}/status`, heading: 'Runtime status on worker-status', admin: true },
   { view: 'orchestrator status', bookmark: orchestratorStatusPath, heading: 'Runtime status on worker-status', admin: false },
+  { view: 'publisher catalogs', bookmark: '/publisher', heading: 'Publisher catalogs', admin: false },
 ]) {
   test(`Google sign-in returns to a bookmarked ${view} page`, async ({ page }) => {
     await mockMachines(page, { admin, signedIn: false })

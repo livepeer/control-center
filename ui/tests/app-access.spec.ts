@@ -127,11 +127,12 @@ test('a helper on this computer may receive the answer', async ({ page }) => {
   await expect(page.getByText('You will go back to 127.0.0.1:38211.')).toBeVisible()
 })
 
-test('MCP consent shows app policy and telemetry permissions before approval', async ({ page }) => {
+test('MCP consent shows policy, telemetry, and publishing permissions before approval', async ({ page }) => {
   const calls = await consent(page, { mcp, details: { ...details, client: { ...details.client, id: mcp.client_id, name: 'Control Center MCP' } } })
   await expect(page.getByText('see member email addresses', { exact: false })).toBeVisible()
   await expect(page.getByText('Denying an app can stop it on your machines.', { exact: false })).toBeVisible()
   await expect(page.getByText('fleet-wide access for administrators.', { exact: false })).toBeVisible()
+  await expect(page.getByText('publish or permanently retire revisions', { exact: false })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Allow' })).toBeVisible()
   expect(calls).toEqual(['details'])
 })

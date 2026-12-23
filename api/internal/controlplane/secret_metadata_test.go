@@ -2,6 +2,7 @@ package controlplane
 
 import (
 	"encoding/json"
+	"net/url"
 	"reflect"
 	"strings"
 	"testing"
@@ -110,7 +111,7 @@ func TestSecretMetadataProjectionCleanupAndSnapshot(t *testing.T) {
 	}
 	// A concurrent policy transaction must not mix old assignments with new policy.
 	q = &testdb.Observer{DB: s.db, AfterQuery: func() {
-		requireStatus(t, request(t, s, "PUT", "/api/operator/apps/"+first.Name+"/policy?orchestrator_address="+orchA, "session-a", map[string]any{"denied": true, "expected_generation": 0}), 200)
+		requireStatus(t, request(t, s, "PUT", "/api/operator/apps/"+url.PathEscape(first.CatalogPath)+"/policy?orchestrator_address="+orchA, "session-a", map[string]any{"denied": true, "expected_generation": 0}), 200)
 	}}
 	before, err := s.secretMachineMetadata(t.Context(), q, node)
 	if err != nil || q.Reads != 1 || before.PolicyGeneration != 0 || len(before.DeniedRevisions) != 0 || target(before).Desired != "present" {

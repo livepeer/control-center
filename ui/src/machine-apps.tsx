@@ -3,10 +3,11 @@ import type { Session } from '@supabase/supabase-js'
 import { api, APIError } from './api'
 
 type Quantities = { cpu: string; memory: string; ephemeral_storage: string }
-type Revision = { revision_id: string; digest: string; name: string; revision: number; app_version: string; lifecycle: { retired_at: string | null }; definition: { name: string; instances: { replicas: number }; resources?: { limits: Quantities } } }
+type SecretRef = { secret: string; key: string }
+type Revision = { revision_id: string; digest: string; name: string; catalog_path?: string; revision: number; app_version: string; lifecycle: { retired_at: string | null }; definition: { name: string; instances: { replicas: number }; resources?: { limits: Quantities }; container?: { secrets?: SecretRef[] } } }
 type Summary = Pick<Revision, 'revision_id' | 'digest' | 'revision' | 'app_version' | 'lifecycle'>
 type App = { name: string; head: Summary }
-type Selection = Summary & { name: string; definition?: Revision['definition'] }
+type Selection = Summary & Pick<Revision, 'name' | 'catalog_path'> & { definition?: Revision['definition'] }
 type Assignment = { revision_id: string; digest: string; app_name: string; revision_number: number; generation: number; activation_generation: number; desired: 'present' | 'absent'; replicas?: number; revision?: Revision; requested?: { desired: 'present' | 'absent'; replicas?: number }; start_after?: unknown; replacement?: unknown; start_allowed: boolean; completed_at: string | null; failure?: string; observed_at: string | null; created_at: string; actor_id: string }
 type Resources = { cpu_millicores: number; memory_bytes: number; ephemeral_storage_bytes: number }
 type Listing = { assignments: Assignment[]; apps_generation: number; published_generation: number; delivery_error: string | null; next_after_revision_id: string | null; last_config_fetch_at: string | null; capacity?: { budget: Resources | null; requested: Resources } }
@@ -123,6 +124,9 @@ export function MachineApps({ session, machine, authorityFailure }: { session: S
   function chooseRevision(id: string, name = appName, revision = revisions.find(r => r.revision_id === id)) {
     setSelected(revision ? { ...revision, name } : null); setReplicas(undefined)
     if (!id) { serial.current.revision = (serial.current.revision || 0) + 1; return }
+    loadRevision(name, id)
+  }
+  function loadRevision(name: string, id: string) {
     void run('revision', signal => api<Revision>(session, `/api/admin/apps/${encodeURIComponent(name)}/revisions/${id}`, { signal }), data => { setSelected(data); setReplicas(old => old ?? data.definition.instances.replicas) })
   }
   function inspect(id: string, before?: number) {
@@ -131,6 +135,7 @@ export function MachineApps({ session, machine, authorityFailure }: { session: S
   }
   useEffect(() => {
     setBusy(false); load(); loadApps()
+    if (selected && !selected.definition) loadRevision(appName, selected.revision_id)
     const timer = window.setInterval(() => { if (!document.hidden && !changing.current && !listingRequest.current) load() }, 5000)
     return () => { window.clearInterval(timer); cancel() }
     // The parent keys this component by account, machine and enrollment.
@@ -167,12 +172,11 @@ export function MachineApps({ session, machine, authorityFailure }: { session: S
   const selectedUnknown = !selectedAssignment && !!next && !!selected && selected.revision_id > next
   const assignShortage = selectedUnknown ? [] : shortages(listing?.capacity, selectedLimits, reserved(selectedAssignment, selected?.definition))
   const replicaShortage = (a: Assignment) => validCount(count(a)) ? shortages(listing?.capacity, limits(a.revision?.definition, count(a)), reserved(a, a.revision?.definition)) : []
-  const replaceable = (a: Assignment) => !!selected && selected.revision_id !== a.revision_id && selected.name === a.revision?.name
+  const replaceable = (a: Assignment) => !!selected?.definition && selected.revision_id !== a.revision_id && (selected.catalog_path ?? selected.name) === a.app_name
+  const secretRefs = selected?.definition?.container?.secrets ?? []
   // Shown only when resources are what stops the replacement.
   const replaceShortage = (a: Assignment) => replaceable(a) && !selectedUnknown && !selected?.lifecycle.retired_at && !(a.start_after && !a.start_allowed) && !(selectedAssignment && (present(selectedAssignment) || !selectedAssignment.completed_at)) ? shortages(listing?.capacity, selectedLimits, reserved(a, a.revision?.definition), reserved(selectedAssignment, selected?.definition)) : []
   const capacity = listing?.capacity
-  // With a known budget, wait for the selected definition so its limits are checked.
-  const limitsPending = !!capacity?.budget && !selected?.definition
   return <section className="machine-apps" aria-labelledby="machine-apps-title">
     <div className="section-heading"><div><h1 id="machine-apps-title">Apps on {machine.hostname}</h1><code>{machine.node_id}</code></div><button className="button" disabled={busy} onClick={() => { load(); loadApps(); if (appName) chooseApp(appName) }}>Refresh assignments</button></div>
     <p className="muted">Revisions stay pinned. Equal replica limits above one roll within the combined limit; other replacements wait for full cleanup. Applied means replica reconciliation completed; health, registration and discoverability are separate.</p>
@@ -185,21 +189,22 @@ export function MachineApps({ session, machine, authorityFailure }: { session: S
       <label>Catalog app <select aria-label="Catalog app for machine" value={appName} disabled={busy} onChange={e => chooseApp(e.target.value)}><option value="">Choose an app</option>{apps.map(a => <option key={a.name}>{a.name}</option>)}</select></label>
       <label>Revision <select aria-label="Catalog revision for machine" value={selected?.revision_id || ''} disabled={busy || !appName} onChange={e => chooseRevision(e.target.value)}><option value="">Choose a revision</option>{revisions.map(r => <option key={r.revision_id} value={r.revision_id}>Revision {r.revision} · version {r.app_version || '(unversioned)'}{r.lifecycle.retired_at ? ' (retired)' : ''}</option>)}</select></label>
       <label>Replicas <input aria-label="New assignment replicas" type="number" min="1" max="100" value={replicas ?? ''} placeholder="App default" disabled={busy} onChange={e => setReplicas(e.target.value === '' ? undefined : Number(e.target.value))} /></label>
-      <button className="button lime" disabled={busy || !listing || !selected || !!selected.lifecycle.retired_at || !validCount(replicas) || assignShortage.length > 0 || limitsPending || !!(selectedAssignment && (present(selectedAssignment) || !selectedAssignment.completed_at))} aria-describedby="assign-shortage" onClick={() => selected && mutate(`${base}/${selected.revision_id}`, 'PUT', { digest: selected.digest, expected_generation: selectedAssignment?.generation || 0, replicas })}>Assign selected revision</button>
+      <button className="button lime" disabled={busy || !listing || !selected?.definition || !!selected.lifecycle.retired_at || !validCount(replicas) || assignShortage.length > 0 || !!(selectedAssignment && (present(selectedAssignment) || !selectedAssignment.completed_at))} aria-describedby="assign-shortage" onClick={() => selected && mutate(`${base}/${selected.revision_id}`, 'PUT', { digest: selected.digest, expected_generation: selectedAssignment?.generation || 0, replicas })}>Assign selected revision</button>
       {moreApps && <button className="button" disabled={busy} onClick={() => loadApps(moreApps)}>More catalog apps</button>}{moreRevisions && <button className="button" disabled={busy} onClick={() => chooseApp(appName, moreRevisions)}>Older catalog revisions</button>}
     </div>
     <Shortage id="assign-shortage" action="Assigning the selected revision" messages={selectedAssignment && present(selectedAssignment) ? [] : assignShortage} />
+    {secretRefs.length > 0 && <p className="notice">When assigned, this revision can receive <code>{secretRefs.map(ref => `${ref.secret}/${ref.key}`).join(', ')}</code> under the orchestrator’s app policy.</p>}
     {selected?.definition && <details><summary>Inspect selected revision</summary><code>{selected.digest}</code><pre>{JSON.stringify(selected.definition, null, 2)}</pre></details>}
     <ul className="catalog-list">{listing?.assignments.map(a => <li key={a.revision_id}>
       <div><strong>{a.app_name} / revision {a.revision_number}</strong><p>{label(a)}</p><code>{a.revision_id}</code><p className="muted">Desired {a.generation} · activation {a.activation_generation}{a.observed_at ? ` · last observation ${new Date(a.observed_at).toLocaleString()}` : ''}</p></div>
       <div className="catalog-actions"><button className="button" disabled={busy} onClick={() => inspect(a.revision_id)}>Inspect assignment {a.revision_id}</button>
         {present(a) && <><label>Replicas <input aria-label={`Replicas for ${a.revision_id}`} type="number" min="1" max="100" value={count(a)} disabled={busy} onChange={e => setCounts(old => ({ ...old, [a.revision_id]: { value: Number(e.target.value), activation: a.activation_generation } }))} /></label><button className="button" disabled={busy || !validCount(count(a)) || replicaShortage(a).length > 0} aria-describedby={`replicas-shortage-${a.revision_id}`} onClick={() => mutate(`${base}/${a.revision_id}`, 'PUT', { digest: a.digest, expected_generation: a.generation, replicas: count(a) })}>Save replicas</button>
         <button className="button" disabled={busy} onClick={() => mutate(`${base}/${a.revision_id}`, 'DELETE', { expected_generation: a.generation })}>Remove revision {a.revision?.revision}</button>
-        <button className="button" disabled={busy || !selected || selected.revision_id === a.revision_id || selected.name !== a.revision?.name || !!selected.lifecycle.retired_at || !validCount(replicas) || !!(a.start_after && !a.start_allowed) || replaceShortage(a).length > 0 || limitsPending || !!(selectedAssignment && (present(selectedAssignment) || !selectedAssignment.completed_at))} aria-describedby={`replace-shortage-${a.revision_id}`} onClick={() => selected && mutate(`${base}/${a.revision_id}/replace`, 'POST', { expected_generation: a.generation, target: { revision_id: selected.revision_id, digest: selected.digest, expected_generation: selectedAssignment?.generation || 0, replicas } })}>Replace revision {a.revision?.revision}</button></>}
+        <button className="button" disabled={busy || !replaceable(a) || !!selected?.lifecycle.retired_at || !validCount(replicas) || !!(a.start_after && !a.start_allowed) || replaceShortage(a).length > 0 || !!(selectedAssignment && (present(selectedAssignment) || !selectedAssignment.completed_at))} aria-describedby={`replace-shortage-${a.revision_id}`} onClick={() => selected && mutate(`${base}/${a.revision_id}/replace`, 'POST', { expected_generation: a.generation, target: { revision_id: selected.revision_id, digest: selected.digest, expected_generation: selectedAssignment?.generation || 0, replicas } })}>Replace revision {a.revision?.revision}</button></>}
       </div>
       {present(a) && <><Shortage id={`replicas-shortage-${a.revision_id}`} action={`Saving ${count(a)} replicas`} messages={replicaShortage(a)} /><Shortage id={`replace-shortage-${a.revision_id}`} action={`Replacing revision ${a.revision?.revision}`} messages={replaceShortage(a)} /></>}
     </li>)}</ul>
     {listing?.assignments.length === 0 && <p>No app assignments.</p>}{listing?.next_after_revision_id && <button className="button" disabled={busy} onClick={() => load(listing.next_after_revision_id!)}>More assignments</button>}
-    {detail && <div className="catalog-detail"><h4>Assignment history: {detail.revision.name} / revision {detail.revision.revision}</h4><pre>{JSON.stringify(detail.revision.definition, null, 2)}</pre><ul>{detail.history.map(a => <li key={a.generation}>Generation {a.generation} · {a.desired} · {a.replicas || 0} replicas · {a.actor_id} · {new Date(a.created_at).toLocaleString()} · {a.completed_at ? 'Completed' : 'Uncompleted'}</li>)}</ul>{detail.next_before_generation && <button className="button" onClick={() => inspect(detail.assignment.revision_id, detail.next_before_generation!)}>Older assignment changes</button>}</div>}
+    {detail && <div className="catalog-detail"><h4>Assignment history: {detail.revision.catalog_path ?? detail.revision.name} / revision {detail.revision.revision}</h4><pre>{JSON.stringify(detail.revision.definition, null, 2)}</pre><ul>{detail.history.map(a => <li key={a.generation}>Generation {a.generation} · {a.desired} · {a.replicas || 0} replicas · {a.actor_id} · {new Date(a.created_at).toLocaleString()} · {a.completed_at ? 'Completed' : 'Uncompleted'}</li>)}</ul>{detail.next_before_generation && <button className="button" onClick={() => inspect(detail.assignment.revision_id, detail.next_before_generation!)}>Older assignment changes</button>}</div>}
   </section>
 }

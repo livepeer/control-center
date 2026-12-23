@@ -11,6 +11,7 @@ import (
 	"github.com/livepeer/control-center/schema"
 	protocol "github.com/livepeer/control-center/secrets"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -30,7 +31,7 @@ func TestOwnerDenialRetainsIntentAndReallowWaitsForCleanup(t *testing.T) {
 	r := publishAssignmentRevision(t, s, registryFixture(t), "")
 	requireStatus(t, putApp(t, s, c, r, 0, 2), 202)
 	requireStatus(t, putApp(t, s, other, r, 0, 1), 202)
-	path := "/api/operator/apps/" + r.Name + "/policy?orchestrator_address=" + orchA
+	path := "/api/operator/apps/" + url.PathEscape(r.CatalogPath) + "/policy?orchestrator_address=" + orchA
 	requireStatus(t, request(t, s, "PUT", path, "session-a", map[string]any{"denied": true, "expected_generation": 0}), 200)
 	head, e := machineapps.Head(t.Context(), s.db, c["node_id"], r.RevisionID)
 	if e != nil || head.Desired != "absent" || head.Generation != 2 {
@@ -63,7 +64,7 @@ func TestOwnerDenialRetainsIntentAndReallowWaitsForCleanup(t *testing.T) {
 		args         []any
 		original     any
 	}{
-		{"policy_denied", `UPDATE lpcc.operator_app_policy SET denied=$1 WHERE orchestrator_address=$2 AND app_name=$3`, []any{true, orchA, r.Name}, false},
+		{"policy_denied", `UPDATE lpcc.operator_app_policy SET denied=$1 WHERE orchestrator_address=$2 AND app_name=$3`, []any{true, orchA, r.CatalogPath}, false},
 		{"machine_draining", `UPDATE lpcc.machine_states SET rollout=jsonb_set(rollout,'{lifecycle}',to_jsonb($1::text)) WHERE node_id=$2`, []any{"draining", c["node_id"]}, "active"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -130,7 +131,7 @@ func TestPolicyRestorationSkipsConcurrentRetirement(t *testing.T) {
 	c := enroll(t, s, ownerA, strings.Repeat("8", 64))
 	r := publishAssignmentRevision(t, s, registryFixture(t), "")
 	requireStatus(t, putApp(t, s, c, r, 0, 1), 202)
-	policy := "/api/operator/apps/" + r.Name + "/policy?orchestrator_address=" + orchA
+	policy := "/api/operator/apps/" + url.PathEscape(r.CatalogPath) + "/policy?orchestrator_address=" + orchA
 	requireStatus(t, request(t, s, "PUT", policy, "session-a", map[string]any{"denied": true, "expected_generation": 0}), 200)
 	requireStatus(t, request(t, s, "PUT", policy, "session-a", map[string]any{"denied": false, "expected_generation": 1}), 200)
 	set, digest, _ := appBundle(t, s, c)
@@ -163,7 +164,7 @@ func TestSharedPolicyAuditRecordsMemberWithoutMachines(t *testing.T) {
 	adminA(t, s)
 	r := publishAssignmentRevision(t, s, registryFixture(t), "")
 	execSQL(t, s.db, `INSERT INTO lpcc.orchestrator_memberships VALUES($1,$2)`, ownerB, orchA)
-	path := "/api/operator/apps/" + r.Name + "/policy?orchestrator_address=" + orchA
+	path := "/api/operator/apps/" + url.PathEscape(r.CatalogPath) + "/policy?orchestrator_address=" + orchA
 	for _, change := range []struct {
 		denied     bool
 		generation int64
@@ -173,7 +174,7 @@ func TestSharedPolicyAuditRecordsMemberWithoutMachines(t *testing.T) {
 	if count(t, s, `SELECT count(*) FROM lpcc.machines`) != 0 {
 		t.Fatal("fixture unexpectedly has machines")
 	}
-	if count(t, s, `SELECT count(*) FROM lpcc.admin_audit_events WHERE actor_kind='user' AND actor_id=$1 AND target_kind='orchestrator_policy' AND target_id=$2 AND ((action='orchestrator.policy.deny' AND revision='1') OR (action='orchestrator.policy.allow' AND revision='2'))`, ownerB, orchA+"/"+r.Name) != 2 {
+	if count(t, s, `SELECT count(*) FROM lpcc.admin_audit_events WHERE actor_kind='user' AND actor_id=$1 AND target_kind='orchestrator_policy' AND target_id=$2 AND ((action='orchestrator.policy.deny' AND revision='1') OR (action='orchestrator.policy.allow' AND revision='2'))`, ownerB, orchA+"/"+r.CatalogPath) != 2 {
 		t.Fatal("policy audit lost actor/scope/change/generation or duplicated a no-op")
 	}
 }
@@ -186,7 +187,7 @@ func TestReallowWaitsForEveryReplacementRemoval(t *testing.T) {
 	requireStatus(t, putApp(t, s, c, first, 0, 2), 202)
 	second := publishAssignmentRevision(t, s, strings.Replace(registryFixture(t), `app_version = "1"`, `app_version = "2"`, 1), first.RevisionID)
 	requireStatus(t, request(t, s, "POST", appPath(c, first)+"/replace", "session-a", map[string]any{"expected_generation": 1, "target": map[string]any{"revision_id": second.RevisionID, "digest": second.Digest, "expected_generation": 0, "replicas": 1}}), 202)
-	policy := "/api/operator/apps/" + first.Name + "/policy?orchestrator_address=" + orchA
+	policy := "/api/operator/apps/" + url.PathEscape(first.CatalogPath) + "/policy?orchestrator_address=" + orchA
 	requireStatus(t, request(t, s, "PUT", policy, "session-a", map[string]any{"denied": true, "expected_generation": 0}), 200)
 	set, digest, _ := appBundle(t, s, c)
 	requireStatus(t, appReport(t, s, c, findApp(t, set, second.RevisionID), digest, "removed"), 200)
@@ -216,7 +217,7 @@ func TestRenderRepairAdvancesBeyondDeniedFallback(t *testing.T) {
 	_, _, _ = appBundle(t, s, c)
 	second := publishAssignmentRevision(t, s, strings.Replace(registryFixture(t), `name = "whoami"`, `name = "other"`, 1), "")
 	requireStatus(t, putApp(t, s, c, second, 0, 1), 202)
-	requireStatus(t, request(t, s, "PUT", "/api/operator/apps/"+first.Name+"/policy?orchestrator_address="+orchA, "session-a", map[string]any{"denied": true, "expected_generation": 0}), 200)
+	requireStatus(t, request(t, s, "PUT", "/api/operator/apps/"+url.PathEscape(first.CatalogPath)+"/policy?orchestrator_address="+orchA, "session-a", map[string]any{"denied": true, "expected_generation": 0}), 200)
 	s.params.AppStopSignals = false
 	s.configs = s.newConfigurationManager()
 	fallback, _, _ := appBundle(t, s, c)
@@ -298,7 +299,7 @@ func TestOperatorAppsBatchesOwnerUsage(t *testing.T) {
 	}
 	read(2, 0)
 	source := func(version, secret, alias string) string {
-		return strings.Replace(registryFixture(t), `app_version = "1"`, `app_version = "`+version+`"`, 1) +
+		return strings.Replace(implicitRegistryFixture(t), `app_version = "1"`, `app_version = "`+version+`"`, 1) +
 			"\n[[container.secrets]]\nname = \"TOKEN\"\nsecret = \"" + secret + "\"\nkey = \"token\"\n" +
 			"\n[[apps]]\nname = \"" + alias + "\"\npath = \"/alias\"\n"
 	}
@@ -317,13 +318,13 @@ func TestOperatorAppsBatchesOwnerUsage(t *testing.T) {
 	_ = publishAssignmentRevision(t, s, source("3", "lp-app-head", "head"), pinned.RevisionID)
 	_ = publishAssignmentRevision(t, s, strings.Replace(source("1", "lp-app-unused", "unused"), `name = "whoami"`, `name = "aaa-unused"`, 1), "")
 	view = read(3, 2)
-	if view[0].Name != "aaa-unused" || len(view[0].Machines) != 0 || len(view[0].Requested) != 0 || len(view[0].Secrets) != 1 || view[0].Secrets[0].Secret != "lp-app-unused" {
+	if view[0].Name != "control-center/aaa-unused" || len(view[0].Machines) != 0 || len(view[0].Requested) != 0 || len(view[0].Secrets) != 1 || view[0].Secrets[0].Secret != "lp-app-unused" {
 		t.Fatal("catalog order or unused declarations changed", view)
 	}
 	app := view[1]
 	wantMachines := []string{a["node_id"], b["node_id"]}
 	slices.Sort(wantMachines)
-	if app.Name != "whoami" || !slices.Equal(app.Machines, wantMachines) || !slices.Equal(app.Requested, wantMachines) || len(app.Secrets) != 1 || app.Secrets[0].Secret != "lp-app-pinned" || len(app.Catalog) != 1 || app.Catalog[0].Secret != "lp-app-head" || len(app.Aliases) != 2 || app.Aliases[0].Name != "head" || app.Aliases[1].Name != "pinned" {
+	if app.Name != "control-center/whoami" || !slices.Equal(app.Machines, wantMachines) || !slices.Equal(app.Requested, wantMachines) || len(app.Secrets) != 1 || app.Secrets[0].Secret != "lp-app-pinned" || len(app.Catalog) != 1 || app.Catalog[0].Secret != "lp-app-head" || len(app.Aliases) != 2 || app.Aliases[0].Name != "control-center/head" || app.Aliases[1].Name != "control-center/pinned" {
 		t.Fatal("owner usage, pinned declarations, or deduplication changed", app)
 	}
 	requireStatus(t, readCatalog("session-b"), 403)
@@ -489,7 +490,7 @@ func TestReallowDoesNotReactivateDrainingMachine(t *testing.T) {
 	c := enroll(t, s, ownerA, strings.Repeat("9", 64))
 	r := publishAssignmentRevision(t, s, registryFixture(t), "")
 	requireStatus(t, putApp(t, s, c, r, 0, 2), 202)
-	policy := "/api/operator/apps/" + r.Name + "/policy?orchestrator_address=" + orchA
+	policy := "/api/operator/apps/" + url.PathEscape(r.CatalogPath) + "/policy?orchestrator_address=" + orchA
 	requireStatus(t, request(t, s, "PUT", policy, "session-a", map[string]any{"denied": true, "expected_generation": 0}), 200)
 	set, digest, _ := appBundle(t, s, c)
 	requireStatus(t, appReport(t, s, c, findApp(t, set, r.RevisionID), digest, "removed"), 200)
@@ -509,14 +510,14 @@ func TestDeniedAssignmentRetriesReserveRequestedBudget(t *testing.T) {
 	adminA(t, s)
 	c := enroll(t, s, ownerA, strings.Repeat("c", 64))
 	r := publishAssignmentRevision(t, s, registryFixture(t), "")
-	policy := "/api/operator/apps/" + r.Name + "/policy?orchestrator_address=" + orchA
+	policy := "/api/operator/apps/" + url.PathEscape(r.CatalogPath) + "/policy?orchestrator_address=" + orchA
 	requireStatus(t, request(t, s, "PUT", policy, "session-a", map[string]any{"denied": true, "expected_generation": 0}), 200)
 	requireStatus(t, putApp(t, s, c, r, 0, schema.MaxReplicas), 202)
 	requireStatus(t, putApp(t, s, c, r, 0, schema.MaxReplicas), 200)
 	remaining := schema.MaxRegistrations/schema.MaxReplicas - 1
 	for n := 0; n <= remaining; n++ {
 		second := publishAssignmentRevision(t, s, strings.Replace(registryFixture(t), `name = "whoami"`, fmt.Sprintf(`name = "other%d"`, n), 1), "")
-		requireStatus(t, request(t, s, "PUT", "/api/operator/apps/"+second.Name+"/policy?orchestrator_address="+orchA, "session-a", map[string]any{"denied": true, "expected_generation": 0}), 200)
+		requireStatus(t, request(t, s, "PUT", "/api/operator/apps/"+url.PathEscape(second.CatalogPath)+"/policy?orchestrator_address="+orchA, "session-a", map[string]any{"denied": true, "expected_generation": 0}), 200)
 		want := 202
 		if n == remaining {
 			want = 400
@@ -535,7 +536,7 @@ func TestDeniedCleanedAssignmentKeepsRequestedDeclarations(t *testing.T) {
 	first := publishAssignmentRevision(t, s, registryFixture(t)+decl("lp-app-pinned"), "")
 	requireStatus(t, putApp(t, s, c, first, 0, 1), 202)
 	_ = publishAssignmentRevision(t, s, strings.Replace(registryFixture(t), `app_version = "1"`, `app_version = "2"`, 1)+decl("lp-app-new-head"), first.RevisionID)
-	requireStatus(t, request(t, s, "PUT", "/api/operator/apps/"+first.Name+"/policy?orchestrator_address="+orchA, "session-a", map[string]any{"denied": true, "expected_generation": 0}), 200)
+	requireStatus(t, request(t, s, "PUT", "/api/operator/apps/"+url.PathEscape(first.CatalogPath)+"/policy?orchestrator_address="+orchA, "session-a", map[string]any{"denied": true, "expected_generation": 0}), 200)
 	set, digest, _ := appBundle(t, s, c)
 	requireStatus(t, appReport(t, s, c, findApp(t, set, first.RevisionID), digest, "removed"), 200)
 	w := request(t, s, "GET", "/api/operator/apps?orchestrator_address="+orchA, "session-a", nil)

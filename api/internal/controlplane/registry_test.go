@@ -14,6 +14,11 @@ import (
 
 func registryFixture(t *testing.T) string {
 	t.Helper()
+	return implicitRegistryFixture(t) + "\n[[apps]]\nname = \"whoami\"\npath = \"/whoami\"\n[apps.price]\namount = \"0.001\"\n"
+}
+
+func implicitRegistryFixture(t *testing.T) string {
+	t.Helper()
 	b, err := os.ReadFile("../../../runtime/tests/fixtures/whoami.toml")
 	if err != nil {
 		t.Fatal(err)
@@ -25,7 +30,7 @@ func revisionResponse(t *testing.T, s *Server, source, head string, create bool)
 	path := "/api/admin/apps"
 	input := map[string]any{"source_toml": source}
 	if !create {
-		path += "/whoami/revisions"
+		path += "/control-center%2Fwhoami/revisions"
 		input["expected_head_revision_id"] = head
 	}
 	w := request(t, s, "POST", path, "session-a", input)
@@ -105,19 +110,19 @@ func TestRegistryLifecycleAndRoundTrip(t *testing.T) {
 	if status != 200 {
 		t.Fatal("duplicate lost to stale head", status)
 	}
-	invalid := request(t, s, "POST", "/api/admin/apps/whoami/revisions", "session-a", map[string]any{"source_toml": strings.Replace(source, "amount = \"0.001\"", "amount = 0.001", 1), "expected_head_revision_id": second.RevisionID})
+	invalid := request(t, s, "POST", "/api/admin/apps/control-center%2Fwhoami/revisions", "session-a", map[string]any{"source_toml": strings.Replace(source, "amount = \"0.001\"", "amount = 0.001", 1), "expected_head_revision_id": second.RevisionID})
 	requireStatus(t, invalid, 400)
 	if !strings.Contains(invalid.Body.String(), `"path":"price.amount"`) {
 		t.Fatal(invalid.Body.String())
 	}
-	requireStatus(t, request(t, s, "POST", "/api/admin/apps/whoami/revisions/"+first.RevisionID+"/retire", "session-a", map[string]int{"expected_state_version": 1}), 200)
+	requireStatus(t, request(t, s, "POST", "/api/admin/apps/control-center%2Fwhoami/revisions/"+first.RevisionID+"/retire", "session-a", map[string]int{"expected_state_version": 1}), 200)
 	before := count(t, s, `SELECT count(*) FROM lpcc.admin_audit_events`)
-	requireStatus(t, request(t, s, "POST", "/api/admin/apps/whoami/revisions/"+first.RevisionID+"/retire", "session-a", map[string]int{"expected_state_version": 1}), 200)
+	requireStatus(t, request(t, s, "POST", "/api/admin/apps/control-center%2Fwhoami/revisions/"+first.RevisionID+"/retire", "session-a", map[string]int{"expected_state_version": 1}), 200)
 	if count(t, s, `SELECT count(*) FROM lpcc.admin_audit_events`) != before {
 		t.Fatal("retirement retry audited as change")
 	}
-	requireStatus(t, request(t, s, "GET", "/api/admin/apps/other/revisions/"+first.RevisionID, "session-a", nil), 404)
-	history := request(t, s, "GET", "/api/admin/apps/whoami?limit=1", "session-a", nil)
+	requireStatus(t, request(t, s, "GET", "/api/admin/apps/control-center%2Fother/revisions/"+first.RevisionID, "session-a", nil), 404)
+	history := request(t, s, "GET", "/api/admin/apps/control-center%2Fwhoami?limit=1", "session-a", nil)
 	requireStatus(t, history, 200)
 	var page struct {
 		App       AppSummary        `json:"app"`
@@ -131,13 +136,13 @@ func TestRegistryLifecycleAndRoundTrip(t *testing.T) {
 	if page.App.Head.RevisionID != second.RevisionID || page.App.RevisionCount != 2 || page.App.ActiveRevisionCount != 1 {
 		t.Fatal("incorrect app summary", page.App)
 	}
-	history = request(t, s, "GET", fmt.Sprintf("/api/admin/apps/whoami?limit=1&before_revision=%d", *page.Next), "session-a", nil)
+	history = request(t, s, "GET", fmt.Sprintf("/api/admin/apps/control-center%%2Fwhoami?limit=1&before_revision=%d", *page.Next), "session-a", nil)
 	requireStatus(t, history, 200)
 	if !strings.Contains(history.Body.String(), first.RevisionID) {
 		t.Fatal(history.Body.String())
 	}
 	var head string
-	if err := s.db.QueryRow(`SELECT head_revision_id::text FROM lpcc.apps WHERE name='whoami'`).Scan(&head); err != nil || head != second.RevisionID {
+	if err := s.db.QueryRow(`SELECT head_revision_id::text FROM lpcc.apps WHERE name='control-center/whoami'`).Scan(&head); err != nil || head != second.RevisionID {
 		t.Fatal(head, err)
 	}
 	for _, sql := range []string{`UPDATE lpcc.app_revisions SET source_toml='changed' WHERE revision_id='` + first.RevisionID + `'`, `DELETE FROM lpcc.app_revisions WHERE revision_id='` + first.RevisionID + `'`, `UPDATE lpcc.app_revision_state SET version=1,retired_at=NULL,retired_by=NULL WHERE revision_id='` + first.RevisionID + `'`} {
@@ -154,7 +159,7 @@ func TestRegistryLifecycleAndRoundTrip(t *testing.T) {
 		Apps []AppSummary `json:"apps"`
 		Next *string      `json:"next_after_name"`
 	}
-	for i, path := range []string{"/api/admin/apps?limit=2", "/api/admin/apps?limit=2&after_name=BETA"} {
+	for i, path := range []string{"/api/admin/apps?limit=2", "/api/admin/apps?limit=2&after_name=control-center%2FBETA"} {
 		response := request(t, s, "GET", path, "session-a", nil)
 		requireStatus(t, response, 200)
 		if err := json.Unmarshal(response.Body.Bytes(), &apps); err != nil {
@@ -164,10 +169,10 @@ func TestRegistryLifecycleAndRoundTrip(t *testing.T) {
 			t.Fatal(response.Body.String())
 		}
 		if i == 0 {
-			if apps.Apps[0].Name != "alpha" || apps.Apps[1].Name != "beta" || apps.Next == nil || *apps.Next != "beta" {
+			if apps.Apps[0].Name != "control-center/alpha" || apps.Apps[1].Name != "control-center/beta" || apps.Next == nil || *apps.Next != "control-center/beta" {
 				t.Fatal(response.Body.String())
 			}
-		} else if apps.Next != nil || apps.Apps[0].Name != "whoami" || apps.Apps[1].Name != "zeta" || apps.Apps[0].Head.RevisionID != second.RevisionID || apps.Apps[0].Head.Digest != second.Digest || apps.Apps[0].ActiveRevisionCount != 1 {
+		} else if apps.Next != nil || apps.Apps[0].Name != "control-center/whoami" || apps.Apps[1].Name != "control-center/zeta" || apps.Apps[0].Head.RevisionID != second.RevisionID || apps.Apps[0].Head.Digest != second.Digest || apps.Apps[0].ActiveRevisionCount != 1 {
 			t.Fatal(response.Body.String())
 		}
 	}
@@ -175,28 +180,32 @@ func TestRegistryLifecycleAndRoundTrip(t *testing.T) {
 func TestRegistryPolicyAndBindingSeam(t *testing.T) {
 	s := newTestServer(t)
 	adminA(t, s)
-	source := strings.Replace(registryFixture(t), "amount = \"0.001\"", "amount = '0'", 1)
+	source := strings.ReplaceAll(registryFixture(t), "amount = \"0.001\"", "amount = '0'")
 	first, status := revisionResponse(t, s, source, "", true)
 	if status != 201 {
 		t.Fatal(status)
 	}
-	requireStatus(t, request(t, s, "POST", "/api/admin/apps/whoami/revisions/"+first.RevisionID+"/retire", "session-a", map[string]int{"expected_state_version": 1}), 200)
+	requireStatus(t, request(t, s, "POST", "/api/admin/apps/control-center%2Fwhoami/revisions/"+first.RevisionID+"/retire", "session-a", map[string]int{"expected_state_version": 1}), 200)
 	requireStatus(t, request(t, s, "POST", "/api/admin/apps/validate", "session-a", map[string]string{"source_toml": source}), 200)
 	active, status := revisionResponse(t, s, strings.Replace(source, "replicas = 2", "replicas = 3", 1), first.RevisionID, false)
 	if status != 201 || active.Revision != 2 {
 		t.Fatal("changed definition did not publish as revision 2", status, active.Revision)
 	}
-	for _, path := range []string{"/api/admin/apps", "/api/admin/apps/WHOAMI/revisions"} {
-		w := request(t, s, "POST", path, "session-a", map[string]string{
-			"source_toml":               strings.Replace(source, `name = "whoami"`, `name = "WHOAMI"`, 1),
-			"expected_head_revision_id": first.RevisionID,
-		})
+	for _, path := range []string{"/api/admin/apps", "/api/admin/apps/control-center%2FWHOAMI/revisions"} {
+		input := map[string]string{"source_toml": strings.Replace(source, `name = "whoami"`, `name = "WHOAMI"`, 1)}
+		if strings.HasSuffix(path, "/revisions") {
+			input["expected_head_revision_id"] = first.RevisionID
+		}
+		w := request(t, s, "POST", path, "session-a", input)
 		requireStatus(t, w, 409)
 		if !strings.Contains(w.Body.String(), `"code":"revision_retired"`) {
 			t.Fatal(w.Body.String())
 		}
 	}
-	summary, err := s.appSummary(t.Context(), "whoami")
+	requireStatus(t, request(t, s, "POST", "/api/admin/apps", "session-a", map[string]string{
+		"source_toml": source, "expected_head_revision_id": first.RevisionID,
+	}), 400)
+	summary, err := s.appSummary(t.Context(), "control-center/whoami")
 	requireNoError(t, err)
 	if summary.Head.RevisionID != active.RevisionID || summary.RevisionCount != 2 {
 		t.Fatal("retired match changed catalog history", summary)
@@ -293,8 +302,8 @@ func TestRegistryAuthorizationAndAtomicAudit(t *testing.T) {
 		status int
 	}{{"", 401}, {"session-b", 403}, {machine["token"], 401}} {
 		for _, route := range []struct{ method, path string }{
-			{"GET", "/api/admin/apps"}, {"GET", "/api/admin/apps/whoami"}, {"GET", "/api/admin/apps/whoami/revisions/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"},
-			{"POST", "/api/admin/apps"}, {"POST", "/api/admin/apps/validate"}, {"POST", "/api/admin/apps/whoami/revisions"}, {"POST", "/api/admin/apps/whoami/revisions/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/retire"},
+			{"GET", "/api/admin/apps"}, {"GET", "/api/admin/apps/control-center%2Fwhoami"}, {"GET", "/api/admin/apps/control-center%2Fwhoami/revisions/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"},
+			{"POST", "/api/admin/apps"}, {"POST", "/api/admin/apps/validate"}, {"POST", "/api/admin/apps/control-center%2Fwhoami/revisions"}, {"POST", "/api/admin/apps/control-center%2Fwhoami/revisions/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/retire"},
 		} {
 			requireStatus(t, request(t, s, route.method, route.path, tc.token, map[string]string{"source_toml": source}), tc.status)
 		}

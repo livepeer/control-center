@@ -266,7 +266,7 @@ func TestOnchainReconcileRechecksCandidates(t *testing.T) {
 				head, err = machineapps.Head(t.Context(), tx, node, revision.RevisionID)
 				if err == nil {
 					head.Generation++
-					head.Revision.Definition.Price.Amount = "0"
+					head.Revision.Definition.Apps[0].Price.Amount = "0"
 					err = machineapps.AppendEffective(t.Context(), tx, node, ownerA, head.AppAssignment)
 				}
 			case "template":

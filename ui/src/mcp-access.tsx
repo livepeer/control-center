@@ -14,7 +14,7 @@ export function MCPAccess({ url: address, client_id: client, telemetry_enabled: 
   return <details className="machine-panel mcp-panel">
     <summary>Connect to MCP</summary>
     <div className="mcp-body">
-      <p>{telemetry ? 'Use one sign-in to check machine status, query metrics and logs, and manage app policy.' : 'Use one sign-in to check machine status and manage app policy.'}</p>
+      <p>{telemetry ? 'Use one sign-in to check machine status, query metrics and logs, and manage app policy.' : 'Use one sign-in to check machine status and manage app policy.'} You can also manage publisher catalogs and app revisions.</p>
       <dl className="mcp-values">
         <div><dt>MCP address</dt><dd><code>{address}</code></dd></div>
         <div><dt>OAuth client ID</dt><dd><code>{client}</code></dd></div>
