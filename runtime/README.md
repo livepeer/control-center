@@ -254,12 +254,21 @@ updates refresh the hook and the handlers' runsc settings, but only bootstrap
 adds or removes the handlers.
 
 For hosts with the `gpu` feature, Control Center delivers the `livepeer-gpu`
-Flux Kustomization: the `gvisor-gpu` and `gvisor-gpu-video` runtime classes and
-NVIDIA's device plugin, which the host pulls from `nvcr.io`. The plugin runs
-privileged with the host's root read-only, so that it can read the GPUs, and
-has no network or Kubernetes API access. It writes CDI specs to `/var/run/cdi`
-that run `bin/nvidia-cdi-hook`. When the host withdraws the feature, Control
-Center removes them; running Pods keep their GPUs.
+Flux Kustomization with NVIDIA's device plugin, which the host pulls from
+`nvcr.io`. The plugin runs privileged with the host's root read-only, so that
+it can read the GPUs, and has no network or Kubernetes API access. It writes
+CDI specs to `/var/run/cdi` that run `bin/nvidia-cdi-hook`. When the host
+withdraws the feature, Control Center removes the plugin; running Pods keep
+their GPUs.
+
+Every host has the `gvisor-gpu` and `gvisor-gpu-video` runtime classes, with or
+without GPUs. Kubernetes rejects a Pod whose runtime class is missing, and one
+Flux Kustomization applies all of a host's app Pods, so a missing class could
+also hold up its CPU apps. App Reconciler starts a GPU app only while enough
+GPUs are allocatable, and otherwise reports `gpu_unavailable` for it. While a
+host has fewer GPUs than its apps need, such as after one failed, healthy GPU
+apps keep theirs: App Reconciler does not restart them for a changed secret or
+a rolling replacement until there are enough, and reports `gpu_unavailable`.
 
 Bootstrap then waits up to 10 minutes for the device plugin to register the
 GPUs, and runs its GPU smoke test: `nvidia-smi` on one GPU under each GPU
@@ -283,9 +292,9 @@ machine status page says whether apps can use the GPUs, and why not; see
 [reading the GPU inventory](../docs/machine-status.md#read-the-gpu-inventory).
 If the machine later reports an NVIDIA driver that its gVisor release does not
 support, such as after a driver update and reboot, Control Center stops
-delivering the GPU device plugin and runtime classes until it reports a
-supported driver. It checks only machines on the gVisor release it installs;
-a machine still on another release keeps its GPU workloads.
+delivering the GPU device plugin until it reports a supported driver. It checks
+only machines on the gVisor release it installs; a machine still on another
+release keeps its GPU workloads.
 
 ## Updates and telemetry
 

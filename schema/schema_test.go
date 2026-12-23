@@ -335,3 +335,52 @@ func TestPooledAppBoundaries(t *testing.T) {
 		})
 	}
 }
+
+func TestGPUResources(t *testing.T) {
+	base := fixture(t)
+	without, err := schema.CanonicalBytes(parse(t, base))
+	if err != nil || bytes.Contains(without, []byte(`"gpu"`)) {
+		t.Fatal("an app without GPUs must keep its earlier canonical form", err, string(without))
+	}
+	for source, want := range map[string]string{
+		"count = 1\n":                `"gpu":{"count":1,"video":false}}`,
+		"count = 64\nvideo = true\n": `"gpu":{"count":64,"video":true}}`,
+	} {
+		d := parse(t, base+"\n[resources.gpu]\n"+source)
+		b, err := schema.CanonicalBytes(d)
+		if err != nil || !bytes.Contains(b, []byte(want)) {
+			t.Fatal(source, err, string(b))
+		}
+		decoded, err := schema.DecodeCanonical(b)
+		if err != nil || decoded.Resources.GPU == nil || *decoded.Resources.GPU != *d.Resources.GPU {
+			t.Fatal("GPU resources changed on round-trip", source, decoded.Resources.GPU, err)
+		}
+	}
+	for source, path := range map[string]string{
+		"":                       "resources.gpu.count",
+		"video = true\n":         "resources.gpu.count",
+		"count = 0\n":            "resources.gpu.count",
+		"count = 65\n":           "resources.gpu.count",
+		"count = 0.5\n":          "resources.gpu.count",
+		"count = '1'\n":          "resources.gpu.count",
+		"count = 1\nmodel = 1\n": "resources.gpu.model",
+		"count = 1\n[container.environment]\nNVIDIA_VISIBLE_DEVICES = 'all'\n":                                           "container.environment",
+		"count = 1\n[[container.secrets]]\nname = 'NVIDIA_VISIBLE_DEVICES'\nsecret = 'lp-app-whoami'\nkey = 'devices'\n": "container.secrets",
+	} {
+		// The sections above follow the fixture's own, so drop its environment.
+		start := strings.Index(base, "[container.environment]")
+		end := start + strings.Index(base[start:], "\n[resources")
+		_, err := schema.ParseTOML([]byte(base[:start] + base[end:] + "\n[resources.gpu]\n" + source))
+		var invalid *schema.ValidationError
+		if !errors.As(err, &invalid) || len(invalid.Fields) != 1 || invalid.Fields[0].Path != path {
+			t.Fatalf("%q: %+v, %v", source, invalid, err)
+		}
+	}
+	// Without GPUs the variable means nothing to Runtime, and published
+	// definitions may already set it.
+	d := parse(t, base)
+	d.Container.Environment[schema.GPUVisibleDevices] = "all"
+	if err := schema.Validate(d); err != nil {
+		t.Fatal(err)
+	}
+}

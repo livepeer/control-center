@@ -23,12 +23,12 @@ const GPUHostFeature = "host-gpu"
 func gpuActive(m Desired) bool { return m.GPUCapable && !m.Terminal }
 
 // GPUCapable reports whether a runtime report names the GPU host feature.
-// Without the handlers, the GPU runtime classes cannot start Pods.
+// Without the handlers, Pods of the GPU runtime classes cannot start.
 func GPUCapable(software []contract.SoftwareIdentity) bool {
 	return hostFeature(software, GPUHostFeature)
 }
 
-// addGPU adds the device plugin and the GPU runtime classes.
+// addGPU adds the device plugin. Every machine has the GPU runtime classes.
 func addGPU(files map[string][]byte, m Desired) error {
 	if !gpuActive(m) {
 		return nil

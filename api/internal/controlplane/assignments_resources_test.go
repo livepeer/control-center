@@ -183,3 +183,43 @@ func TestAssignmentResourceAdmissionReplacementAndRetry(t *testing.T) {
 	other := publishAssignmentRevision(t, s, strings.Replace(registryFixture(t), `name = "whoami"`, `name = "other"`, 1), "")
 	requireShortage(t, putApp(t, s, c, other, 0, 1), "resources.cpu")
 }
+
+// Until admission checks a machine's GPUs, an app that uses them can be
+// published but not assigned (#211).
+func TestGPUAppsCannotBeAssignedYet(t *testing.T) {
+	s := newTestServer(t)
+	adminA(t, s)
+	c := enroll(t, s, ownerA, fmt.Sprintf("%064x", 211))
+	gpus := int64(4)
+	reportBudget(t, s, c, &contract.Resources{CPU: 8000, Memory: 8 << 30, Storage: 100 << 30, GPUs: &gpus})
+	if l := listCapacity(t, s, c); l.Capacity.Budget == nil || l.Capacity.Budget.GPUs == nil || *l.Capacity.Budget.GPUs != 4 {
+		t.Fatalf("GPU budget not kept: %+v", l.Capacity)
+	}
+	cpu := publishAssignmentRevision(t, s, registryFixture(t), "")
+	gpu := publishAssignmentRevision(t, s, registryFixture(t)+"\n[resources.gpu]\ncount = 1\n", cpu.RevisionID)
+	if gpu.Definition.Resources.GPU == nil || gpu.Definition.Resources.GPU.Count != 1 {
+		t.Fatalf("published definition lost its GPUs: %+v", gpu.Definition.Resources)
+	}
+	refused := func(w *httptest.ResponseRecorder) {
+		t.Helper()
+		requireStatus(t, w, 409)
+		if !strings.Contains(w.Body.String(), `"code":"gpu_assignment_unavailable"`) {
+			t.Fatal(w.Body.String())
+		}
+	}
+	refused(putApp(t, s, c, gpu, 0, 1))
+	requireStatus(t, putApp(t, s, c, cpu, 0, 1), 202)
+	refused(request(t, s, "POST", "/api/admin/machines/"+c["node_id"]+"/apps/"+cpu.RevisionID+"/replace", "session-a", map[string]any{"expected_generation": 1, "target": map[string]any{"revision_id": gpu.RevisionID, "digest": gpu.Digest, "expected_generation": 0}}))
+	if l := listCapacity(t, s, c); len(l.Assignments) != 1 || l.Assignments[0].RevisionID != cpu.RevisionID || l.Assignments[0].Generation != 1 || l.Assignments[0].Desired != "present" {
+		t.Fatalf("a refused GPU app changed the assignments: %+v", l.Assignments)
+	}
+}
+
+func TestNegativeGPUBudgetIsRejected(t *testing.T) {
+	s := newTestServer(t)
+	c := enroll(t, s, ownerA, fmt.Sprintf("%064x", 212))
+	requireNoError(t, s.reconcile(t.Context()))
+	gpus := int64(-1)
+	report := currentReport(t, s, c["node_id"], machineconfig.Report{NodeID: c["node_id"], CredentialVersion: 1, Component: "runner", Generation: 1, BundleFormat: contract.BundleFormat, Ready: true, Reason: "ready", Apps: &contract.AppStatus{Instances: []contract.InstanceStatus{}, Budget: &contract.Resources{GPUs: &gpus}}})
+	requireRejection(t, request(t, s, "POST", "/v1/nodes/"+c["node_id"]+"/status", c["token"], report), "apps_budget")
+}

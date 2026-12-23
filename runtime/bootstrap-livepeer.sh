@@ -11,7 +11,7 @@ K3S_VERSION='v1.37.4+k3s1'
 FLUX_VERSION='v2.10.1'
 # The Flux controllers that apply_flux installs; tools/upstream-check.py reads this list.
 FLUX_COMPONENTS='source-controller,kustomize-controller'
-GVISOR_VERSION='release-20261207.2'
+GVISOR_VERSION='release-20261207.4'
 # NVIDIA's container toolkit release that supplies the CDI hook on GPU machines.
 # Its checksum list names the archive under a directory, so the archive's
 # SHA-256 is pinned here instead.

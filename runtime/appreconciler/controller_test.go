@@ -55,7 +55,7 @@ type testCluster struct {
 }
 
 func newCluster() *testCluster {
-	return &testCluster{view: View{Pods: map[string]Pod{}, Services: map[string]bool{}, Endpoints: map[string]map[string]bool{}, Inventory: map[string]bool{}, Budget: Resources{128000, 128 << 30, 512 << 30}}}
+	return &testCluster{view: View{Pods: map[string]Pod{}, Services: map[string]bool{}, Endpoints: map[string]map[string]bool{}, Inventory: map[string]bool{}, Budget: Resources{128000, 128 << 30, 512 << 30, 0}}}
 }
 func (k *testCluster) Read(context.Context) (View, error) { return k.view, nil }
 func (k *testCluster) Publish(_ context.Context, a *transport.Artifact) error {

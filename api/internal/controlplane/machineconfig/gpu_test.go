@@ -60,19 +60,6 @@ func TestGPUBundleIsGatedAndNeverDrainsNode(t *testing.T) {
 		t.Fatal("GPU Kustomization missing", system)
 	}
 
-	var classes []map[string]any
-	for _, doc := range strings.Split(string(files["system/gpu/runtimeclass.yaml"]), "---\n") {
-		var class map[string]any
-		if err := yaml.Unmarshal([]byte(doc), &class); err != nil {
-			t.Fatal(err)
-		}
-		classes = append(classes, class)
-	}
-	if len(classes) != 2 || classes[0]["handler"] != "runsc-gpu" || classes[1]["handler"] != "runsc-gpu-video" ||
-		classes[0]["metadata"].(map[string]any)["name"] != "gvisor-gpu" || classes[1]["metadata"].(map[string]any)["name"] != "gvisor-gpu-video" {
-		t.Fatal("GPU runtime classes", classes)
-	}
-
 	var plugin struct {
 		Spec struct {
 			Template struct {
@@ -147,9 +134,46 @@ func TestGPUBundleIsGatedAndNeverDrainsNode(t *testing.T) {
 		}
 		files := bundleFiles(t, d)
 		for path, data := range files {
-			if strings.Contains(path, "gpu") || strings.Contains(string(data), "livepeer-gpu") || strings.Contains(string(data), "nvidia") {
+			if strings.Contains(path, "gpu") || strings.Contains(string(data), "livepeer-gpu") || strings.Contains(string(data), "nvcr.io") {
 				t.Fatal("GPU workloads delivered when", name, path)
 			}
+		}
+	}
+}
+
+// Kubernetes rejects a Pod whose runtime class is missing, and one Flux apply
+// carries all of a machine's app Pods. A machine that stops offering GPUs
+// therefore keeps the GPU classes, beside the app Pod policy.
+func TestEveryMachineHasGPURuntimeClasses(t *testing.T) {
+	for name, change := range map[string]func(*Desired){
+		"GPUs":     func(*Desired) {},
+		"no GPUs":  func(d *Desired) { d.GPUCapable = false },
+		"terminal": func(d *Desired) { d.Terminal = true },
+	} {
+		m := gpuDesired()
+		change(&m)
+		handlers := map[string]string{}
+		for path, data := range bundleFiles(t, m) {
+			if !strings.HasSuffix(path, ".yaml") || strings.HasPrefix(path, "terminal-cleanup/") {
+				continue
+			}
+			for _, doc := range strings.Split(string(data), "\n---\n") {
+				var class struct {
+					Kind     string
+					Handler  string
+					Metadata struct{ Name string }
+				}
+				if err := yaml.Unmarshal([]byte(doc), &class); err != nil || class.Kind != "RuntimeClass" {
+					continue
+				}
+				if path != "management/app-reconciler.yaml" || handlers[class.Metadata.Name] != "" {
+					t.Fatal("GPU class delivered elsewhere, where losing GPUs could remove it", name, path)
+				}
+				handlers[class.Metadata.Name] = class.Handler
+			}
+		}
+		if len(handlers) != 2 || handlers["gvisor-gpu"] != "runsc-gpu" || handlers["gvisor-gpu-video"] != "runsc-gpu-video" {
+			t.Fatal("GPU runtime classes", name, handlers)
 		}
 	}
 }
@@ -173,7 +197,7 @@ func TestGPUKustomizationBuilds(t *testing.T) {
 	if err != nil {
 		t.Fatal(string(out))
 	}
-	for _, want := range []string{"kind: Namespace", "kind: RuntimeClass", "kind: NetworkPolicy", "kind: DaemonSet", "name: livepeer-gpu-device-plugin\n  namespace: livepeer-gpu"} {
+	for _, want := range []string{"kind: Namespace", "kind: NetworkPolicy", "kind: DaemonSet", "name: livepeer-gpu-device-plugin\n  namespace: livepeer-gpu"} {
 		if !strings.Contains(string(out), want) {
 			t.Fatal("rendered GPU workloads missing", want)
 		}

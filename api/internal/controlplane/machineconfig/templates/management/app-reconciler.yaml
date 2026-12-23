@@ -188,6 +188,22 @@ spec:
         except: ['::/128', '::1/128', 'fc00::/7', 'fe80::/10', 'ff00::/8']
     ports: [{protocol: TCP}]
 ---
+# GPU apps run in gVisor with nvproxy, through the containerd handlers that
+# bootstrap adds with --gpu (runtime/config/containerd-gpu.tmpl). Driver
+# capabilities are set per handler: gvisor-gpu allows compute and utility, and
+# gvisor-gpu-video adds video for NVENC and NVDEC. Every machine gets the
+# classes, with or without GPUs: Kubernetes rejects a Pod that names a missing
+# class, which would fail the Flux apply that also carries the CPU apps.
+apiVersion: node.k8s.io/v1
+kind: RuntimeClass
+metadata: {name: gvisor-gpu}
+handler: runsc-gpu
+---
+apiVersion: node.k8s.io/v1
+kind: RuntimeClass
+metadata: {name: gvisor-gpu-video}
+handler: runsc-gpu-video
+---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata: {name: livepeer-app-pods}
@@ -201,8 +217,22 @@ spec:
     message: Managed app Pods may reference only their own incarnation Secret.
   - expression: "has(object.metadata.labels) && 'livepeer.io/instance' in object.metadata.labels && object.metadata.labels['livepeer.io/instance'] == object.metadata.name && object.metadata.name.matches('^lp-app-[0-9a-f]{20}-[0-9a-f]{32}$')"
     message: App Pods require an immutable per-incarnation identity.
-  - expression: "object.spec.runtimeClassName == 'gvisor' && object.spec.restartPolicy == 'Never' && object.spec.serviceAccountName == 'livepeer-app' && has(object.spec.automountServiceAccountToken) && !object.spec.automountServiceAccountToken"
+  - expression: "object.spec.runtimeClassName in ['gvisor', 'gvisor-gpu', 'gvisor-gpu-video'] && object.spec.restartPolicy == 'Never' && object.spec.serviceAccountName == 'livepeer-app' && has(object.spec.automountServiceAccountToken) && !object.spec.automountServiceAccountToken"
     message: App Pods require the isolated runtime and unprivileged identity.
+  # GPUs reach a sandbox only through the GPU runtime classes. NVIDIA_VISIBLE_DEVICES=void
+  # keeps gVisor on the GPUs that Kubernetes allocated (docs/gpu-validation.md).
+  # dyn() is for the type checker, which does not know resource limits.
+  - expression: >-
+      dyn(object.spec).containers.all(c,
+       !has(c.resources) || !has(c.resources.limits) || c.resources.limits.all(name, !name.startsWith('nvidia.com/')))
+      ? object.spec.runtimeClassName == 'gvisor'
+      : (object.spec.runtimeClassName in ['gvisor-gpu', 'gvisor-gpu-video'] &&
+         dyn(object.spec).containers.all(c,
+          c.resources.limits.all(name, !name.startsWith('nvidia.com/') || name == 'nvidia.com/gpu') &&
+          quantity(string(c.resources.limits['nvidia.com/gpu'])).isGreaterThan(quantity('0')) &&
+          has(c.env) && c.env.exists(e, e.name == 'NVIDIA_VISIBLE_DEVICES') &&
+          c.env.all(e, e.name != 'NVIDIA_VISIBLE_DEVICES' || (has(e.value) && e.value == 'void'))))
+    message: GPU app Pods require a GPU runtime class, whole NVIDIA GPUs and no other way to select GPUs.
   - expression: "(!has(object.spec.hostNetwork) || !object.spec.hostNetwork) && (!has(object.spec.hostPID) || !object.spec.hostPID) && (!has(object.spec.hostIPC) || !object.spec.hostIPC) && (!has(object.spec.imagePullSecrets) || size(object.spec.imagePullSecrets) == 0)"
     message: Host access and credential references are forbidden.
   - expression: "size(object.spec.containers) == 1 && (!has(object.spec.initContainers) || size(object.spec.initContainers) == 0) && (!has(object.spec.volumes) || object.spec.volumes.all(v, has(v.emptyDir)))"

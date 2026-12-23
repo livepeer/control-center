@@ -151,6 +151,19 @@ func renderGroup(g Group, set schema.AppAssignmentSetV1, d schema.DefinitionV1) 
 	for _, s := range d.Container.Secrets {
 		env = append(env, object{"name": s.Name, "valueFrom": object{"secretKeyRef": object{"name": s.Secret, "key": s.Key}}})
 	}
+	runtimeClass, tolerations := "gvisor", []object(nil)
+	if gpu := d.Resources.GPU; gpu != nil {
+		runtimeClass = "gvisor-gpu"
+		if gpu.Video {
+			runtimeClass = "gvisor-gpu-video"
+		}
+		container["resources"].(object)["limits"].(object)["nvidia.com/gpu"] = strconv.Itoa(gpu.Count)
+		// Many GPU images set this to "all", which makes runsc look for GPUs
+		// itself instead of using the ones Kubernetes allocated.
+		env = append(env, object{"name": schema.GPUVisibleDevices, "value": "void"})
+		// GPU nodes are often tainted so that only GPU Pods run there.
+		tolerations = []object{{"key": "nvidia.com/gpu", "operator": "Exists", "effect": "NoSchedule"}}
+	}
 	container["env"] = env
 	volumes := []object{{"name": "shm", "emptyDir": object{"medium": "Memory", "sizeLimit": strings.TrimSuffix(d.Filesystem.ShmSize, "B")}}}
 	mounts := []object{{"name": "shm", "mountPath": "/dev/shm"}}
@@ -167,13 +180,16 @@ func renderGroup(g Group, set schema.AppAssignmentSetV1, d schema.DefinitionV1) 
 	podMeta := metadata()
 	podMeta["finalizers"] = []string{Finalizer}
 	pod := object{"apiVersion": "v1", "kind": "Pod", "metadata": podMeta, "spec": object{
-		"os": object{"name": "linux"}, "runtimeClassName": "gvisor", "serviceAccountName": "livepeer-app",
+		"os": object{"name": "linux"}, "runtimeClassName": runtimeClass, "serviceAccountName": "livepeer-app",
 		"enableServiceLinks": false,
 		"dnsPolicy":          "None", "dnsConfig": object{"nameservers": []string{"1.1.1.1", "1.0.0.1"}},
 		"automountServiceAccountToken": false, "restartPolicy": "Never", "terminationGracePeriodSeconds": grace,
 		"nodeSelector":    map[string]string{"kubernetes.io/arch": "amd64", "kubernetes.io/os": "linux", "livepeer.io/node-id": set.NodeID},
 		"securityContext": object{"runAsNonRoot": true, "seccompProfile": object{"type": "RuntimeDefault"}},
 		"containers":      []object{container}, "volumes": volumes}}
+	if tolerations != nil {
+		pod["spec"].(object)["tolerations"] = tolerations
+	}
 	service := object{"apiVersion": "v1", "kind": "Service", "metadata": metadata(), "spec": object{
 		"type": "ClusterIP", "publishNotReadyAddresses": true, "selector": map[string]string{"livepeer.io/instance": g.Name},
 		"ports": []object{{"name": "http", "port": d.HTTP.Port, "targetPort": d.HTTP.Port, "protocol": "TCP"}}}}

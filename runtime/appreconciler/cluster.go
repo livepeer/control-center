@@ -70,6 +70,12 @@ func (k Kubernetes) Read(ctx context.Context) (View, error) {
 	if v.Budget.Storage, err = quantity(q["ephemeral-storage"], false); err != nil {
 		return v, err
 	}
+	// The device plugin registers GPUs; a node without one has no such entry.
+	if gpus, ok := q["nvidia.com/gpu"]; ok {
+		if v.Budget.GPUs, err = quantity(gpus, false); err != nil {
+			return v, err
+		}
+	}
 	// Reserve one core and 1 GiB each of memory/storage for management and host services.
 	v.Budget.CPU -= 1000
 	v.Budget.Memory -= 1 << 30

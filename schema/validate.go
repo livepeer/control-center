@@ -115,6 +115,12 @@ func validateSemantics(d DefinitionV1) error {
 			number(q.EphemeralStorage, "B", p+"ephemeral_storage", 1<<20, 1<<40),
 		}
 	}
+	if gpu := d.Resources.GPU; gpu != nil {
+		check(gpu.Count >= 1 && gpu.Count <= 64, "resources.gpu.count", "Use a whole number of GPUs between 1 and 64.")
+		_, set := d.Container.Environment[GPUVisibleDevices]
+		check(!set, "container.environment", GPUVisibleDevices+" is reserved in apps that use GPUs.")
+		check(!names[GPUVisibleDevices], "container.secrets", GPUVisibleDevices+" is reserved in apps that use GPUs.")
+	}
 	limits, requests := quantities(d.Resources.Limits, "limits"), quantities(d.Resources.Requests, "requests")
 	for i, key := range []string{"cpu", "memory", "ephemeral_storage"} {
 		check(requests[i] <= limits[i], "resources.requests."+key, "Request exceeds its limit.")

@@ -466,7 +466,7 @@ func TestRegressionDeletionMustOverrideRevisionReplacement(t *testing.T) {
 	draining := &Instance{ID: "draining", Definition: definition, Group: appbundle.Group{RevisionID: source, ActivationGeneration: 1, Slot: 2}, Phase: "withdrawing", WithdrawalID: "committed"}
 	s := State{Payload: appbundle.Payload{Intent: &schema.AppAssignmentSetV1{Entries: []schema.AppAssignment{a}}}, Instances: map[string]*Instance{old.ID: old, draining.ID: draining}}
 	c.Secrets = &SecretDelivery{Faults: map[string]string{target: "secret_missing", source: "secret_missing"}}
-	if retainRolling(&s, old, c, *now) {
+	if retainRolling(&s, old, c, *now, View{}) {
 		t.Fatal("deleted secret blocks successor, but retained source still receives a keep-running decision")
 	}
 }

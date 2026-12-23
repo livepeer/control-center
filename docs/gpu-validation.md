@@ -10,8 +10,10 @@ with recommendations on the decisions listed in #206. The files in
 - **It works within the app policy.** A Pod that keeps every creation rule of
   `livepeer-app-pods` ran CUDA, NVENC and NVDEC on an L4. It ran as a non-root
   user with a read-only root filesystem, no capabilities and Pod Security
-  `restricted`. The test copy of the policy also admits `gvisor-gpu` and drops
-  the update rule, so test Pods can be removed.
+  `restricted`. The policy did not admit `gvisor-gpu` then, so the test copy
+  did, and it dropped the update rule, so test Pods can be removed. The policy
+  now admits GPU apps itself (#211), and the test copy drops that rule for the
+  tests that break it on purpose.
 - **Use a separate runtime class.** A Pod on a runtime handler with `nvproxy`
   fails to start when the host driver is not on gVisor's list, even if it uses
   no GPU. Keep `nvproxy` off the shared `gvisor` class.
@@ -109,9 +111,9 @@ with recommendations on the decisions listed in #206. The files in
    [`device-plugin.yaml`](gpu-validation/device-plugin.yaml), which uses the
    toolkit package's `/usr/bin/nvidia-cdi-hook`; the bootstrap's `--gpu`
    installs the hook as `/opt/livepeer/bin/nvidia-cdi-hook` instead, and
-   Control Center now delivers the plugin and both GPU runtime classes to hosts
-   with GPU support on (see the GPU section of the Runtime README). Its
-   manifest also drops the chart's service account and RBAC and denies all
+   Control Center now delivers both GPU runtime classes to every host, and the
+   plugin to hosts with GPU support on (see the GPU section of the Runtime
+   README). Its manifest also drops the chart's service account and RBAC and denies all
    network traffic; the plugin uses neither, and registered the L4 with them
    removed. Delete this validation plugin (its namespace, ClusterRole and
    ClusterRoleBinding) before Control Center delivers its own, since both
@@ -149,7 +151,7 @@ plugin does not use it.
 | Device nodes | `probe` | `/dev/nvidiactl`, `/dev/nvidia-uvm` and `/dev/nvidia0` open. `/dev/nvidia-modeset` and `/dev/nvidia-uvm-tools` exist but fail with ENXIO. |
 | Unsupported driver | runsc release-20261005.0, which lacks 580.196.07, as handler binary | Every Pod on a handler with nvproxy, including a CPU-only Pod, stays Pending. The Pod event shows only `cannot read client sync file: waiting for sandbox to start: EOF`; runsc's debug log shows `registering nvproxy driver: unsupported Nvidia driver version: 580.196.07`. The same binary without nvproxy ran a CPU Pod. |
 | Driver capabilities | `nvenc-without-video`, `graphics-request` | NVENC worked although the container asked for `compute,utility` only, and asking for the disallowed `graphics` did not fail. With CDI, runsc uses only `nvproxy-allowed-driver-capabilities` (`runsc/boot/loader.go`, `vfs.go`); it reads the environment only on the legacy path (`runsc/container/container.go`). |
-| Real policy | server dry run in `livepeer-apps` | `livepeer-app-pods` rejects `gvisor-gpu`: "App Pods require the isolated runtime and unprivileged identity." |
+| Real policy | server dry run in `livepeer-apps` | `livepeer-app-pods` rejected `gvisor-gpu`: "App Pods require the isolated runtime and unprivileged identity." It now admits it for GPU apps (#211). |
 
 ### Legacy path
 

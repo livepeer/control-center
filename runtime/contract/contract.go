@@ -48,6 +48,8 @@ type Metadata struct {
 	// AppBudget says Control Center accepts apps.budget in status reports.
 	// Older APIs refuse reports with unknown fields.
 	AppBudget bool `json:"app_budget,omitempty"`
+	// AppGPUs says Control Center accepts gpus in apps.budget.
+	AppGPUs bool `json:"app_gpus,omitempty"`
 	// MachineGPUs says Control Center accepts gpus in Runtime status reports.
 	MachineGPUs bool `json:"machine_gpus,omitempty"`
 	// MachineGPUSupport says Control Center accepts gpu_support in Runtime
@@ -191,6 +193,10 @@ type Resources struct {
 	CPU     int64 `json:"cpu_millicores"`
 	Memory  int64 `json:"memory_bytes"`
 	Storage int64 `json:"ephemeral_storage_bytes"`
+	// GPUs is how many NVIDIA GPUs Kubernetes can allocate, zero on a machine
+	// without any. A Runtime that reports it can run apps that use GPUs; an
+	// older one does not, and stops applying app changes when it is sent one.
+	GPUs *int64 `json:"gpus,omitempty"`
 }
 
 // Scope distinguishes live observations from facts recorded during installation.

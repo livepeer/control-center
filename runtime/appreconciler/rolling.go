@@ -20,8 +20,9 @@ func rollingCount(s *State, a schema.AppAssignment) int {
 }
 
 // Retain healthy old siblings until one slot is needed and all prior successors
-// have fresh health and Node ready evidence. Existing withdrawals never reverse.
-func retainRolling(s *State, i *Instance, c *Controller, now time.Time) bool {
+// have fresh health and Node ready evidence, and working ones while the machine
+// has too few GPUs. Existing withdrawals never reverse.
+func retainRolling(s *State, i *Instance, c *Controller, now time.Time, view View) bool {
 	if c.Secrets != nil && (c.Secrets.Faults[i.Group.RevisionID] == "secrets_denied" || c.Secrets.Faults[i.Group.RevisionID] == "secret_missing") {
 		return false
 	}
@@ -35,6 +36,16 @@ func retainRolling(s *State, i *Instance, c *Controller, now time.Time) bool {
 		}
 		candidate := ""
 		blocked := false
+		replacedBefore := func(x, y *Instance) bool {
+			// Healthy instances can be held for their GPUs, so a broken one must
+			// not wait behind them.
+			if a.Revision != nil && a.Revision.Definition.Resources.GPU != nil {
+				if broken := c.broken(x, view, now); broken != c.broken(y, view, now) {
+					return broken
+				}
+			}
+			return x.Group.Slot > y.Group.Slot
+		}
 		for _, other := range s.Instances {
 			if !occupied(other) {
 				continue
@@ -43,7 +54,7 @@ func retainRolling(s *State, i *Instance, c *Controller, now time.Time) bool {
 				if other.WithdrawalID != "" {
 					blocked = true
 				}
-				if candidate == "" || other.Group.Slot > s.Instances[candidate].Group.Slot {
+				if candidate == "" || replacedBefore(other, s.Instances[candidate]) {
 					candidate = other.ID
 				}
 			} else if other.Group.RevisionID == a.RevisionID && other.Group.ActivationGeneration == a.ActivationGeneration {
@@ -55,7 +66,14 @@ func retainRolling(s *State, i *Instance, c *Controller, now time.Time) bool {
 				}
 			}
 		}
-		return blocked || rollingCount(s, a) < r.Replicas || i.ID != candidate
+		if blocked || rollingCount(s, a) < r.Replicas || i.ID != candidate {
+			return true
+		}
+		if a.Revision != nil && c.keepsGPU(s, i, a.Revision.Definition, view, now) {
+			s.AssignmentReasons[a.RevisionID] = "gpu_unavailable"
+			return true
+		}
+		return false
 	}
 	return false
 }

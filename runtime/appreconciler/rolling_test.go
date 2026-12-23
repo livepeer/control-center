@@ -104,13 +104,13 @@ func TestRollingFreeSlotsAndMachineBudget(t *testing.T) {
 	old.Group.RevisionID = a.Replacement.RevisionID
 	old.Group.ActivationGeneration = 1
 	s.Instances[old.ID] = old
-	if !retainRolling(&s, old, c, time.Now()) {
+	if !retainRolling(&s, old, c, time.Now(), View{}) {
 		t.Fatal("withdrew old despite free slot")
 	}
-	cost := resources(a.Revision.Definition.Resources.Limits)
+	cost := resources(a.Revision.Definition.Resources)
 	unrelated := &Instance{ID: "other", Definition: a.Revision.Definition}
 	s.Instances[unrelated.ID] = unrelated
-	if fits(s.Instances, a.Revision.Definition, Resources{cost.CPU * 2, cost.Memory * 2, cost.Storage * 2}) {
+	if refusal(s.Instances, a.Revision.Definition, Resources{cost.CPU * 2, cost.Memory * 2, cost.Storage * 2, 0}) != "resource_refused" {
 		t.Fatal("unrelated app excluded from budget")
 	}
 }
