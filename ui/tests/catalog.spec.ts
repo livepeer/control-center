@@ -26,7 +26,7 @@ test('a signed-in publisher creates a catalog and manages a qualified app', asyn
   const source = 'name = "music"\n[[apps]]\nname = "music"\npath = "/music"\n'
   const revision = { revision_id: revisionId, name: 'music', catalog_path: 'acme/music', source_toml: source, definition: { name: 'music', apps: [{ name: 'acme/music' }] }, digest: 'sha256:published', revision: 1, lifecycle: { version: 1, retired_at: null }, published_at: '2026-11-06T00:00:00Z', publisher: 'acme' }
   const app = { name: 'acme/music', head: revision, revision_count: 1, active_revision_count: 1 }
-  let created = false, published = false
+  let created = false, published = false, eligible = false
   await page.route('**/api/**', route => {
     const path = new URL(route.request().url()).pathname
     const method = route.request().method()
@@ -43,6 +43,7 @@ test('a signed-in publisher creates a catalog and manages a qualified app', asyn
     }
     if (path === apps && method === 'POST') {
       expect(route.request().postDataJSON().source_toml).toBe(source)
+      if (!eligible) return route.fulfill({ status: 403, json: { code: 'publisher_orchestrator_required', error: 'The account must belong to an active orchestrator to publish or join a publisher catalog.' } })
       published = true
       return route.fulfill({ status: 201, json: { changed: true, revision } })
     }
@@ -59,6 +60,10 @@ test('a signed-in publisher creates a catalog and manages a qualified app', asyn
   await page.getByLabel('New app TOML').fill(source)
   await page.getByRole('button', { name: 'Validate definition' }).click()
   await expect(page.getByText('acme/music', { exact: false }).filter({ hasText: /"name": "acme\/music"/ })).toBeVisible()
+  await page.getByRole('button', { name: 'Publish definition' }).click()
+  await expect(page.getByRole('alert')).toContainText('The account must belong to an active orchestrator')
+  await expect(page.getByLabel('New app TOML')).toHaveValue(source)
+  eligible = true
   await page.getByRole('button', { name: 'Publish definition' }).click()
   await expect(page.getByRole('heading', { name: 'acme/music / revision 1' })).toBeVisible()
   await expect(page.getByRole('heading', { name: 'acme/music: revision history' })).toBeVisible()
@@ -86,6 +91,31 @@ test('a paginated publisher selection survives token renewal', async ({ page }) 
   await expect(page.getByRole('button', { name: 'More catalogs' })).toBeVisible()
   await expect(page.getByLabel('Active catalog')).toHaveValue('second')
   await expect(page.getByRole('heading', { name: 'second' })).toBeVisible()
+})
+
+test('catalog creation keeps its response through token renewal', async ({ page }) => {
+  await authenticatePublisher(page)
+  const base = '/api/publisher/catalogs'
+  let create: Route | undefined
+  await page.route(`**${base}`, route => {
+    if (route.request().method() === 'POST') { create = route; return }
+    return route.fulfill({ json: { catalogs: [{ catalog_id: id, slug: 'existing' }], next_after_slug: null } })
+  })
+  await page.route(`**${base}/*/apps`, route => route.fulfill({ json: { apps: [], next_after_name: null } }))
+  await page.goto('/publisher')
+  await page.getByLabel('Catalog slug').fill('extra')
+  await page.getByRole('button', { name: 'Create catalog' }).click()
+  await expect.poll(() => !!create).toBe(true)
+  const refreshed = page.waitForRequest(request => request.url().endsWith(`${base}/existing/apps`) && request.headers().authorization?.endsWith('.renewed'))
+  await authenticate(page, session('renewed'))
+  await refreshed
+  await create!.fulfill({ status: 409, json: { code: 'publisher_catalog_limit', error: 'The account already belongs to three publisher catalogs.' } })
+  await expect(page.getByRole('alert')).toContainText('already belongs to three publisher catalogs')
+  const reloaded = page.waitForResponse(response => response.url().endsWith(base) && response.request().headers().authorization?.endsWith('.newer'))
+  await authenticate(page, session('newer'))
+  await (await reloaded).finished()
+  await expect(page.getByRole('alert')).toContainText('already belongs to three publisher catalogs')
+  await expect(page.getByLabel('Catalog slug')).toHaveValue('extra')
 })
 
 test('a publisher member joins from a link, shares an invitation, and leaves', async ({ page }) => {

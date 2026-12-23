@@ -90,10 +90,11 @@ For an update, also pass the unqualified workload name and the current head
 revision ID from `get_publisher_app`. To retire a revision, pass its ID and
 current lifecycle version to `retire_publisher_app_revision`.
 
-Publisher tools use the same catalog membership and validation checks as the REST API. Manage
+Publisher tools use the signed-in account’s catalog membership. Creating a
+catalog or publishing also requires membership in an active orchestrator. Manage
 memberships and invitations in the console or REST API. Administrators assign
-revisions to machines in Control Center.
-[App registry](app-registry.md#publish-from-a-publisher-catalog)
+revisions to machines in Control Center. See [App registry](app-registry.md#publish-from-a-publisher-catalog)
+for catalog and workload limits.
 
 ## Permissions
 

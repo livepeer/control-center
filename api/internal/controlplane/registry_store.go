@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -17,19 +16,6 @@ import (
 type RevisionState struct {
 	Version   int64      `json:"version"`
 	RetiredAt *time.Time `json:"retired_at"`
-	RetiredBy *string    `json:"retired_by"`
-	publisher bool
-}
-
-func (s RevisionState) MarshalJSON() ([]byte, error) {
-	type state RevisionState
-	if !s.publisher {
-		return json.Marshal(state(s))
-	}
-	return json.Marshal(struct {
-		Version   int64      `json:"version"`
-		RetiredAt *time.Time `json:"retired_at"`
-	}{s.Version, s.RetiredAt})
 }
 
 type CatalogRevision struct {
@@ -54,14 +40,14 @@ func (r CatalogRevision) target() AdminTarget {
 	return AdminTarget{"app_revision", r.RevisionID, fmt.Sprintf("%d:%d", r.Revision, r.Lifecycle.Version)}
 }
 
-const revisionColumns = `r.revision_id::text,r.app_name,r.revision,r.app_version,r.schema_version,r.canonical_format,r.canonical,r.digest,r.source_toml,r.published_by::text,r.published_at,s.version,s.retired_at,s.retired_by::text`
-const revisionSummaryColumns = `r.revision_id::text,r.digest,r.revision,r.app_version,r.schema_version,r.published_at,s.version,s.retired_at,s.retired_by::text`
+const revisionColumns = `r.revision_id::text,r.app_name,r.revision,r.app_version,r.schema_version,r.canonical_format,r.canonical,r.digest,r.source_toml,r.published_by::text,r.published_at,s.version,s.retired_at`
+const revisionSummaryColumns = `r.revision_id::text,r.digest,r.revision,r.app_version,r.schema_version,r.published_at,s.version,s.retired_at`
 const revisionFrom = ` FROM lpcc.app_revisions r JOIN lpcc.app_revision_state s USING(revision_id) `
 
 func readRevision(row scanner) (CatalogRevision, error) {
 	var r CatalogRevision
 	var b []byte
-	err := row.Scan(&r.RevisionID, &r.CatalogPath, &r.Revision, &r.AppVersion, &r.SchemaVersion, &r.CanonicalFormat, &b, &r.Digest, &r.SourceTOML, &r.PublishedBy, &r.PublishedAt, &r.Lifecycle.Version, &r.Lifecycle.RetiredAt, &r.Lifecycle.RetiredBy)
+	err := row.Scan(&r.RevisionID, &r.CatalogPath, &r.Revision, &r.AppVersion, &r.SchemaVersion, &r.CanonicalFormat, &b, &r.Digest, &r.SourceTOML, &r.PublishedBy, &r.PublishedAt, &r.Lifecycle.Version, &r.Lifecycle.RetiredAt)
 	if err != nil {
 		return r, err
 	}
@@ -74,8 +60,6 @@ func readRevision(row scanner) (CatalogRevision, error) {
 		r.Name = local
 		r.Publisher = slug
 		r.PublishedBy = ""
-		r.Lifecycle.publisher = true
-		r.Lifecycle.RetiredBy = nil
 	}
 	if err = r.Verify(); err != nil {
 		return r, err
@@ -134,6 +118,9 @@ func revisionForBinding(ctx context.Context, tx *sql.Tx, current *schema.Revisio
 	}
 	return r, nil
 }
+
+const maxWorkloadsPerCatalog = 20
+
 func (s *Server) publishRevision(ctx context.Context, tx *sql.Tx, user UserIdentity, appPath, slug string, d schema.DefinitionV1, source, expected string, create bool, b []byte) (AdminChange, error) {
 	digest := schema.Digest(b)
 	old, err := readRevision(tx.QueryRowContext(ctx, `SELECT `+revisionColumns+revisionFrom+`WHERE r.app_name=$1 AND r.digest=$2`, appPath, digest))
@@ -152,6 +139,14 @@ func (s *Server) publishRevision(ctx context.Context, tx *sql.Tx, user UserIdent
 	if errors.Is(err, sql.ErrNoRows) {
 		if !create {
 			return AdminChange{}, problem(404, "app_not_found", "App not found.")
+		}
+		var workloads int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM lpcc.apps
+		 WHERE catalog_id=(SELECT catalog_id FROM lpcc.publisher_catalogs WHERE slug=$1)`, slug).Scan(&workloads); err != nil {
+			return AdminChange{}, err
+		}
+		if workloads >= maxWorkloadsPerCatalog {
+			return AdminChange{}, problem(409, "catalog_workload_limit", "This catalog can contain up to 20 workloads.")
 		}
 		if _, err = tx.ExecContext(ctx, `INSERT INTO lpcc.apps(name,catalog_id) VALUES($1,
 		 (SELECT catalog_id FROM lpcc.publisher_catalogs WHERE slug=$2))`, appPath, slug); err != nil {

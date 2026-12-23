@@ -1,6 +1,6 @@
 # App registry
 
-The app registry is Control Center's catalog of HTTP applications. Members of a publisher catalog can publish immutable revisions under its slug. Administrators manage the registry and assign revisions to machines.
+The app registry holds immutable revisions of HTTP workloads. Administrators manage the registry and assign revisions to machines.
 
 ## Write a definition
 
@@ -73,7 +73,9 @@ Catalog prices stay generic and immutable. Assignment and registration check com
 
 ## Publish and retire revisions
 
-1. Sign in as admin, open **Administration → App catalog**, and select **Create app**. Choose a catalog slug. The default is `control-center`.
+Publishing requires membership in an active orchestrator, including for administrators.
+
+1. Sign in as an administrator, open **Administration → App catalog**, and select **Create app**. Choose a catalog slug. The default is `control-center`.
 2. Paste TOML, select **Validate definition**, fix field errors, review normalized output, and select **Publish definition**.
 3. For updates, select the app and choose **Publish new revision** (refresh base and revalidate on conflicts).
 
@@ -91,7 +93,9 @@ Publishing a definition that matches an active revision returns that revision, i
 
 Open **Members** in the catalog to invite a teammate, remove a member, or leave. An invitation link expires after 24 hours and one signed-in account can accept it while the inviter still has access. The last active member must wait until someone else joins before leaving.
 
-For a catalog with no active members, open **Administration → Recover publisher membership**. An administrator can restore access to a verified existing account using the catalog slug. The catalog keeps its revisions and assignments.
+You must belong to an active orchestrator to create or join a catalog. Each account can belong to three catalogs, including those it creates. You can add named workloads until a catalog has 20, including in `control-center` and migrated catalogs. You can publish new revisions of existing workloads at the limit. Retiring a revision keeps the workload slot and its history. One TOML workload can expose up to 1,024 public `[[apps]]` entries, such as separate FFmpeg endpoints.
+
+For a catalog with no active members, open **Administration → Recover publisher membership**. An administrator can restore access to a verified account that belongs to an active orchestrator and has a free catalog slot. The catalog keeps its revisions and assignments.
 
 ### Catalog API
 
@@ -114,7 +118,7 @@ List routes accept `limit` (default `50`, max `100`) and exclusive cursors `afte
 
 Use a single URL-encoded path segment for `{name}` in admin routes, such as `acme%2Fmusic`. A revision's `catalog_path` is its lookup path. The revision's `name` is the local workload key used by Runtime.
 
-Signed-in users can list their catalogs with `GET /api/publisher/catalogs` (`limit`, `after_slug`) and create one with `POST /api/publisher/catalogs` (`slug`). Catalog members can use `/api/publisher/catalogs/{slug}/apps` for the same app operations and pagination as `/api/admin/apps`, using the unqualified workload key for `{name}`. Publish and retire requests use the same fields shown above. Publisher writes are audited with the signed-in actor.
+Signed-in users can list their catalogs with `GET /api/publisher/catalogs` (`limit`, `after_slug`). Those who belong to an active orchestrator can create one with `POST /api/publisher/catalogs` (`slug`). Catalog members can use `/api/publisher/catalogs/{slug}/apps` for the same app operations and pagination as `/api/admin/apps`, using the unqualified workload key for `{name}`. Publish and retire requests use the same fields shown above. Publisher writes are audited with the signed-in actor.
 
 | Publisher team route | Purpose | Body |
 | --- | --- | --- |

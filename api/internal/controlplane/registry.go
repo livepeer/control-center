@@ -184,39 +184,36 @@ func (s *Server) respondRegistry(w http.ResponseWriter, result any, err error) {
 	respond(w, 200, result)
 }
 
-func (s *Server) prepareCreateApp(r *http.Request, u UserIdentity) (AdminApply, error) {
-	return s.preparePublication(r, u, true)
+func (s *Server) authorizeRegistryWrite(r *http.Request, user UserIdentity, selected string) (string, bool, error) {
+	if r.PathValue("catalog") != "" {
+		slug, err := s.authorizeCatalogPath(r, user)
+		return slug, false, err
+	}
+	slug, admin, err := registryCatalog(r, selected)
+	if err == nil {
+		err = requireCatalogWriter(r.Context(), s.db, slug, user.ID, true)
+	}
+	return slug, admin, err
 }
-func (s *Server) preparePublishApp(r *http.Request, u UserIdentity) (AdminApply, error) {
-	return s.preparePublication(r, u, false)
-}
-func (s *Server) preparePublication(r *http.Request, user UserIdentity, create bool) (AdminApply, error) {
+
+func (s *Server) preparePublication(r *http.Request, user UserIdentity) (AdminApply, error) {
 	var input registryDraft
 	if err := registryInput(r, &input); err != nil {
 		return nil, err
 	}
-	if r.PathValue("catalog") != "" {
-		if _, err := s.authorizeCatalogPath(r, user); err != nil {
-			return nil, err
-		}
-	}
-	slug, admin, err := registryCatalog(r, input.Catalog)
+	slug, admin, err := s.authorizeRegistryWrite(r, user, input.Catalog)
 	if err != nil {
 		return nil, err
 	}
-	if admin {
-		if err := requireCatalogWriter(r.Context(), s.db, slug, user.ID, true); err != nil {
-			return nil, err
-		}
-	}
-	return s.prepareRegistryPublication(r.Context(), slug, r.PathValue("name"), input.Source, input.Expected, create, admin)
+	return s.prepareRegistryPublication(r.Context(), slug, r.PathValue("name"), input.Source, input.Expected, admin)
 }
 
 func staleRegistryHead() error {
 	return problem(409, "stale_head", "Another revision has been published. Refresh before publishing.")
 }
 
-func (s *Server) prepareRegistryPublication(ctx context.Context, slug, name, source, expected string, create, admin bool) (AdminApply, error) {
+func (s *Server) prepareRegistryPublication(ctx context.Context, slug, name, source, expected string, admin bool) (AdminApply, error) {
+	create := name == ""
 	if create && expected != "" {
 		return nil, problem(400, "invalid_precondition", "Provide a workload name when updating a revision.")
 	}
@@ -244,23 +241,16 @@ func (s *Server) prepareRegistryPublication(ctx context.Context, slug, name, sou
 		if err := requireCatalogWriter(ctx, tx, slug, u.ID, admin); err != nil {
 			return AdminChange{}, err
 		}
+		if err := requirePublisherOperator(ctx, tx, u.ID); err != nil {
+			return AdminChange{}, err
+		}
 		return s.publishRevision(ctx, tx, u, appPath, slug, d, source, expected, create, b)
 	}, nil
 }
 func (s *Server) prepareRetireApp(r *http.Request, user UserIdentity) (AdminApply, error) {
-	if r.PathValue("catalog") != "" {
-		if _, err := s.authorizeCatalogPath(r, user); err != nil {
-			return nil, err
-		}
-	}
-	slug, admin, err := registryCatalog(r, "")
+	slug, admin, err := s.authorizeRegistryWrite(r, user, "")
 	if err != nil {
 		return nil, err
-	}
-	if admin {
-		if err := requireCatalogWriter(r.Context(), s.db, slug, user.ID, true); err != nil {
-			return nil, err
-		}
 	}
 
 	var input struct {
@@ -315,11 +305,7 @@ const appSummaryFrom = ` FROM lpcc.apps a JOIN lpcc.app_revisions r ON r.revisio
 func readAppSummary(row scanner) (AppSummary, error) {
 	var a AppSummary
 	h := &a.Head
-	err := row.Scan(&a.Name, &a.RevisionCount, &a.ActiveRevisionCount, &h.RevisionID, &h.Digest, &h.Revision, &h.AppVersion, &h.SchemaVersion, &h.PublishedAt, &h.Lifecycle.Version, &h.Lifecycle.RetiredAt, &h.Lifecycle.RetiredBy)
-	if catalogSlug(a.Name) != "" {
-		h.Lifecycle.publisher = true
-		h.Lifecycle.RetiredBy = nil
-	}
+	err := row.Scan(&a.Name, &a.RevisionCount, &a.ActiveRevisionCount, &h.RevisionID, &h.Digest, &h.Revision, &h.AppVersion, &h.SchemaVersion, &h.PublishedAt, &h.Lifecycle.Version, &h.Lifecycle.RetiredAt)
 	return a, err
 }
 
@@ -415,12 +401,8 @@ func (s *Server) registryAppHistory(ctx context.Context, name string, before int
 	revisions := []RevisionSummary{}
 	for rows.Next() {
 		var v RevisionSummary
-		if err = rows.Scan(&v.RevisionID, &v.Digest, &v.Revision, &v.AppVersion, &v.SchemaVersion, &v.PublishedAt, &v.Lifecycle.Version, &v.Lifecycle.RetiredAt, &v.Lifecycle.RetiredBy); err != nil {
+		if err = rows.Scan(&v.RevisionID, &v.Digest, &v.Revision, &v.AppVersion, &v.SchemaVersion, &v.PublishedAt, &v.Lifecycle.Version, &v.Lifecycle.RetiredAt); err != nil {
 			break
-		}
-		if catalogSlug(a.Name) != "" {
-			v.Lifecycle.publisher = true
-			v.Lifecycle.RetiredBy = nil
 		}
 		revisions = append(revisions, v)
 	}

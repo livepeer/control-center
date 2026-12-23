@@ -131,7 +131,10 @@ type teamMember struct {
 }
 
 func (s *Server) orchestratorMembers(ctx context.Context, address string) ([]teamMember, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT u.id::text,COALESCE(u.email,'') FROM lpcc.orchestrator_memberships m JOIN auth.users u ON u.id=m.user_id WHERE m.orchestrator_address=$1 AND u.deleted_at IS NULL ORDER BY u.id`, address)
+	return readTeamMembers(s.db.QueryContext(ctx, `SELECT u.id::text,COALESCE(u.email,'') FROM lpcc.orchestrator_memberships m JOIN auth.users u ON u.id=m.user_id WHERE m.orchestrator_address=$1 AND u.deleted_at IS NULL ORDER BY u.id`, address))
+}
+
+func readTeamMembers(rows *sql.Rows, err error) ([]teamMember, error) {
 	if err != nil {
 		return nil, err
 	}

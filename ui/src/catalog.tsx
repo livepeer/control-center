@@ -51,7 +51,7 @@ export function Catalog({ session, authorityFailure, publisherSlug }: { session:
     try { const value = await operation(controller.signal); if (current()) apply(value) }
     catch (error) {
       if (!current()) return
-      if (failure.current && error instanceof APIError) {
+      if (failure.current && error instanceof APIError && error.code !== 'publisher_orchestrator_required') {
         const lostAccess = publisherSlug ? [401, 403].includes(error.status)
           : [401, 403, 503].includes(error.status) && error.code !== 'publisher_access_required'
         if (lostAccess) { cancel(); failure.current(error); return }
