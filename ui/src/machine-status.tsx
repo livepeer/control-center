@@ -11,7 +11,7 @@ type AssignmentObservation = { revision_id: string; generation: number; activati
 type Apps = { managed_secrets?: boolean; secrets_identity_ready?: boolean; secrets_encryption_ready?: boolean; secrets_protocol?: number; secret_rollouts?: Record<string,{generation:number;desired:string;applied?:string;reason?:string}>; desired_generation: number; desired_digest?: string; reason?: string; instances: Instance[]; assignments?: AssignmentObservation[]; instances_total?: number; instances_omitted?: number; owner_recreated_at?: string }
 type GPUDevice = { pci_address: string; device_id: string; kernel_driver?: string; model?: string; uuid?: string }
 type GPUs = { error?: string; driver_version?: string; devices: GPUDevice[] | null; omitted?: number }
-type GPUSandbox = { gvisor: string; driver_supported: boolean; installed?: string }
+type GPUSandbox = { gvisor: string; driver_supported: boolean; supported_drivers?: string[]; installed?: string }
 type GPUSupport = { state: string; reason?: string; smoke?: string; smoke_at?: string; allocatable?: number }
 type GPUStatus = { usable: boolean; reason?: string; allocatable?: number }
 type Component = { gpus?: GPUs; gpu_sandbox?: GPUSandbox; gpu_support?: GPUSupport; gpu_status?: GPUStatus; observer_id?: string; observer_started_at?: string; component: string; observed_at?: string; received_at?: string; expires_at?: string; fresh: boolean; current: boolean; ready: boolean; reason: string; clock_uncertain: boolean; delivery_reason?: string; apps_error?: string; apps?: Apps; connector_observed_at?: string; connector_expires_at?: string }
@@ -27,7 +27,7 @@ const readinessLabels = {
   blocked: 'Not ready to receive work',
   inactive: 'Not accepting work',
 }
-export type MachineReadinessSummary = ReadinessSnapshot & { report_state?: string; last_observed_at?: string | null; last_config_fetch_at?: string | null }
+export type MachineReadinessSummary = ReadinessSnapshot & { report_state?: string; last_observed_at?: string | null; last_config_fetch_at?: string | null; gpu_driver_version?: string; gpu_sandbox?: GPUSandbox; gpu_status?: GPUStatus }
 
 function useReadiness(snapshot: ReadinessSnapshot) {
   const { readiness_evidence: evidence, readinessRequestedAt: started } = snapshot
@@ -60,6 +60,15 @@ export function MachineReadinessBadge({ machine }: { machine: MachineReadinessSu
   // Without reports any readiness, even a blocker, is unverified: show amber.
   const tone = offline ? 'unverified' : state
   return <div className="machine-readiness"><span className={`machine-status ${tone}`}><span className="status-dot" />{offline ? 'Offline' : readinessLabels[state]}</span>{summary && <span className="machine-report-state">{summary}</span>}</div>
+}
+
+// The machine's NVIDIA driver, and whether the gVisor release that host updates
+// install supports it. A host with GPU support off does not need it to.
+export function MachineGPUDriver({ machine }: { machine: MachineReadinessSummary }) {
+  const { gpu_driver_version: driver, gpu_sandbox: sandbox, gpu_status: status } = machine
+  if (!driver) return null
+  const unsupported = sandbox && !sandbox.driver_supported && status && status.reason !== 'gpu_support_off'
+  return <span className={`machine-gpu-driver${unsupported ? ' unsupported' : ''}`}>NVIDIA driver {driver}{unsupported && `, not supported by gVisor ${sandbox.gvisor}`}</span>
 }
 
 const reasons: Record<string, string> = {
@@ -100,6 +109,15 @@ function GPUUsability({ status, support, note }: { status?: GPUStatus; support?:
   </>
 }
 
+// Which drivers an unsupported one can be changed to.
+function supportedDrivers(driver: string, supported: string[] = []) {
+  if (supported.length === 0) return ''
+  const branch = driver.split('.')[0]
+  return supported[0].startsWith(`${branch}.`)
+    ? ` Supported ${branch} drivers: ${supported.join(', ')}.`
+    : ` It supports no ${branch} driver; the newest it supports in each branch: ${supported.join(', ')}.`
+}
+
 // GPUs come from files the host administrator controls: a claim, not a measurement.
 function GPUInventory({ gpus, sandbox, status, support, note }: { gpus?: GPUs; sandbox?: GPUSandbox; status?: GPUStatus; support?: GPUSupport; note: string }) {
   const devices = gpus?.devices ?? [], total = devices.length + (gpus?.omitted ?? 0)
@@ -108,7 +126,7 @@ function GPUInventory({ gpus, sandbox, status, support, note }: { gpus?: GPUs; s
   return <section aria-label="GPUs">
     <p><strong>GPUs:</strong> {summary}{gpus && note ? ` · ${note}` : ''}. <span className="muted">Reported by the machine, not measured.</span></p>
     <GPUUsability status={status} support={support} note={note} />
-    {sandbox && gpus?.driver_version && <p><strong>gVisor driver support:</strong> gVisor {sandbox.gvisor}, which this Control Center installs, {sandbox.driver_supported ? 'supports' : 'does not support'} NVIDIA driver {gpus.driver_version}.{sandbox.driver_supported ? '' : ' It accepts only listed driver versions.'}{sandbox.installed && sandbox.installed !== sandbox.gvisor ? ` This machine still runs gVisor ${sandbox.installed}, which was not checked.` : ''}</p>}
+    {sandbox && gpus?.driver_version && <p><strong>gVisor driver support:</strong> gVisor {sandbox.gvisor}, which this Control Center installs, {sandbox.driver_supported ? 'supports' : 'does not support'} NVIDIA driver {gpus.driver_version}.{sandbox.driver_supported ? '' : ` It accepts only listed driver versions.${supportedDrivers(gpus.driver_version, sandbox.supported_drivers)}`}{sandbox.installed && sandbox.installed !== sandbox.gvisor ? ` This machine still runs gVisor ${sandbox.installed}, which was not checked.` : ''}</p>}
     {devices.length > 0 && <div className="table-scroll"><table><thead><tr><th>MODEL</th><th>PCI ADDRESS</th><th>KERNEL DRIVER</th></tr></thead><tbody>{devices.map(d => <tr key={d.pci_address}>
       <td>{d.model || `Unnamed NVIDIA device 10de:${d.device_id}`}{d.uuid && <><br /><code className="muted">{d.uuid}</code></>}</td>
       <td><code>{d.pci_address}</code></td>

@@ -380,7 +380,8 @@ COMPONENTS = (
     Component('gVisor', 'google/gvisor', ('gvisor.dev/gvisor',),
               (Location(BOOTSTRAP, r"^GVISOR_VERSION='([^']+)'$"),), calendar=True,
               together=('runtime/gvisor/nvidia-drivers.json',),
-              note='gVisor publishes no security advisories; only its release notes show security fixes.'),
+              note='gVisor publishes no security advisories; only its release notes show security fixes. '
+                   'If nvidia-drivers.json loses driver versions, first check the machine list for machines that use them.'),
     # GPU machines run only its nvidia-cdi-hook, from the archive whose SHA-256
     # NVIDIA_TOOLKIT_SHA256 pins beside the version.
     Component('NVIDIA Container Toolkit', 'NVIDIA/nvidia-container-toolkit',

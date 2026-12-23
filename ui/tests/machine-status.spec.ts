@@ -1,7 +1,7 @@
 import { mockSecrets, secretsURL } from './secrets-fixture'
 import { test, expect } from './fixtures'
 import type { Page, Route } from '@playwright/test'
-import type { MachineObservation } from '../src/machine-status'
+import type { MachineObservation, MachineReadinessSummary } from '../src/machine-status'
 import type { ReadinessEvidence } from '../src/readiness'
 import { uiOrigin } from './ui-origin'
 
@@ -32,7 +32,7 @@ function evidence(): MachineObservation {
 
 async function mockMachines(page: Page, { admin = false, reportState = 'observed', terminal = false, signedIn = true } = {}) {
   const listedMachine = { ...machine, report_state: reportState, terminal }
-  const state = { view: evidence(), readiness: undefined as ReadinessEvidence | undefined, fleetReads: 0, holdFleet: false, heldFleet: undefined as Route | undefined, fail: false, hold: false, held: [] as Route[], reads: 0, assignmentReads: 0, statusNodes: [] as string[], writes: [] as string[], admin }
+  const state = { view: evidence(), readiness: undefined as ReadinessEvidence | undefined, gpu: {} as Pick<MachineReadinessSummary, 'gpu_driver_version' | 'gpu_sandbox' | 'gpu_status'>, fleetReads: 0, holdFleet: false, heldFleet: undefined as Route | undefined, fail: false, hold: false, held: [] as Route[], reads: 0, assignmentReads: 0, statusNodes: [] as string[], writes: [] as string[], admin }
   if (terminal) { state.view.lifecycle = 'cleanup_pending'; state.view.assignments[0].desired = 'absent'; state.view.assignments[0].completed_at = null }
   await page.addInitScript(({ saved, signedIn }) => {
     if (signedIn) localStorage.setItem('sb-auth-auth-token', JSON.stringify(saved))
@@ -47,7 +47,7 @@ async function mockMachines(page: Page, { admin = false, reportState = 'observed
     if (path === '/api/config') return route.fulfill({ json: { supabase_url: 'http://auth.test', supabase_publishable_key: 'fixture' } })
     if (path === '/api/operator/config') return route.fulfill({ json: { public_api_url: 'https://api.example', secrets_url: secretsURL } })
     if (path === '/api/bootstrap-token') return route.fulfill({ json: { token: 'fixture', expires_at: new Date(Date.now() + 3600000).toISOString() } })
-    const summary = { ...listedMachine, readiness_evidence: state.readiness }
+    const summary = { ...listedMachine, ...state.gpu, readiness_evidence: state.readiness }
     if (path === (admin ? '/api/admin/overview' : '/api/machines')) {
       state.fleetReads++
       if (state.holdFleet) { state.heldFleet = route; return }
@@ -608,6 +608,31 @@ test('machine status says whether apps can use the GPUs and why not', async ({ p
   await expect(gpus).not.toContainText('Last GPU smoke test')
 })
 
+for (const admin of [false, true]) test(`${admin ? 'administrator' : 'owner'} machine list shows NVIDIA drivers and unsupported ones`, async ({ page }, info) => {
+  const state = await setup(page, admin, 'observed', false, false)
+  const row = page.getByRole('row').filter({ hasText: 'worker-status' })
+  await expect(row.getByText('Runtime reporting', { exact: true })).toBeVisible()
+  await expect(row).not.toContainText('NVIDIA driver')
+  const sandbox = { gvisor: 'release-20261207.2', driver_supported: false, supported_drivers: ['620.70.06', '620.70.10'], installed: 'release-20261207.2' }
+  const cases: [typeof state.gpu, string][] = [
+    [{ gpu_driver_version: '580.196.07', gpu_sandbox: { gvisor: 'release-20261207.2', driver_supported: true }, gpu_status: { usable: true } }, 'NVIDIA driver 580.196.07'],
+    // The next host update installs a gVisor release without this driver.
+    [{ gpu_driver_version: '620.73.04', gpu_sandbox: { ...sandbox, installed: 'release-20261101.0' }, gpu_status: { usable: true } }, 'NVIDIA driver 620.73.04, not supported by gVisor release-20261207.2'],
+    [{ gpu_driver_version: '620.73.04', gpu_sandbox: sandbox, gpu_status: { usable: false, reason: 'gpu_check_failed' } }, 'NVIDIA driver 620.73.04, not supported by gVisor release-20261207.2'],
+    // Nothing on this host needs gVisor to support the driver.
+    [{ gpu_driver_version: '620.73.04', gpu_sandbox: sandbox, gpu_status: { usable: false, reason: 'gpu_support_off' } }, 'NVIDIA driver 620.73.04'],
+  ]
+  for (const [gpu, text] of cases) {
+    state.gpu = gpu
+    await page.reload()
+    const shown = row.getByText(text, { exact: true })
+    await expect(shown).toBeVisible()
+    // The table must not cut the text off.
+    expect(await shown.evaluate(e => e.getBoundingClientRect().right <= e.closest('.table-scroll')!.getBoundingClientRect().right)).toBe(true)
+    if (gpu.gpu_status?.reason === 'gpu_check_failed') await page.screenshot({ path: info.outputPath('gpu-driver-list.png'), fullPage: true })
+  }
+})
+
 test('machine status shows the GPUs the machine reports', async ({ page }) => {
   const state = await setup(page, false, 'observed', false, false)
   const runtime = state.view.components[0]
@@ -636,7 +661,7 @@ test('machine status shows the GPUs the machine reports', async ({ page }) => {
     [{ devices: [{ pci_address: '0000:41:00.0', device_id: '2330' }] }, 'GPUs: 1 NVIDIA GPU · NVIDIA driver not loaded.'],
     [{ devices: many, omitted: 2 }, 'GPUs: 18 NVIDIA GPUs · driver version unknown.'],
   ]
-  runtime.gpu_sandbox = { gvisor: 'release-20261207.2', driver_supported: false, installed: 'release-20261101.0' }
+  runtime.gpu_sandbox = { gvisor: 'release-20261207.2', driver_supported: false, supported_drivers: ['620.70.06', '620.70.10'], installed: 'release-20261101.0' }
   for (const [gpuState, text] of cases) {
     runtime.gpus = gpuState
     await refresh()
@@ -647,7 +672,11 @@ test('machine status shows the GPUs the machine reports', async ({ page }) => {
   await expect(gpus).not.toContainText('gVisor driver support')
   runtime.gpus = { driver_version: '620.73.04', devices: [{ pci_address: '0000:41:00.0', device_id: '2520', kernel_driver: 'nvidia' }] }
   await refresh()
-  await expect(gpus).toContainText('gVisor driver support: gVisor release-20261207.2, which this Control Center installs, does not support NVIDIA driver 620.73.04. It accepts only listed driver versions. This machine still runs gVisor release-20261101.0, which was not checked.')
+  await expect(gpus).toContainText('gVisor driver support: gVisor release-20261207.2, which this Control Center installs, does not support NVIDIA driver 620.73.04. It accepts only listed driver versions. Supported 620 drivers: 620.70.06, 620.70.10. This machine still runs gVisor release-20261101.0, which was not checked.')
+  runtime.gpus = { driver_version: '575.57.08', devices: runtime.gpus.devices }
+  runtime.gpu_sandbox = { ...runtime.gpu_sandbox, supported_drivers: ['570.195.03', '580.196.11'] }
+  await refresh()
+  await expect(gpus).toContainText('It accepts only listed driver versions. It supports no 575 driver; the newest it supports in each branch: 570.195.03, 580.196.11.')
   runtime.gpus = { devices: many, omitted: 2 }
   await refresh()
   await expect(gpus.getByRole('row')).toHaveCount(17)

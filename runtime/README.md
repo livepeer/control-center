@@ -197,6 +197,20 @@ Hold the driver's packages, including its kernel module packages, so that
 unattended upgrades do not change the driver: list them with
 `dpkg -l '*nvidia*'` and hold each with `apt-mark hold`.
 
+To change the driver later, such as when the machine status page says that
+gVisor does not support it:
+
+1. Pick a version that the page lists as supported. Some listed versions exist
+   only for ARM64, so check that your distribution offers it.
+2. Release the held packages with `apt-mark unhold`, install that version with
+   its NVENC and NVDEC libraries, and hold them again.
+3. Reboot. Until then the libraries do not match the loaded kernel module, and
+   Control Center still sees the old version.
+4. Check the host with `--check-only --gpu`, which changes nothing. A full
+   bootstrap run makes Control Center repeat the host update, which drains the
+   machine; it is needed only if the host stopped offering GPUs, which
+   `--status` shows.
+
 Reboot, then check the host with `--check-only --gpu`. Add `--gpu` to the
 enrollment command, or rerun bootstrap on an enrolled host with `--gpu`; a rerun
 needs no enrollment token. Reruns and host updates keep the choice. `--no-gpu`

@@ -85,11 +85,13 @@ type observedAssignment struct {
 // gpuSandbox says whether the gVisor release this Control Center installs can
 // give sandboxes access to the machine's NVIDIA driver; nvproxy accepts only
 // listed driver versions. Installed is the release the machine reported, which
-// differs until the machine is updated and was not checked.
+// differs until the machine is updated and was not checked. SupportedDrivers
+// are versions to change an unsupported driver to.
 type gpuSandbox struct {
-	GVisor          string `json:"gvisor"`
-	DriverSupported bool   `json:"driver_supported"`
-	Installed       string `json:"installed,omitempty"`
+	GVisor           string   `json:"gvisor"`
+	DriverSupported  bool     `json:"driver_supported"`
+	SupportedDrivers []string `json:"supported_drivers,omitempty"`
+	Installed        string   `json:"installed,omitempty"`
 }
 
 type tunnelObservation struct {
@@ -234,6 +236,9 @@ const observationJoins = `
     'observed_at',COALESCE(observation->'observed_at',report->'observed_at'),'clock_uncertain',report->'clock_uncertain',
     'onchain',report->'onchain','ingress_ready',report->'ingress_ready','ingress_config_digest',report->'ingress_config_digest',
     'connector_observed_at',report->'connector_observed_at','connector_expires_at',report->'connector_expires_at',
+    'gpus',report->'gpus','gpu_support',report->'gpu_support',
+    'software',(SELECT jsonb_agg(item) FROM jsonb_array_elements(COALESCE(NULLIF(report->'software','null'),'[]')) item
+     WHERE item->>'scope'='installed' AND item->>'component' IN ('gvisor','` + machineconfig.GPUHostFeature + `')),
     'apps_error',report->'apps_error','apps_error_bundle_digest',report->'apps_error_bundle_digest',
     'apps',CASE WHEN jsonb_typeof(report->'apps')='object' THEN jsonb_build_object(
      'desired_generation',report#>'{apps,desired_generation}','desired_digest',report#>'{apps,desired_digest}',
@@ -366,6 +371,9 @@ func (s *Server) composeMachineObservation(m Machine, facts machineObservationFa
 		if g := report.GPUs; g != nil && g.DriverVersion != "" {
 			c.GPUSandbox = &gpuSandbox{GVisor: gvisor.Version(), DriverSupported: gvisor.SupportsNVIDIADriver(g.DriverVersion),
 				Installed: machineconfig.InstalledGVisor(report.Software)}
+			if !c.GPUSandbox.DriverSupported {
+				c.GPUSandbox.SupportedDrivers = gvisor.NVIDIADriversNear(g.DriverVersion)
+			}
 		}
 		c.IngressReady, c.IngressConfigDigest = report.IngressReady, report.IngressConfigDigest
 		c.Onchain = report.Onchain
@@ -500,6 +508,11 @@ type observedMachineSummary struct {
 	LastObservedAt      *time.Time                `json:"last_observed_at"`
 	ReportState         string                    `json:"report_state"`
 	ReadinessEvidence   *machineReadinessEvidence `json:"readiness_evidence,omitempty"`
+	// The GPU fields say which machines a gVisor release would leave without
+	// usable GPUs; they equal the runtime component's in the machine's status.
+	GPUDriverVersion string                   `json:"gpu_driver_version,omitempty"`
+	GPUSandbox       *gpuSandbox              `json:"gpu_sandbox,omitempty"`
+	GPUStatus        *machineconfig.GPUStatus `json:"gpu_status,omitempty"`
 }
 
 func (s *Server) observedMachineList(ctx context.Context, owner string, admin bool) ([]observedMachineSummary, error) {
@@ -548,6 +561,10 @@ func (s *Server) observedMachineList(ctx context.Context, owner string, admin bo
 				m.ReportState = "stale"
 			}
 		}
+		if runtime.GPUs != nil {
+			m.GPUDriverVersion = runtime.GPUs.DriverVersion
+		}
+		m.GPUSandbox, m.GPUStatus = runtime.GPUSandbox, runtime.GPUStatus
 		if s.discovery != nil && view.Lifecycle == "active" {
 			if sources == nil {
 				discovery = s.discovery.Status()

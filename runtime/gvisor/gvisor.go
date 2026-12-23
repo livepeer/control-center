@@ -71,3 +71,24 @@ func SupportsNVIDIADriver(version string) bool {
 // NVIDIADrivers lists the driver versions that release supports, oldest first,
 // as runsc prints them.
 func NVIDIADrivers() []string { return slices.Clone(release.NVIDIADrivers) }
+
+// NVIDIADriversNear lists the supported driver versions an operator could
+// change version to: those of its branch, such as 580, or, when the release
+// supports none there, the newest of every branch. Some listed versions are
+// ARM64-only builds, which the list does not mark.
+func NVIDIADriversNear(version string) []string {
+	want, known := driverVersion(version)
+	var branch, newest []string
+	for i, d := range release.NVIDIADrivers {
+		if known && supported[i][0] == want[0] {
+			branch = append(branch, d)
+		}
+		if i+1 == len(supported) || supported[i+1][0] != supported[i][0] {
+			newest = append(newest, d)
+		}
+	}
+	if len(branch) > 0 {
+		return branch
+	}
+	return newest
+}
