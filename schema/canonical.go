@@ -7,10 +7,9 @@ import (
 	"encoding/json"
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
+	"errors"
 	"fmt"
 	"reflect"
-	"slices"
-	"strings"
 	"unicode/utf8"
 	"uuid"
 )
@@ -38,58 +37,101 @@ func DecodeCanonical(b []byte) (DefinitionV1, error) {
 		e.add("$", "Invalid or oversized normalized JSON.")
 		return d, e
 	}
-	if err := jsonv2.Unmarshal(b, &d, jsonv2.RejectUnknownMembers(true), jsontext.AllowDuplicateNames(false)); err != nil {
-		e.add("$", "Invalid normalized JSON: duplicate, unknown, or wrongly typed field.")
-		return d, e
+	decoder := jsontext.NewDecoder(bytes.NewBuffer(b), jsontext.AllowDuplicateNames(false))
+	if err := inspectCanonical(decoder, &definitionShape, "", e); err != nil && err != e {
+		return d, invalidCanonicalJSON()
 	}
-	presence(b, reflect.TypeFor[DefinitionV1](), "", e)
 	if err := e.err(); err != nil {
 		return d, err
 	}
+	if err := jsonv2.Unmarshal(b, &d, jsonv2.RejectUnknownMembers(true), jsontext.AllowDuplicateNames(false)); err != nil {
+		return d, invalidCanonicalJSON()
+	}
 	return d, Validate(d)
 }
-func presence(b json.RawMessage, t reflect.Type, p string, e *ValidationError) {
-	null := bytes.Equal(bytes.TrimSpace(b), []byte("null"))
-	if t.Kind() == reflect.Pointer {
-		if !null {
-			presence(b, t.Elem(), p, e)
+
+func invalidCanonicalJSON() error {
+	e := new(ValidationError)
+	e.add("$", "Invalid normalized JSON: duplicate, unknown, or wrongly typed field.")
+	return e
+}
+
+var errCanonicalShape = errors.New("unexpected normalized JSON field or value")
+
+// Check collection sizes and field presence before allocating the typed
+// definition. The typed decoder still checks scalar types and ranges.
+func inspectCanonical(decoder *jsontext.Decoder, shape *valueShape, path string, e *ValidationError) error {
+	kind := decoder.PeekKind()
+	if kind == 'n' {
+		if !shape.nullable {
+			e.add(path, "Normalized field cannot be null.")
 		}
-		return
+		return decoder.SkipValue()
 	}
-	if null {
-		e.add(p, "Normalized field cannot be null.")
-		return
-	}
-	if t.Kind() == reflect.Struct {
-		var object map[string]json.RawMessage
-		if json.Unmarshal(b, &object) != nil {
-			return
+	switch shape.kind {
+	case reflect.Struct, reflect.Map:
+		if kind != '{' {
+			return errCanonicalShape
 		}
-		for i := 0; i < t.NumField(); i++ {
-			f := t.Field(i)
-			name, options, _ := strings.Cut(f.Tag.Get("json"), ",")
-			v, ok := object[name]
-			if !ok {
-				if !slices.Contains(strings.Split(options, ","), "omitempty") {
-					e.add(member(p, name), "Normalized field is missing.")
-				}
-				continue
+	case reflect.Slice:
+		if kind != '[' {
+			return errCanonicalShape
+		}
+	default:
+		if kind == '{' || kind == '[' {
+			return errCanonicalShape
+		}
+		return decoder.SkipValue()
+	}
+
+	if _, err := decoder.ReadToken(); err != nil {
+		return err
+	}
+	seen := make([]bool, len(shape.fields))
+	for n := 0; ; n++ {
+		if next := decoder.PeekKind(); next == '}' || next == ']' || next == 0 {
+			break
+		}
+		value := shape.element
+		var name string
+		if kind == '{' {
+			token, err := decoder.ReadToken()
+			if err != nil {
+				return err
 			}
-			presence(v, f.Type, member(p, name), e)
+			name = token.String()
+			if shape.kind == reflect.Struct {
+				i, ok := shape.byName[name]
+				if !ok {
+					return errCanonicalShape
+				}
+				seen[i] = true
+				value = &shape.fields[i]
+			}
 		}
-	} else if t.Kind() == reflect.Slice {
-		var a []json.RawMessage
-		_ = json.Unmarshal(b, &a)
-		for i, v := range a {
-			presence(v, t.Elem(), fmt.Sprintf("%s[%d]", p, i), e)
+		if shape.exceedsSize(n + 1) {
+			e.add(path, fmt.Sprintf("length exceeds max %d", shape.maxItems))
+			return e
 		}
-	} else if t.Kind() == reflect.Map {
-		var object map[string]json.RawMessage
-		_ = json.Unmarshal(b, &object)
-		for k, v := range object {
-			presence(v, t.Elem(), member(p, k), e)
+		var childPath string
+		if kind == '[' {
+			childPath = fmt.Sprintf("%s[%d]", path, n)
+		} else {
+			childPath = member(path, name)
+		}
+		if err := inspectCanonical(decoder, value, childPath, e); err != nil {
+			return err
 		}
 	}
+	if _, err := decoder.ReadToken(); err != nil {
+		return err
+	}
+	for i, field := range shape.fields {
+		if !seen[i] && !field.omitEmpty {
+			e.add(member(path, field.name), "Normalized field is missing.")
+		}
+	}
+	return nil
 }
 
 type RevisionRef struct {

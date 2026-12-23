@@ -63,6 +63,8 @@ class BootstrapRelease(unittest.TestCase):
         self.source.mkdir()
         for directory in ('lib', 'config', 'manifests'):
             shutil.copytree(ROOT / 'runtime' / directory, self.source / 'runtime' / directory)
+        (self.source / 'runtime/gvisor').mkdir()
+        shutil.copy(ROOT / 'runtime/gvisor/nvidia-drivers.json', self.source / 'runtime/gvisor/nvidia-drivers.json')
         shutil.copy(ROOT / 'runtime/bootstrap.sh.in', self.source / 'runtime/bootstrap.sh.in')
         (self.source / 'runtime/bootstrap-livepeer.sh').write_text(INSTALLER)
         for args in (('init', '-q'), ('config', 'user.name', 'Fixture'),
@@ -126,8 +128,9 @@ os.execvp(sys.argv[2], sys.argv[2:])
     def test_complete_package_and_retained_loader_activation(self):
         with tarfile.open(self.directory / 'runtime-bootstrap.tar.gz') as archive:
             self.assertTrue(all(entry.isfile() for entry in archive))
-            for name in ('lib/preflight.sh', 'config/k3s.yaml', 'manifests/runtimeclass.yaml',
-                         'manifests/bootstrap/deployments.yaml', 'release-runtime-image'):
+            for name in ('lib/preflight.sh', 'lib/gpu.sh', 'config/k3s.yaml', 'manifests/runtimeclass.yaml',
+                         'manifests/gpu-smoke.yaml', 'manifests/bootstrap/deployments.yaml', 'gvisor/nvidia-drivers.json',
+                         'release-runtime-image'):
                 self.assertIsNotNone(archive.getmember('runtime/' + name))
             self.assertEqual(archive.extractfile('runtime/release-runtime-image').read(), (IMAGE + '\n').encode())
         bundle = (self.directory / 'runtime-bootstrap.tar.gz').read_bytes()

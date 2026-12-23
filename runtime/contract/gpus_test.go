@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestGPUsValid(t *testing.T) {
@@ -39,6 +40,37 @@ func TestGPUsValid(t *testing.T) {
 		{"bad driver version", GPUs{DriverVersion: "latest", Devices: []GPUDevice{h100}}, false},
 	} {
 		if got := test.gpus.Valid(); got != test.valid {
+			t.Errorf("%s: Valid() = %v", test.name, got)
+		}
+	}
+}
+
+func TestGPUSupportValid(t *testing.T) {
+	at := time.Date(2026, 12, 22, 11, 7, 7, 0, time.UTC)
+	one, none, many := 1, 0, MaxGPUAllocatable+1
+	for _, test := range []struct {
+		name    string
+		support GPUSupport
+		valid   bool
+	}{
+		{"off", GPUSupport{State: GPUSupportOff}, true},
+		{"offered and passed", GPUSupport{State: GPUSupportOffered, Smoke: "passed", SmokeAt: &at, Allocatable: &one}, true},
+		{"offered, none allocatable", GPUSupport{State: GPUSupportOffered, Allocatable: &none}, true},
+		{"check failed", GPUSupport{State: GPUSupportWithdrawn, Reason: GPUCheckFailed}, true},
+		{"smoke failed", GPUSupport{State: GPUSupportWithdrawn, Reason: GPUSmokeFailed, Smoke: "failed", SmokeAt: &at}, true},
+		{"unknown state", GPUSupport{State: "on"}, false},
+		{"withdrawn without reason", GPUSupport{State: GPUSupportWithdrawn}, false},
+		{"offered with reason", GPUSupport{State: GPUSupportOffered, Reason: GPUCheckFailed}, false},
+		{"unknown reason", GPUSupport{State: GPUSupportWithdrawn, Reason: "driver_broken"}, false},
+		{"smoke without time", GPUSupport{State: GPUSupportOffered, Smoke: "passed"}, false},
+		{"time without smoke", GPUSupport{State: GPUSupportOffered, SmokeAt: &at}, false},
+		{"unknown smoke", GPUSupport{State: GPUSupportOffered, Smoke: "ok", SmokeAt: &at}, false},
+		{"zero smoke time", GPUSupport{State: GPUSupportOffered, Smoke: "passed", SmokeAt: &time.Time{}}, false},
+		{"too many allocatable", GPUSupport{State: GPUSupportOffered, Allocatable: &many}, false},
+		{"allocatable while off", GPUSupport{State: GPUSupportOff, Allocatable: &one}, false},
+		{"allocatable while withdrawn", GPUSupport{State: GPUSupportWithdrawn, Reason: GPUCheckFailed, Allocatable: &none}, false},
+	} {
+		if got := test.support.Valid(); got != test.valid {
 			t.Errorf("%s: Valid() = %v", test.name, got)
 		}
 	}

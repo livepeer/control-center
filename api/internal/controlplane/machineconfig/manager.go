@@ -41,6 +41,9 @@ type Dependencies struct {
 	Exposure func(json.RawMessage) (*Exposure, error)
 	Build    func(Desired) ([]byte, string, error)
 	Report   func(context.Context, Machine, string) (Report, time.Time, error)
+	// LatestHost reads what the last report from the current or an earlier
+	// credential says about the host; see Store.LatestHost.
+	LatestHost func(context.Context, Machine) (HostReport, error)
 }
 
 type Manager struct {
@@ -57,6 +60,9 @@ func New(config Config, deps Dependencies) *Manager {
 		deps.Build = Build
 	}
 	store := Store{deps.DB}
+	if deps.LatestHost == nil {
+		deps.LatestHost = store.LatestHost
+	}
 	if deps.Report == nil {
 		deps.Report = store.Report
 	}
@@ -72,6 +78,9 @@ type Observation struct {
 	ReportAt     time.Time
 	// ReportError is the report read's error; sql.ErrNoRows means no report.
 	ReportError error
+	// Previous is, when the current credential had not reported, what the
+	// last report from it or an earlier one says about the host.
+	Previous HostReport
 }
 
 // Observe reads a machine's Observation. The reads share the caller's
@@ -82,8 +91,21 @@ func (s *Manager) Observe(ctx context.Context, m Machine) Observation {
 	if s.deps.Onchain != nil {
 		o.Onchain, o.OnchainError = s.deps.Onchain(ctx, m)
 	}
-	if s.store.DB != nil && (o.Onchain.Onchain() || (!m.Terminal && (s.config.Telemetry || s.config.K3sRelease != ""))) {
+	// GPU workloads follow the report's host features whatever the settings.
+	if s.store.DB != nil && (o.Onchain.Onchain() || !m.Terminal) {
 		o.Report, o.ReportAt, o.ReportError = s.deps.Report(ctx, m, "runtime")
+		if errors.Is(o.ReportError, sql.ErrNoRows) && !m.Terminal && m.CredentialVersion > 1 {
+			var err error
+			o.Previous, err = s.deps.LatestHost(ctx, m)
+			if errors.Is(err, ErrUnreadableReport) {
+				// It names no host features; the new credential's report replaces it.
+				if s.deps.Logger != nil {
+					s.deps.Logger.Warn("previous credential's report is unreadable", "node_id", m.NodeID, "error", err)
+				}
+			} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				o.ReportError = err
+			}
+		}
 	}
 	return o
 }
@@ -147,6 +169,12 @@ func (s *Manager) Render(m Machine, state State, exposure *Exposure, o Observati
 	// The latest report decides capability regardless of age: host features
 	// change only when bootstrap reruns, not when a machine goes offline.
 	d.TelemetryCapable = e == nil && TelemetryCapable(r.Software)
+	// A credential refresh keeps the GPU workloads until the new credential
+	// reports. Telemetry agents restart with the credential anyway. A driver
+	// that gVisor does not support withholds them: GPU sandboxes cannot start.
+	previous := Report{Software: o.Previous.Software, GPUs: o.Previous.GPUs}
+	d.GPUCapable = e == nil && GPUCapable(r.Software) && !GPUWorkloadsWithheld(r) ||
+		errors.Is(e, sql.ErrNoRows) && GPUCapable(previous.Software) && !GPUWorkloadsWithheld(previous)
 	if e != nil && !errors.Is(e, sql.ErrNoRows) {
 		d.ReportError = e
 	}
@@ -321,7 +349,9 @@ func (s *Manager) reconcile(ctx context.Context, m Machine) error {
 		return step("reserve apps generation", err)
 	}
 	desired := observer.Desired(ctx, m, record.State, exposure)
-	if desired.ReportError != nil && (desired.TelemetryEnabled || desired.HostUpgrade) && !m.Terminal {
+	// Telemetry, host updates and GPU workloads follow the report, so a failed
+	// read keeps what was published (see Desired.ReportError).
+	if desired.ReportError != nil && !m.Terminal {
 		s.deps.Logger.Warn("keeping previous configuration", "node_id", m.NodeID, "reason", "report_unavailable", "error", desired.ReportError)
 		return nil
 	}

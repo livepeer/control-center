@@ -9,7 +9,8 @@ ARG VERSION
 ARG COMMIT
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X github.com/livepeer/control-center/runtime/httpsource.Version=${VERSION} -X github.com/livepeer/control-center/runtime/httpsource.Commit=${COMMIT}" -o /livepeer-runtime ./runtime/cmd/livepeer-runtime
 RUN tar -cf /host-components.tar -C runtime bootstrap-livepeer.sh config/traefik.yaml \
-    lib/components.sh lib/credentials.sh lib/preflight.sh lib/record-version.sh lib/recovery.sh \
+    config/runsc-gpu.toml config/runsc-gpu-video.toml \
+    lib/components.sh lib/credentials.sh lib/gpu.sh lib/preflight.sh lib/record-version.sh lib/recovery.sh \
     manifests/flux/kustomization.yaml manifests/gvisor-smoke.yaml
 
 FROM scratch

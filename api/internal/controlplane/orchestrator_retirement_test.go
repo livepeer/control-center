@@ -77,8 +77,7 @@ func TestGracefulOrchestratorRetirement(t *testing.T) {
 	requireStatus(t, request(t, s, "GET", "/v1/nodes/"+fetched["node_id"]+"/config", fetched["token"], nil), 200)
 	reportRuntime(t, s, reported, "runtime", false)
 	var retry json.RawMessage
-	execSQL(t, s.db, `UPDATE lpcc.machines SET last_status_at=NULL WHERE node_id=$1`, reported["node_id"])
-	requireNoError(t, s.db.QueryRow(`UPDATE lpcc.machine_reports SET received_at=now()-interval '3 minutes' WHERE node_id=$1 RETURNING report`, reported["node_id"]).Scan(&retry))
+	requireNoError(t, s.db.QueryRow(`UPDATE lpcc.machine_reports SET last_contact_at=now()-interval '3 minutes',received_at=now()-interval '3 minutes' WHERE node_id=$1 RETURNING report`, reported["node_id"]).Scan(&retry))
 	requireStatus(t, request(t, s, "POST", "/v1/nodes/"+reported["node_id"]+"/status", reported["token"], retry), 200)
 	if count(t, s, `SELECT count(*) FROM lpcc.machine_reports WHERE node_id=$1 AND received_at < now()-interval '2 minutes'`, reported["node_id"]) != 1 {
 		t.Fatal("accepted retry refreshed the original observation")

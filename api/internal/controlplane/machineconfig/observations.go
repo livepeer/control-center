@@ -25,6 +25,9 @@ func (s *Manager) validateObservations(ctx context.Context, m Machine, r Report)
 	if r.GPUs != nil && (r.Component != "runtime" || !r.GPUs.Valid()) {
 		return rejected("gpus")
 	}
+	if r.GPUSupport != nil && (r.Component != "runtime" || !r.GPUSupport.Valid()) {
+		return rejected("gpu_support")
+	}
 	if !optionalID(r.ObserverID) {
 		return rejected("observer_id")
 	}

@@ -118,6 +118,7 @@ install_components() {
   install_k3s
   install_gvisor
   install_flux
+  if gpu_enabled; then install_nvidia_cdi_hook; fi
   "$INSTALL_DIR/bin/k3s" check-config > "$INSTALL_DIR/logs/k3s-check-config.log" 2>&1 || {
     cat "$INSTALL_DIR/logs/k3s-check-config.log" >&2
     die 'K3s kernel configuration check failed'
@@ -195,6 +196,7 @@ check_host_upgrade_paths() {
     download \
     download/gvisor "download/gvisor/$GVISOR_VERSION" \
     download/flux "download/flux/$FLUX_VERSION" \
+    download/nvidia-toolkit "download/nvidia-toolkit/$NVIDIA_TOOLKIT_VERSION" \
     runtimes runtimes/gvisor \
     manifests manifests/flux \
     logs \
@@ -241,9 +243,10 @@ require_current_host_plan() {
 
 require_gvisor_drained() {
   local containers tasks
-  kube -n livepeer delete pod/livepeer-gvisor-smoke --ignore-not-found --wait=true --timeout=120s >/dev/null
+  kube -n livepeer delete pod/livepeer-gvisor-smoke pod/livepeer-gpu-smoke --ignore-not-found --wait=true --timeout=120s >/dev/null
   kube get pods -A -o json | jq -e 'all(.items[];
-    .spec.runtimeClassName != "gvisor" or .status.phase == "Failed" or .status.phase == "Succeeded")' >/dev/null ||
+    (.spec.runtimeClassName | IN("gvisor", "gvisor-gpu", "gvisor-gpu-video") | not) or
+    .status.phase == "Failed" or .status.phase == "Succeeded")' >/dev/null ||
     die 'waiting for gVisor pods to drain'
   containers=$(timeout 30 "$INSTALL_DIR/bin/k3s" ctr -n k8s.io containers list)
   tasks=$(timeout 30 "$INSTALL_DIR/bin/k3s" ctr -n k8s.io tasks list -q)
@@ -405,6 +408,9 @@ upgrade_host_components() {
   require_current_host_plan
   invalidate_host_release
   install_gvisor
+  # GPU machines get the GPU handlers' settings and CDI hook of this release.
+  # Their containerd handlers come only from a bootstrap run with --gpu.
+  update_gpu_runtime
   install_flux
   CONFIG_URL='' copy_templates "$SCRIPT_DIR/manifests/flux" "$INSTALL_DIR/manifests/flux"
   apply_flux

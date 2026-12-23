@@ -103,7 +103,7 @@ spec:
           type: RuntimeDefault
       containers:
       - name: orchestrator
-        image: ghcr.io/livepeer/node:v1.0.13@sha256:f89b233d7ce5a8d392412e0d9b01e42ecce598f2d2954ed25cb190fe55a84a34
+        image: ghcr.io/livepeer/node:v1.0.14@sha256:95f65521db710529bb6f36f4680d342e2d5e73a07b008174eb6ecbc8f8a9611b
         args:
         - orchestrator
         - --config

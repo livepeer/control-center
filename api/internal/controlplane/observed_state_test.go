@@ -399,10 +399,13 @@ func TestObservedStateOwnerAdminBoundariesAndRedaction(t *testing.T) {
 	s, c, m, a := observationFixture(t)
 	report := observationReport(m, a)
 	recordedAt := time.Now().Add(-24 * time.Hour).UTC()
-	software := []contract.SoftwareIdentity{{Component: "runtime", Scope: "running", Version: "v1", Commit: strings.Repeat("a", 40)}, {Component: "gvisor", Scope: "installed", Version: "release-observed", RecordedAt: &recordedAt}}
+	software := []contract.SoftwareIdentity{{Component: "runtime", Scope: "running", Version: "v1", Commit: strings.Repeat("a", 40)}, {Component: "gvisor", Scope: "installed", Version: "release-observed", RecordedAt: &recordedAt},
+		{Component: machineconfig.GPUHostFeature, Scope: "installed", Version: "1", RecordedAt: &recordedAt}}
 	supported := gvisor.NVIDIADrivers()[0]
 	gpus := &contract.GPUs{DriverVersion: supported, Devices: []contract.GPUDevice{{PCIAddress: "0000:41:00.0", DeviceID: "2330", KernelDriver: "nvidia", Model: "NVIDIA H100 80GB HBM3"}}}
-	runtimeReport := currentReport(t, s, m.NodeID, machineconfig.Report{NodeID: m.NodeID, CredentialVersion: m.CredentialVersion, Component: "runtime", Generation: m.Generation, Reason: "applying", Software: software, GPUs: gpus})
+	allocatable, smokeAt := 1, time.Date(2026, 12, 22, 11, 7, 7, 0, time.UTC)
+	support := &contract.GPUSupport{State: contract.GPUSupportOffered, Smoke: "passed", SmokeAt: &smokeAt, Allocatable: &allocatable}
+	runtimeReport := currentReport(t, s, m.NodeID, machineconfig.Report{NodeID: m.NodeID, CredentialVersion: m.CredentialVersion, Component: "runtime", Generation: m.Generation, Reason: "applying", Software: software, GPUs: gpus, GPUSupport: support})
 	for _, invalid := range []*contract.GPUs{{Devices: []contract.GPUDevice{{PCIAddress: "0000:41:00.0", DeviceID: "2330", Model: "bad\nmodel"}}}, {Error: "pci_unavailable", DriverVersion: "550.54.15"}} {
 		malformed := runtimeReport
 		malformed.GPUs = invalid
@@ -411,6 +414,13 @@ func TestObservedStateOwnerAdminBoundariesAndRedaction(t *testing.T) {
 		if !strings.Contains(w.Body.String(), `"code":"gpus"`) {
 			t.Fatal("refused GPU inventory is not named", w.Body.String())
 		}
+	}
+	malformed := runtimeReport
+	malformed.GPUSupport = &contract.GPUSupport{State: contract.GPUSupportWithdrawn}
+	w := request(t, s, "POST", "/v1/nodes/"+m.NodeID+"/status", c["token"], malformed)
+	requireStatus(t, w, 409)
+	if !strings.Contains(w.Body.String(), `"code":"gpu_support"`) {
+		t.Fatal("refused GPU support is not named", w.Body.String())
 	}
 	requireStatus(t, request(t, s, "POST", "/v1/nodes/"+m.NodeID+"/status", c["token"], runtimeReport), 200)
 	runtimeReport = currentReport(t, s, m.NodeID, runtimeReport)
@@ -423,7 +433,7 @@ func TestObservedStateOwnerAdminBoundariesAndRedaction(t *testing.T) {
 	path := "/v1/nodes/" + m.NodeID + "/status"
 	requireStatus(t, request(t, s, "POST", path, c["token"], report), 200)
 	read := "/api/machines/" + m.NodeID + "/status"
-	w := request(t, s, "GET", read, "session-a", nil)
+	w = request(t, s, "GET", read, "session-a", nil)
 	requireStatus(t, w, 200)
 	var v machineObservation
 	if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil {
@@ -435,6 +445,10 @@ func TestObservedStateOwnerAdminBoundariesAndRedaction(t *testing.T) {
 		}
 		if component.Component == "runtime" && (component.GPUSandbox == nil || *component.GPUSandbox != (gpuSandbox{GVisor: gvisor.Version(), DriverSupported: true, Installed: "release-observed"})) {
 			t.Fatal("supported driver not recognised", w.Body.String())
+		}
+		if component.Component == "runtime" && (!reflect.DeepEqual(component.GPUSupport, support) || component.GPUStatus == nil || !component.GPUStatus.Usable ||
+			component.GPUStatus.Reason != "" || component.GPUStatus.Allocatable == nil || *component.GPUStatus.Allocatable != 1) {
+			t.Fatal("GPU support or status lost", w.Body.String())
 		}
 	}
 	// A driver change replaces the stored inventory.

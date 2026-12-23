@@ -152,6 +152,7 @@ type Journal struct {
 	mu        sync.Mutex
 	directory string
 	lock      *os.File
+	write     func(string, []byte, os.FileMode) error
 	state     State
 	head      fence
 	Metrics   *Metrics
@@ -159,6 +160,10 @@ type Journal struct {
 
 // OpenJournal recovers the exact full-state commit named by HEAD, never an older valid record.
 func OpenJournal(directory string) (*Journal, error) {
+	return openJournal(directory, artifact.AtomicWrite)
+}
+
+func openJournal(directory string, write func(string, []byte, os.FileMode) error) (*Journal, error) {
 	if err := os.MkdirAll(filepath.Join(directory, "commits"), 0700); err != nil {
 		return nil, err
 	}
@@ -170,7 +175,7 @@ func OpenJournal(directory string) (*Journal, error) {
 		lock.Close()
 		return nil, errors.New("owner_conflict")
 	}
-	j := &Journal{directory: directory, lock: lock, state: initialState()}
+	j := &Journal{directory: directory, lock: lock, write: write, state: initialState()}
 	fail := func() (*Journal, error) { j.Close(); return nil, ErrStateLost }
 	head, err := os.ReadFile(filepath.Join(directory, "HEAD"))
 	if os.IsNotExist(err) {
@@ -182,7 +187,7 @@ func OpenJournal(directory string) (*Journal, error) {
 			return fail()
 		}
 		b, _ := json.Marshal(fence{})
-		if artifact.AtomicWrite(filepath.Join(directory, "HEAD"), b, 0600) != nil {
+		if j.write(filepath.Join(directory, "HEAD"), b, 0600) != nil {
 			return fail()
 		}
 		return j, nil
@@ -214,7 +219,7 @@ func OpenJournal(directory string) (*Journal, error) {
 		if !ok {
 			return fail()
 		}
-		if artifact.AtomicWrite(j.recordPath(j.head.Sequence), raw, 0600) != nil {
+		if j.write(j.recordPath(j.head.Sequence), raw, 0600) != nil {
 			return fail()
 		}
 	}
@@ -276,18 +281,18 @@ func (j *Journal) Update(change func(*State) error) error {
 	}
 	// Each immutable write-ahead record is a complete state, including sequence reservations.
 	// HEAD is the authoritative commit fence; an orphan newer record has had no side effects.
-	if err = artifact.AtomicWrite(j.recordPath(j.head.Sequence+1), raw, 0600); err != nil {
+	if err = j.write(j.recordPath(j.head.Sequence+1), raw, 0600); err != nil {
 		return err
 	}
 	head := fence{Sequence: j.head.Sequence + 1, Digest: artifact.Digest(raw)}
 	b, _ := json.Marshal(head)
-	if err = artifact.AtomicWrite(filepath.Join(j.directory, "HEAD"), b, 0600); err != nil {
+	if err = j.write(filepath.Join(j.directory, "HEAD"), b, 0600); err != nil {
 		return err
 	}
 	j.head = head
 	j.state = next
 	// The redundant checkpoint is useful only when it matches the latest fence exactly.
-	if artifact.AtomicWrite(filepath.Join(j.directory, "checkpoint"), raw, 0600) == nil {
+	if j.write(filepath.Join(j.directory, "checkpoint"), raw, 0600) == nil {
 		entries, _ := os.ReadDir(filepath.Join(j.directory, "commits"))
 		for _, entry := range entries {
 			n, err := strconv.ParseUint(strings.TrimSuffix(entry.Name(), ".json"), 10, 64)

@@ -565,6 +565,50 @@ test('configured onchain address accompanies the machine label and admission app
   await expect(admission.getByText('Ready', { exact: true })).toBeVisible()
 })
 
+test('machine status says whether apps can use the GPUs and why not', async ({ page }) => {
+  const state = await setup(page, false, 'observed', false, false)
+  const runtime = state.view.components[0]
+  runtime.gpus = { driver_version: '580.196.07', devices: [{ pci_address: '0000:00:03.0', device_id: '27b8', kernel_driver: 'nvidia', model: 'NVIDIA L4' }] }
+  runtime.gpu_status = { usable: true, allocatable: 1 }
+  runtime.gpu_support = { state: 'offered', smoke: 'passed', smoke_at: '2026-12-22T11:07:07Z', allocatable: 1 }
+  await openRuntimeStatus(page, false)
+  const gpus = page.getByRole('region', { name: 'GPUs' })
+  await expect(gpus).toContainText('GPU apps: Usable · 1 allocatable.')
+  await expect(gpus).toContainText(/Last GPU smoke test: passed · .*2026.*\. A past check by the host, not current proof\./)
+  const refresh = () => page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  const cases: [MachineObservation['components'][number]['gpu_status'], string][] = [
+    [{ usable: true, reason: 'gpu_some_unallocatable', allocatable: 1 }, 'GPU apps: Usable · 1 allocatable. Some GPUs cannot be allocated; the device plugin may have marked them unhealthy.'],
+    [{ usable: false, reason: 'gpu_support_off' }, "GPU apps: Not usable. GPU support is off, or the host's bootstrap does not report it. The host administrator turns it on by rerunning bootstrap with --gpu."],
+    [{ usable: false, reason: 'gpu_feature_missing' }, "GPU apps: Not usable. The host's GPU record says it offers GPUs, but its host features do not include them, so Control Center does not deliver GPU workloads. Rerun bootstrap on the host."],
+    [{ usable: false, reason: 'gpu_smoke_failed' }, 'GPU apps: Not usable. The host stopped offering GPUs because its GPU smoke test failed. logs/gpu-smoke.log on the host says why; once it is fixed, rerun bootstrap with --gpu.'],
+    [{ usable: false, reason: 'gpu_check_failed' }, "GPU apps: Not usable. The host stopped offering GPUs because its GPU check failed. The host's bootstrap log says why; once it is fixed, rerun bootstrap with --gpu."],
+    [{ usable: false, reason: 'gpu_driver_unsupported', allocatable: 1 }, 'GPU apps: Not usable · 1 allocatable. gVisor does not support this NVIDIA driver, so Control Center stopped delivering GPU workloads. Install and hold a supported driver.'],
+    [{ usable: false, reason: 'gpu_driver_not_loaded' }, 'GPU apps: Not usable. No GPU uses the NVIDIA driver: it is not loaded, or the GPUs are bound to another driver.'],
+    [{ usable: false, reason: 'gpu_none_detected' }, 'GPU apps: Not usable. The host offers GPUs, but its report lists none, such as after a GPU fell off the bus.'],
+    [{ usable: true, reason: 'gpu_inventory_unreadable' }, 'GPU apps: Usable. The GPU inventory could not be read, so this is unverified; Control Center keeps delivering GPU workloads.'],
+    [{ usable: false, reason: 'gpu_none_allocatable', allocatable: 0 }, 'GPU apps: Not usable · 0 allocatable. No GPU is allocatable: the GPU device plugin has not registered any yet, or has marked them all unhealthy.'],
+    [{ usable: true }, 'GPU apps: Usable.'],
+  ]
+  for (const [status, text] of cases) {
+    runtime.gpu_status = status
+    await refresh()
+    await expect(gpus).toContainText(text)
+  }
+  runtime.gpu_support = { state: 'offered', smoke: 'skipped', smoke_at: '2026-12-22T11:08:57Z' }
+  await refresh()
+  await expect(gpus).toContainText('Last GPU smoke test: did not run ·')
+  // An old report says so, as the inventory does.
+  runtime.fresh = false
+  await refresh()
+  await expect(gpus).toContainText('GPU apps: Usable · stale.')
+  runtime.fresh = true
+  runtime.gpu_support = undefined
+  runtime.gpu_status = undefined
+  await refresh()
+  await expect(gpus).not.toContainText('GPU apps:')
+  await expect(gpus).not.toContainText('Last GPU smoke test')
+})
+
 test('machine status shows the GPUs the machine reports', async ({ page }) => {
   const state = await setup(page, false, 'observed', false, false)
   const runtime = state.view.components[0]
