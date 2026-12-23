@@ -303,6 +303,12 @@ func TestGPUAdmissionNeedsUsableGPUs(t *testing.T) {
 			if tc.reason != "" && !strings.Contains(w.Body.String(), tc.reason) {
 				t.Fatal("reason not named", w.Body.String())
 			}
+			// These have no explanation on the status page, or an incomplete one.
+			for reason, text := range map[string]string{gpuDriverUnknown: "nvidia-smi", gpuUpdatePending: "pending host update", machineconfig.GPUReasonDriverUnsupported: "Install and hold a supported driver"} {
+				if reason == tc.reason && !strings.Contains(w.Body.String(), text) {
+					t.Fatal("refusal does not say what to do", w.Body.String())
+				}
+			}
 			if l := listCapacity(t, s, c); len(l.Assignments) != 0 {
 				t.Fatalf("refused app was saved: %+v", l.Assignments)
 			}

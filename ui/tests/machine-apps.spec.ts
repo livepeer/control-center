@@ -361,6 +361,20 @@ test('scaling down a rolling replacement warns about the outage', async ({ page 
   await expect(warning).toHaveCount(0)
 })
 
+test('a stuck replacement without GPUs needs a budget to be scaled down', async ({ page }) => {
+  const state = await setup(page, null)
+  state.assignments = rolling()
+  await page.getByRole('button', { name: 'Refresh assignments' }).click()
+  const save = page.getByRole('button', { name: 'Save replicas' }), shortage = page.locator(`#replicas-shortage-${r2}`)
+  await page.getByLabel(`Replicas for ${r2}`).fill('2')
+  await expect(shortage).toHaveText(/unknown whether the fewer replicas fit/)
+  await expect(save).toBeDisabled()
+  // Other edits are left to Runtime, as before.
+  await page.getByLabel(`Replicas for ${r2}`).fill('4')
+  await expect(shortage).toHaveText('')
+  await expect(save).toBeEnabled()
+})
+
 test('a stuck replacement is scaled down only to what fits', async ({ page }) => {
   const roomy = { cpu_millicores: 64000, memory_bytes: 256 * 2 ** 30, ephemeral_storage_bytes: 500 * 2 ** 30 }
   const state = await setup(page, { ...roomy, gpus: 1 }, { count: 1, video: false })
@@ -381,6 +395,12 @@ test('a stuck replacement is scaled down only to what fits', async ({ page }) =>
   await replicas.fill('2')
   await expect(shortage).toHaveText(/CPU: the assignments need 2 CPU and the machine has 1.5 CPU for apps/)
   await expect(save).toBeDisabled()
+  // Without a budget, nobody knows whether it fits.
+  state.budget = null; state.gpus = null
+  await refresh.click()
+  await expect(shortage).toHaveText(/has not reported its GPUs/)
+  await expect(save).toBeDisabled()
+  state.budget = { ...roomy, cpu_millicores: 1500, gpus: 3 }; state.gpus = { usable: true }
   // With the source gone, scaling down stops nothing that serves.
   state.assignments[0].completed_at = '2026-12-23T00:00:00Z'
   await refresh.click()

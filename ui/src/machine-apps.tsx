@@ -52,7 +52,7 @@ function shortages(capacity: Listing['capacity'], kind: 'edit' | 'replace' | 'en
   const gpus = release.reduce((n, r) => n - (r?.gpus ?? 0), add.gpus ?? 0), replaces = kind !== 'edit', problem = gpuProblem(capacity, add, gpus, replaces)
   if (problem) return [problem]
   const budget = capacity.budget
-  if (!budget) return []
+  if (!budget) return kind === 'end' ? ['Runtime has not reported this machine\'s resources in the last two minutes, so it is unknown whether the fewer replicas fit.'] : []
   const out: string[] = []
   for (const [name, key, format] of [['CPU', 'cpu_millicores', cpu], ['Memory', 'memory_bytes', size], ['Ephemeral storage', 'ephemeral_storage_bytes', size]] as const) {
     const delta = release.reduce((n, r) => n - (r?.[key] ?? 0), add[key]), after = capacity.requested[key] + delta

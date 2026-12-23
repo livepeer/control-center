@@ -414,6 +414,8 @@ func (s *Server) prepareAssignment(r *http.Request, _ UserIdentity) (AdminApply,
 //
 // A change that ends a replacement which waits for resources stops the source,
 // so what is left must fit, although it needs less than before.
+// It does not count what sources of other replacements hold beyond their
+// targets: two that wait for each other's GPUs could then never be ended.
 func checkResources(ctx context.Context, tx *sql.Tx, node string, before, after []machineapps.Version, startsGPUs, endsReplacement bool) error {
 	budget, gpus, err := machineCapacity(ctx, tx, node)
 	if err != nil {
@@ -429,9 +431,16 @@ func checkResources(ctx context.Context, tx *sql.Tx, node string, before, after 
 			return problem(409, "gpu_capacity_unknown", "The machine has not reported its GPUs in the last two minutes, so apps that use GPUs cannot start on it.")
 		}
 		if !gpus.Usable {
-			message := "Apps cannot use this machine's GPUs now (" + gpus.Reason + "). Its status page says what to do."
-			if gpus.Reason == gpuDriverUnknown {
-				message = "Runtime did not report this machine's NVIDIA driver version (" + gpus.Reason + "), so it is unknown whether gVisor supports it. Check on the host that the driver is loaded, such as with nvidia-smi."
+			message := "Apps cannot use this machine's GPUs now (" + gpus.Reason + "). "
+			switch gpus.Reason {
+			case gpuDriverUnknown:
+				message += "Runtime did not report its NVIDIA driver version, so it is unknown whether gVisor supports it. Check on the host that the driver is loaded, such as with nvidia-smi."
+			case gpuUpdatePending:
+				message += "It first has to take the pending host update, which installs the gVisor release that its NVIDIA driver was checked against."
+			case machineconfig.GPUReasonDriverUnsupported:
+				message += "The gVisor release that Control Center installs does not support its NVIDIA driver. Install and hold a supported driver; the machine's status page lists them."
+			default:
+				message += "Its status page says what to do."
 			}
 			return problem(409, "gpu_unusable", message)
 		}
