@@ -270,7 +270,7 @@ func TestPublisherMigrationCatalogsExistingWorkloads(t *testing.T) {
 	s := newTestServer(t)
 	adminA(t, s)
 	machine := enroll(t, s, ownerA, strings.Repeat("a", 64))
-	requireNoError(t, rollbackMigrationsThrough(t.Context(), s.db, 22))
+	requireNoError(t, rollbackMigrationsThrough(t.Context(), s.db, 23))
 	type priorRevision struct {
 		id, source, digest string
 	}
@@ -354,7 +354,7 @@ func TestPublisherRollbackWaitsForCatalogCreation(t *testing.T) {
      INSERT INTO lpcc.publisher_memberships(catalog_id,user_id) SELECT catalog_id,$1 FROM created`, ownerA)
 	requireNoError(t, err)
 	rolledBack := make(chan error, 1)
-	go func() { rolledBack <- rollbackMigrationsThrough(t.Context(), s.db, 22) }()
+	go func() { rolledBack <- rollbackMigrationsThrough(t.Context(), s.db, 23) }()
 	waitForPolicyWaiters(t, s, 1)
 	requireNoError(t, tx.Commit())
 	if err := <-rolledBack; err == nil || !strings.Contains(err.Error(), "retain publisher catalog schema") {
