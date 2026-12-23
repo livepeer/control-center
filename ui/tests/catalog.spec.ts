@@ -292,10 +292,10 @@ test('stale validation cannot restore a preview after another edit', async ({ pa
 })
 test('changing the catalog slug discards its pending validation error', async ({ page }) => {
   const state = await setup(page); state.hold = true
-  await page.getByLabel('Catalog slug').fill('missing')
+  await page.getByLabel('Catalog slug', { exact: true }).fill('missing')
   await page.getByRole('button', { name: 'Validate definition' }).click()
   await expect.poll(() => !!state.held).toBe(true)
-  await page.getByLabel('Catalog slug').fill('control-center')
+  await page.getByLabel('Catalog slug', { exact: true }).fill('control-center')
   const oldResponse = page.waitForResponse(response => response.url().endsWith('/api/admin/apps/validate'))
   await state.held!.fulfill({ status: 404, json: { code: 'catalog_not_found', error: 'Catalog not found.' } })
   await (await oldResponse).finished()
