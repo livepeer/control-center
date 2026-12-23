@@ -443,7 +443,7 @@ func TestObservedStateOwnerAdminBoundariesAndRedaction(t *testing.T) {
 		if component.Component == "runtime" && (!component.Fresh || !reflect.DeepEqual(component.Software, software) || !reflect.DeepEqual(component.GPUs, gpus) || !component.IngressReady || component.IngressConfigDigest != runtimeReport.IngressConfigDigest) {
 			t.Fatal("lost software, GPU, timestamp or ingress evidence", w.Body.String())
 		}
-		if component.Component == "runtime" && (component.GPUSandbox == nil || *component.GPUSandbox != (gpuSandbox{GVisor: gvisor.Version(), DriverSupported: true, Installed: "release-observed"})) {
+		if component.Component == "runtime" && !reflect.DeepEqual(component.GPUSandbox, &gpuSandbox{GVisor: gvisor.Version(), DriverSupported: true, Installed: "release-observed"}) {
 			t.Fatal("supported driver not recognised", w.Body.String())
 		}
 		if component.Component == "runtime" && (!reflect.DeepEqual(component.GPUSupport, support) || component.GPUStatus == nil || !component.GPUStatus.Usable ||
@@ -463,7 +463,8 @@ func TestObservedStateOwnerAdminBoundariesAndRedaction(t *testing.T) {
 	if !strings.Contains(w.Body.String(), `"driver_version":"999.99.99"`) || strings.Contains(w.Body.String(), supported) {
 		t.Fatal("GPU inventory not replaced", w.Body.String())
 	}
-	if !strings.Contains(w.Body.String(), `"gpu_sandbox":{"gvisor":"`+gvisor.Version()+`","driver_supported":false,"installed":"release-observed"}`) {
+	near, _ := json.Marshal(gvisor.NVIDIADriversNear("999.99.99"))
+	if !strings.Contains(w.Body.String(), `"gpu_sandbox":{"gvisor":"`+gvisor.Version()+`","driver_supported":false,"supported_drivers":`+string(near)+`,"installed":"release-observed"}`) {
 		t.Fatal("unsupported driver not flagged", w.Body.String())
 	}
 	if len(v.Assignments) != 1 || v.Assignments[0].Generation != a.Generation || v.Delivered == nil || v.Delivered.AppsDigest != m.AppsDigest || v.ExternalReachability != "unverified" {

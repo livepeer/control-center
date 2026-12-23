@@ -8,6 +8,8 @@ Open **View status** on your machine or **Runtime status** in **Administration â
 
 Machine lists and **Work readiness** share identical criteria. Fleet polls make one HTTP request, and detailed status fetches for the selected machine only.
 
+For machines that report an NVIDIA driver, machine lists also show its version, and say when the gVisor release that this Control Center installs does not support it; see [the GPU inventory](#read-the-gpu-inventory). They leave that out for hosts with GPU support off.
+
 | Badge | Criteria |
 | --- | --- |
 | **Green** â€” Ready to receive work | Node is ready, including onchain admission when configured. All active assignments have fresh health evidence and Node confirms that the requested replicas are ready. Managed tunnels need verified ingress and a ready connector. When enabled, discovery must show a current admitted replica. |
@@ -62,8 +64,21 @@ gVisor releases. The list for the pinned release is in
 [`runtime/gvisor/nvidia-drivers.json`](../runtime/gvisor/nvidia-drivers.json);
 it also contains some ARM64-only driver builds, and machines are x86_64. A
 machine that has not been updated yet can still run an older gVisor release,
-which the line names but does not check. The line is shown only when the
-machine reports a driver version.
+which the line names but does not check; its next host update installs the
+release that the line describes. The line is shown only when the machine
+reports a driver version. For an unsupported driver it lists the supported
+versions of the same branch, such as 580, or, when there are none, the newest
+of each branch.
+
+A machine takes host updates whether or not the new gVisor release supports
+its driver. If it does not, CPU apps keep running, and Control Center stops
+delivering the GPU workloads once the update finishes. They return when the
+machine reports a supported driver, with no drain or bootstrap run, unless the
+host itself has stopped offering GPUs.
+
+The driver version is the loaded kernel module's, so a driver package change
+shows only after a reboot. Until then, new GPU Pods can fail because the
+libraries no longer match the module, while the status still says usable.
 
 **GPU apps** says whether apps can use the machine's GPUs, and why not. It
 combines the inventory with the GPU support that bootstrap records on the host

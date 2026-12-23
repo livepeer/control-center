@@ -4,7 +4,7 @@ import { ArrowLeft } from 'lucide-react'
 import { api, APIError } from './api'
 import { Catalog } from './catalog'
 import { MachineApps } from './machine-apps'
-import { MachineStatus, MachineReadinessBadge, type MachineReadinessSummary } from './machine-status'
+import { MachineStatus, MachineGPUDriver, MachineReadinessBadge, type MachineReadinessSummary } from './machine-status'
 import { MachineTelemetry } from './telemetry-lazy'
 import { adminOrchestratorsPath } from './orchestrator-retirement'
 import { orchestratorBlocklistPath } from './orchestrator-blocklist'
@@ -182,7 +182,7 @@ export function Administration({ session, machineView }: { session: Session; mac
             <td>{machine.k3s_version}</td>
             <td>{machine.last_config_fetch_at ? new Date(machine.last_config_fetch_at).toLocaleString() : 'Awaiting first bundle request'}</td>
             <td><a className="button fleet-action" href={`${machinePath}/${machine.terminal ? 'status' : 'apps'}`} aria-label={`${appsAction} for ${machine.hostname}`}>{appsAction}</a>{machine.terminal && <p>Retired — cleanup pending</p>}</td>
-            <td><a className="button fleet-action" href={`${machinePath}/status`} aria-label={`Runtime status for ${machine.hostname}`}>Runtime status</a><MachineReadinessBadge machine={machine} /></td>
+            <td><a className="button fleet-action" href={`${machinePath}/status`} aria-label={`Runtime status for ${machine.hostname}`}>Runtime status</a><MachineReadinessBadge machine={machine} /><MachineGPUDriver machine={machine} /></td>
           </tr>
         })}</tbody>
       </table>
