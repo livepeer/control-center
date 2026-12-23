@@ -251,6 +251,11 @@ func TestGPUAdmissionNeedsUsableGPUs(t *testing.T) {
 			reportGPUs(t, s, c, 1, unlistedDriver)
 			execSQL(t, s.db, `UPDATE lpcc.machine_reports SET report=jsonb_set(report,'{software,0,version}','"release-20200101.0"') WHERE node_id=$1 AND component='runtime'`, c["node_id"])
 		}, "gpu_unusable", new(false), machineconfig.GPUReasonDriverUnsupported},
+		// Control Center knows only the drivers of the release it installs.
+		{"host update pending", func(t *testing.T, s *Server, c map[string]string) {
+			reportGPUs(t, s, c, 1, listed)
+			execSQL(t, s.db, `UPDATE lpcc.machine_reports SET report=jsonb_set(report,'{software,0,version}','"release-20200101.0"') WHERE node_id=$1 AND component='runtime'`, c["node_id"])
+		}, "gpu_unusable", new(false), gpuUpdatePending},
 		{"unknown driver", func(t *testing.T, s *Server, c map[string]string) { reportGPUs(t, s, c, 1, "") }, "gpu_unusable", new(false), gpuDriverUnknown},
 		{"no GPU allocatable", func(t *testing.T, s *Server, c map[string]string) { reportGPUs(t, s, c, 0, listed) }, "gpu_unusable", new(false), machineconfig.GPUReasonNoneAllocatable},
 		// The host withdrew GPU support, and the device plugin is about to go.

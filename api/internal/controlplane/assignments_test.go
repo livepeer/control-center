@@ -772,7 +772,7 @@ func TestScaleDownReplacementThatWaitsForResources(t *testing.T) {
 			requireStatus(t, request(t, s, "POST", appPath(c, old)+"/replace", "session-a", map[string]any{"expected_generation": 1, "target": map[string]any{"revision_id": next.RevisionID, "digest": next.Digest, "expected_generation": 0, "replicas": 3}}), 202)
 			set, _, _ := appBundle(t, s, c)
 			before := findApp(t, set, next.RevisionID)
-			reportReason(t, s, c, before, tc.reason, nil)
+			reportReason(t, s, c, before, tc.reason, &contract.Resources{CPU: 64000, Memory: 256 << 30, Storage: 500 << 30})
 			if tc.change != "" {
 				execSQL(t, s.db, tc.change, c["node_id"])
 			}
@@ -835,6 +835,12 @@ func TestScaledDownReplacementMustFit(t *testing.T) {
 			budget := roomy
 			budget.CPU, budget.GPUs = tc.cpu, &tc.left
 			reportReason(t, s, c, findApp(t, set, next.RevisionID), "gpu_unavailable", &budget)
+			// Without a budget nobody knows whether it fits.
+			if tc.gpus == 0 {
+				reportReason(t, s, c, findApp(t, set, next.RevisionID), "resource_refused", nil)
+				requireCode(t, putApp(t, s, c, next, 1, 1), 409, "replacement_blocked")
+				reportReason(t, s, c, findApp(t, set, next.RevisionID), "resource_refused", &budget)
+			}
 			for replicas, code := range tc.refused {
 				requireCode(t, putApp(t, s, c, next, 1, replicas), 409, code)
 			}

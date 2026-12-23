@@ -123,12 +123,12 @@ Multiple revisions coexist with one assignment per revision and enrollment. New 
 Starting instances that use GPUs needs a machine that observed and reported all of this in the last two minutes, whether the change assigns an app, adds replicas or replaces a revision:
 
 - how many GPUs apps can use. Only a Runtime that can run GPU apps reports it. Without it the change is refused with `409` `gpu_capacity_unknown`, unlike other resources;
-- GPUs that apps can use, with an NVIDIA driver that the gVisor release Control Center installs supports. Otherwise it is refused with `409` `gpu_unusable` and the reason, which the [machine status](machine-status.md#read-the-gpu-inventory) explains;
+- GPUs that apps can use, with an NVIDIA driver that the gVisor release Control Center installs supports. The machine must have taken the host update that installs that release. Otherwise it is refused with `409` `gpu_unusable` and the reason, which the [machine status](machine-status.md#read-the-gpu-inventory) explains;
 - enough GPUs for every present assignment. Otherwise it is refused with `409` `insufficient_resources` on `resources.gpu`. A replacement is refused for this also when it needs no more GPUs than before, since it stops the old instance first.
 
 A machine can lose GPUs later. Running apps keep the GPUs they have, and an app that cannot get one waits as `gpu_unavailable`. Healthy instances are then not restarted for a changed secret or a rolling replacement. **Manage apps** says that the machine has too few GPUs. Scale down or remove apps that use GPUs until the rest fit, or restore the GPU.
 
-Do not roll the Runtime image back to a release that cannot run GPU apps while any is assigned, also one that an operator denied. That Runtime cannot read them, and stops applying any app change.
+Do not roll the Runtime image back to a release that cannot run GPU apps while any is assigned, also one that an operator denied. That Runtime cannot read them, and stops applying any app change. After such a rollback, assign none for two minutes, until the last report of the newer Runtime has expired.
 
 ### Check a GPU machine
 

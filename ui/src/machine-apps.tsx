@@ -9,7 +9,7 @@ type Revision = { revision_id: string; digest: string; name: string; revision: n
 type Summary = Pick<Revision, 'revision_id' | 'digest' | 'revision' | 'app_version' | 'lifecycle'>
 type App = { name: string; head: Summary }
 type Selection = Summary & { name: string; definition?: Revision['definition'] }
-type Assignment = { revision_id: string; digest: string; app_name: string; revision_number: number; generation: number; activation_generation: number; desired: 'present' | 'absent'; replicas?: number; revision?: Revision; requested?: { desired: 'present' | 'absent'; replicas?: number }; start_after?: unknown; replacement?: unknown; start_allowed: boolean; completed_at: string | null; failure?: string; observed_at: string | null; created_at: string; actor_id: string }
+type Assignment = { revision_id: string; digest: string; app_name: string; revision_number: number; generation: number; activation_generation: number; desired: 'present' | 'absent'; replicas?: number; revision?: Revision; requested?: { desired: 'present' | 'absent'; replicas?: number }; start_after?: unknown; replacement?: { source_revision_id: string; source_removal_generation: number }; start_allowed: boolean; completed_at: string | null; failure?: string; observed_at: string | null; created_at: string; actor_id: string }
 type Resources = { cpu_millicores: number; memory_bytes: number; ephemeral_storage_bytes: number; gpus?: number }
 type Listing = { assignments: Assignment[]; apps_generation: number; published_generation: number; delivery_error: string | null; next_after_revision_id: string | null; last_config_fetch_at: string | null; capacity?: { budget: Resources | null; requested: Resources; gpus?: { usable: boolean; reason?: string } | null } }
 
@@ -45,10 +45,11 @@ function gpuProblem(capacity: Listing['capacity'], add: Resources, delta: number
   return `apps cannot use this machine's GPUs now. ${reason === 'gpu_driver_unsupported' ? "The gVisor release that Control Center installs does not support the machine's NVIDIA driver. Install and hold a supported driver." : gpuReasons[reason] || reason.replaceAll('_', ' ')}`
 }
 // What a change adds over what it releases, refused like the API: a resource
-// that grows past the budget, or GPUs that cannot all be there.
-function shortages(capacity: Listing['capacity'], replaces: boolean, add: Resources | null, ...release: (Resources | null)[]) {
+// that grows past the budget, or GPUs that cannot all be there. When a change
+// ends a stuck replacement, all that is left must fit.
+function shortages(capacity: Listing['capacity'], kind: 'edit' | 'replace' | 'end', add: Resources | null, ...release: (Resources | null)[]) {
   if (!capacity || !add) return []
-  const gpus = release.reduce((n, r) => n - (r?.gpus ?? 0), add.gpus ?? 0), problem = gpuProblem(capacity, add, gpus, replaces)
+  const gpus = release.reduce((n, r) => n - (r?.gpus ?? 0), add.gpus ?? 0), replaces = kind !== 'edit', problem = gpuProblem(capacity, add, gpus, replaces)
   if (problem) return [problem]
   const budget = capacity.budget
   if (!budget) return []
@@ -57,7 +58,7 @@ function shortages(capacity: Listing['capacity'], replaces: boolean, add: Resour
     const delta = release.reduce((n, r) => n - (r?.[key] ?? 0), add[key]), after = capacity.requested[key] + delta
     // When rounding hides the difference, show exact units, as the API does.
     const [needed, available] = format(after) === format(budget[key]) ? (key === 'cpu_millicores' ? [`${after}m CPU`, `${budget[key]}m CPU`] : [`${after} bytes`, `${budget[key]} bytes`]) : [format(after), format(budget[key])]
-    if (delta > 0 && after > budget[key]) out.push(`${name}: the assignments need ${needed} and the machine has ${available} for apps.`)
+    if ((delta > 0 || kind === 'end') && after > budget[key]) out.push(`${name}: the assignments need ${needed} and the machine has ${available} for apps.`)
   }
   const needed = (capacity.requested.gpus ?? 0) + gpus, available = budget.gpus ?? 0
   if (add.gpus && (gpus > 0 || replaces) && needed > available) out.push(`GPUs: the assignments need ${needed} and the machine has ${available} for apps.`)
@@ -182,13 +183,18 @@ export function MachineApps({ session, machine, authorityFailure }: { session: S
   // tell what the change releases and leaves the check to the API.
   const next = listing?.next_after_revision_id
   const selectedUnknown = !selectedAssignment && !!next && !!selected && selected.revision_id > next
-  const assignShortage = selectedUnknown ? [] : shortages(listing?.capacity, false, selectedLimits, reserved(selectedAssignment, selected?.definition))
+  const assignShortage = selectedUnknown ? [] : shortages(listing?.capacity, 'edit', selectedLimits, reserved(selectedAssignment, selected?.definition))
   // Scaling down ends a replacement that is stuck, which stops its source.
-  const stopsSource = (a: Assignment) => !!a.replacement && !a.completed_at && validCount(count(a)) && count(a) < (a.replicas ?? 1)
-  const replicaShortage = (a: Assignment) => validCount(count(a)) ? shortages(listing?.capacity, stopsSource(a), limits(a.revision?.definition, count(a)), reserved(a, a.revision?.definition)) : []
+  // Undefined while the source is on a page not loaded yet.
+  const sourceRemoved = (a: Assignment) => {
+    const source = listing?.assignments.find(s => s.revision_id === a.replacement?.source_revision_id), removal = a.replacement?.source_removal_generation ?? 0
+    return source && (source.generation > removal || source.generation === removal && !!source.completed_at)
+  }
+  const stopsSource = (a: Assignment) => !!a.replacement && !(sourceRemoved(a) ?? !!a.completed_at) && validCount(count(a)) && count(a) < (a.replicas ?? 1)
+  const replicaShortage = (a: Assignment) => validCount(count(a)) ? shortages(listing?.capacity, stopsSource(a) && sourceRemoved(a) === false ? 'end' : 'edit', limits(a.revision?.definition, count(a)), reserved(a, a.revision?.definition)) : []
   const replaceable = (a: Assignment) => !!selected && selected.revision_id !== a.revision_id && selected.name === a.revision?.name
   // Shown only when resources are what stops the replacement.
-  const replaceShortage = (a: Assignment) => replaceable(a) && !selectedUnknown && !selected?.lifecycle.retired_at && !(a.start_after && !a.start_allowed) && !(selectedAssignment && (present(selectedAssignment) || !selectedAssignment.completed_at)) ? shortages(listing?.capacity, true, selectedLimits, reserved(a, a.revision?.definition), reserved(selectedAssignment, selected?.definition)) : []
+  const replaceShortage = (a: Assignment) => replaceable(a) && !selectedUnknown && !selected?.lifecycle.retired_at && !(a.start_after && !a.start_allowed) && !(selectedAssignment && (present(selectedAssignment) || !selectedAssignment.completed_at)) ? shortages(listing?.capacity, 'replace', selectedLimits, reserved(a, a.revision?.definition), reserved(selectedAssignment, selected?.definition)) : []
   const capacity = listing?.capacity
   // With a known budget, wait for the selected definition so its limits are checked.
   const limitsPending = !!capacity?.budget && !selected?.definition

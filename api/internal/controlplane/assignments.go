@@ -437,6 +437,9 @@ func checkResources(ctx context.Context, tx *sql.Tx, node string, before, after 
 		}
 	}
 	if budget == nil {
+		if endsReplacement {
+			return problem(409, "replacement_blocked", "Runtime has not reported this machine's resources in the last two minutes, so it is unknown whether the fewer replicas fit. The previous revision would stop for them.")
+		}
 		return nil
 	}
 	short := machineapps.Shortages(requested, wanted, *budget)
@@ -463,9 +466,14 @@ type gpuAdmission struct {
 	Reason string `json:"reason,omitempty"`
 }
 
-// gpuDriverUnknown is a machine with GPUs for apps whose report does not name
-// their driver, so gVisor's support for it is unknown.
-const gpuDriverUnknown = "gpu_driver_unknown"
+const (
+	// gpuDriverUnknown is a machine with GPUs for apps whose report does not
+	// name their driver, so gVisor's support for it is unknown.
+	gpuDriverUnknown = "gpu_driver_unknown"
+	// gpuUpdatePending is a machine that runs another gVisor release than the
+	// one whose drivers Control Center knows, until its next host update.
+	gpuUpdatePending = "gpu_host_update_pending"
+)
 
 // freshReport reads a component's report from the machine's current enrollment.
 // It returns nil when what the report says was observed over two minutes ago, or
@@ -545,6 +553,8 @@ func gpusUsable(report machineconfig.Report, count int64) *gpuAdmission {
 		return &gpuAdmission{Reason: machineconfig.GPUReasonSupportOff}
 	case count > 0 && driver == "":
 		return &gpuAdmission{Reason: gpuDriverUnknown}
+	case count > 0 && machineconfig.InstalledGVisor(report.Software) != gvisor.Version():
+		return &gpuAdmission{Reason: gpuUpdatePending}
 	}
 	return &gpuAdmission{Usable: true}
 }

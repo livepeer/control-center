@@ -285,6 +285,7 @@ test('apps that use GPUs start only on GPUs the machine has', async ({ page }) =
     [{ usable: false, reason: 'gpu_driver_unsupported' }, { ...roomy, gpus: 3 }, /does not support the machine's NVIDIA driver/],
     [{ usable: false, reason: 'gpu_smoke_failed' }, { ...roomy, gpus: 0 }, /GPU smoke test failed/],
     [{ usable: false, reason: 'gpu_driver_unknown' }, { ...roomy, gpus: 3 }, /did not report its NVIDIA driver version/],
+    [{ usable: false, reason: 'gpu_host_update_pending' }, { ...roomy, gpus: 3 }, /still has to take a host update/],
     [{ usable: false, reason: 'gpu_new_reason' }, { ...roomy, gpus: 3 }, /gpu new reason/],
   ] as const) {
     state.gpus = gpus; state.budget = budget
@@ -322,10 +323,16 @@ test('apps that use GPUs start only on GPUs the machine has', async ({ page }) =
   await expect(page.getByRole('button', { name: 'Replace revision 2' })).toBeEnabled()
 })
 
+// A rolling replacement whose source, revision 1, still has to stop.
+function rolling(gpu?: GPU): Assignment[] {
+  const source = assignment(r1, 1), target = assignment(r2, 2)
+  absent(source); source.generation = 2
+  return [source, { ...target, revision: withGPU(revision(r2, 2), gpu), replicas: 3, replacement: { source_revision_id: r1, source_removal_generation: 2 } }]
+}
 test('scaling down a rolling replacement warns about the outage', async ({ page }) => {
   const state = await setup(page)
   const warning = page.getByText('It stops the previous revision before this one can take over.')
-  state.assignments = [{ ...assignment(r2, 2), replicas: 3, replacement: { source_revision_id: r1 } }]
+  state.assignments = rolling()
   await page.getByRole('button', { name: 'Refresh assignments' }).click()
   await page.getByLabel(`Replicas for ${r2}`).fill('4')
   // The live region is there before the warning, so it is announced.
@@ -334,23 +341,50 @@ test('scaling down a rolling replacement warns about the outage', async ({ page 
   await page.getByLabel(`Replicas for ${r2}`).fill('2')
   await expect(warning).toBeVisible()
   await expect(page.getByRole('button', { name: 'Save replicas' })).toHaveAccessibleDescription(/stops the previous revision/)
-  // A finished replacement has nothing left to stop.
-  state.assignments[0].completed_at = '2026-12-23T00:00:00Z'
+  // A source that is not listed here may still have to stop, unless the
+  // replacement is complete.
+  const [source, target] = state.assignments
+  state.assignments = [target]
+  await page.getByRole('button', { name: 'Refresh assignments' }).click()
+  await expect(page.getByText('whoami / revision 1')).toHaveCount(0)
+  await expect(warning).toBeVisible()
+  target.completed_at = '2026-12-23T00:00:00Z'
+  await page.getByRole('button', { name: 'Refresh assignments' }).click()
+  await expect(warning).toHaveCount(0)
+  target.completed_at = null
+  state.assignments = [source, target]
+  await page.getByRole('button', { name: 'Refresh assignments' }).click()
+  await expect(warning).toBeVisible()
+  // Once the source is gone, there is nothing left to stop.
+  source.completed_at = '2026-12-23T00:00:00Z'
   await page.getByRole('button', { name: 'Refresh assignments' }).click()
   await expect(warning).toHaveCount(0)
 })
 
 test('a stuck replacement is scaled down only to what fits', async ({ page }) => {
-  const state = await setup(page, { cpu_millicores: 64000, memory_bytes: 256 * 2 ** 30, ephemeral_storage_bytes: 500 * 2 ** 30, gpus: 1 }, { count: 1, video: false })
+  const roomy = { cpu_millicores: 64000, memory_bytes: 256 * 2 ** 30, ephemeral_storage_bytes: 500 * 2 ** 30 }
+  const state = await setup(page, { ...roomy, gpus: 1 }, { count: 1, video: false })
   state.gpus = { usable: true }
-  state.assignments = [{ ...assignment(r2, 2), revision: withGPU(revision(r2, 2), { count: 1, video: false }), replicas: 3, replacement: { source_revision_id: r1 } }]
-  await page.getByRole('button', { name: 'Refresh assignments' }).click()
-  const save = page.getByRole('button', { name: 'Save replicas' })
-  await page.getByLabel(`Replicas for ${r2}`).fill('2')
-  await expect(page.locator(`#replicas-shortage-${r2}`)).toHaveText(/need 2 and the machine has 1 for apps/)
+  state.assignments = rolling({ count: 1, video: false })
+  const refresh = page.getByRole('button', { name: 'Refresh assignments' }), save = page.getByRole('button', { name: 'Save replicas' })
+  const replicas = page.getByLabel(`Replicas for ${r2}`), shortage = page.locator(`#replicas-shortage-${r2}`)
+  await refresh.click()
+  await replicas.fill('2')
+  await expect(shortage).toHaveText(/GPUs: the assignments need 2 and the machine has 1 for apps/)
   await expect(save).toBeDisabled()
-  await page.getByLabel(`Replicas for ${r2}`).fill('1')
-  await expect(page.locator(`#replicas-shortage-${r2}`)).toHaveText('')
+  await replicas.fill('1')
+  await expect(shortage).toHaveText('')
+  await expect(save).toBeEnabled()
+  // The same goes for CPU, though the change needs less of it than before.
+  state.budget = { ...roomy, cpu_millicores: 1500, gpus: 3 }
+  await refresh.click()
+  await replicas.fill('2')
+  await expect(shortage).toHaveText(/CPU: the assignments need 2 CPU and the machine has 1.5 CPU for apps/)
+  await expect(save).toBeDisabled()
+  // With the source gone, scaling down stops nothing that serves.
+  state.assignments[0].completed_at = '2026-12-23T00:00:00Z'
+  await refresh.click()
+  await expect(shortage).toHaveText('')
   await expect(save).toBeEnabled()
 })
 

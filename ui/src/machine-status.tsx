@@ -95,6 +95,7 @@ export const gpuReasons: Record<string, string> = {
   gpu_driver_unsupported: 'gVisor does not support this NVIDIA driver, so Control Center stopped delivering GPU workloads. Install and hold a supported driver.',
   gpu_none_allocatable: 'No GPU is allocatable: the GPU device plugin has not registered any yet, or has marked them all unhealthy.',
   gpu_driver_unknown: "The machine did not report its NVIDIA driver version, so it is unknown whether gVisor supports it. Check on the host that the driver is loaded, such as with nvidia-smi.",
+  gpu_host_update_pending: 'The machine still has to take a host update, which installs the gVisor release that Control Center checked its driver against.',
   gpu_some_unallocatable: 'Some GPUs cannot be allocated; the device plugin may have marked them unhealthy.',
 }
 const smokeOutcomes: Record<string, string> = { passed: 'passed', skipped: 'did not run', failed: 'failed' }
