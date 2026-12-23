@@ -22,9 +22,13 @@ memory = "1GiB"
 
 [http]
 port = 8080
+
+[[apps]]
+name = "my-app"
+path = "/my-app"
 ```
 
-Run images as a non-root user. If the image defaults to root, set `container.user` to a nonzero numeric `UID:GID`. Test pulls and startup during deployment. Onchain apps require a positive price. See [the full example](../runtime/tests/fixtures/whoami.toml).
+Run images as a non-root user. If the image defaults to root, set `container.user` to a nonzero numeric `UID:GID`. Test pulls and startup during deployment. Onchain apps require a positive price. See [the Runtime container example](../runtime/tests/fixtures/whoami.toml).
 
 ### Definition settings
 
@@ -69,13 +73,15 @@ Catalog prices stay generic and immutable. Assignment and registration check com
 
 ## Publish and retire revisions
 
-1. Sign in as an admin who belongs to an active orchestrator, open **Administration → App catalog**, and select **Create app**. Choose a catalog slug. The default is `control-center`.
+Publishing requires membership in an active orchestrator, including for administrators.
+
+1. Sign in as an administrator, open **Administration → App catalog**, and select **Create app**. Choose a catalog slug. The default is `control-center`.
 2. Paste TOML, select **Validate definition**, fix field errors, review normalized output, and select **Publish definition**.
 3. For updates, select the app and choose **Publish new revision** (refresh base and revalidate on conflicts).
 
 Open an app to inspect history, original TOML, normalized settings, and publication details. **Retire revision** permanently retires a revision while keeping history.
 
-Every workload belongs to one catalog. Publishing requires active orchestrator membership. Members manage publication and retirement in their catalogs. Administrators handle those operations in catalogs with no active members. Catalog paths are lowercase and match case-insensitively. Different workloads in one catalog can expose the same public `[[apps]]` name.
+Every workload belongs to one catalog. Members manage publication and retirement in their catalogs. Administrators handle those operations in catalogs with no active members. Catalog paths are lowercase and match case-insensitively. Different workloads in one catalog can expose the same public `[[apps]]` name.
 
 Publishing a definition that matches an active revision returns that revision, including after formatting-only edits. A match to a retired revision returns `409 revision_retired`. Change the definition to publish a new revision. The latest revision can be retired.
 
@@ -87,7 +93,7 @@ Publishing a definition that matches an active revision returns that revision, i
 
 Open **Members** in the catalog to invite a teammate, remove a member, or leave. An invitation link expires after 24 hours and one signed-in account can accept it while the inviter still has access. The last active member must wait until someone else joins before leaving.
 
-You must belong to an active orchestrator to create or join a catalog. Each account can belong to up to three catalogs, including those it creates. You can add named workloads until a catalog has 20. This applies to teamless and migrated catalogs as well. A workload is one top-level TOML definition and can expose up to 1024 public `[[apps]]` entries. For example, one FFmpeg workload can expose several apps in one workload slot. You can publish new revisions of existing workloads at the limit. Retiring a revision retains the workload and its history.
+You must belong to an active orchestrator to create or join a catalog. Each account can belong to three catalogs, including those it creates. You can add named workloads until a catalog has 20, including in `control-center` and migrated catalogs. You can publish new revisions of existing workloads at the limit. Retiring a revision keeps the workload slot and its history. One TOML workload can expose up to 1,024 public `[[apps]]` entries, such as separate FFmpeg endpoints.
 
 For a catalog with no active members, open **Administration → Recover publisher membership**. An administrator can restore access to a verified account that belongs to an active orchestrator and has a free catalog slot. The catalog keeps its revisions and assignments.
 
@@ -112,7 +118,7 @@ List routes accept `limit` (default `50`, max `100`) and exclusive cursors `afte
 
 Use a single URL-encoded path segment for `{name}` in admin routes, such as `acme%2Fmusic`. A revision's `catalog_path` is its lookup path. The revision's `name` is the local workload key used by Runtime.
 
-Signed-in users can list their catalogs with `GET /api/publisher/catalogs` (`limit`, `after_slug`). Those who belong to an active orchestrator can create one with `POST /api/publisher/catalogs` (`slug`). Catalog members can use `/api/publisher/catalogs/{slug}/apps` for the same app operations and pagination as `/api/admin/apps`, using the unqualified workload key for `{name}`. Publishing requires active orchestrator membership, including through the admin API. Publish and retire requests use the same fields shown above. Publisher writes are audited with the signed-in actor.
+Signed-in users can list their catalogs with `GET /api/publisher/catalogs` (`limit`, `after_slug`). Those who belong to an active orchestrator can create one with `POST /api/publisher/catalogs` (`slug`). Catalog members can use `/api/publisher/catalogs/{slug}/apps` for the same app operations and pagination as `/api/admin/apps`, using the unqualified workload key for `{name}`. Publish and retire requests use the same fields shown above. Publisher writes are audited with the signed-in actor.
 
 | Publisher team route | Purpose | Body |
 | --- | --- | --- |

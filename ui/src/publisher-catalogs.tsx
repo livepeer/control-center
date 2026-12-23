@@ -18,20 +18,25 @@ export function PublisherCatalogsPage({ session, invitation, dismissInvitation }
   const [selected, setSelected] = useState<PublisherCatalog | null>(null)
   const [slug, setSlug] = useState('')
   const [problem, setProblem] = useState('')
+  const [createProblem, setCreateProblem] = useState('')
   const [pending, setPending] = useState<'load' | 'create' | null>('load')
-  const request = useRef<AbortController | null>(null)
+  const request = useRef<{ controller: AbortController; mode: 'load' | 'create' } | null>(null)
+  const currentSession = useRef(session)
+  currentSession.current = session
 
   const run = useCallback(async <T,>(mode: 'load' | 'create', fetch: (signal: AbortSignal) => Promise<T>, apply: (data: T) => void) => {
-    request.current?.abort()
+    if (request.current?.mode === 'create') return
+    request.current?.controller.abort()
     const controller = new AbortController()
-    request.current = controller
+    request.current = { controller, mode }
+    const setError = mode === 'create' ? setCreateProblem : setProblem
     setPending(mode)
-    setProblem('')
+    setError('')
     try {
       const result = await fetch(controller.signal)
       if (!controller.signal.aborted) apply(result)
     } catch (error) {
-      if (!controller.signal.aborted) setProblem(error instanceof Error ? error.message : 'Publisher catalog request failed.')
+      if (!controller.signal.aborted) setError(error instanceof Error ? error.message : 'Publisher catalog request failed.')
     } finally {
       if (!controller.signal.aborted) {
         request.current = null
@@ -42,14 +47,18 @@ export function PublisherCatalogsPage({ session, invitation, dismissInvitation }
 
   const load = useCallback((cursor?: string) => {
     const query = cursor ? `?after_slug=${encodeURIComponent(cursor)}` : ''
-    void run('load', signal => api<CatalogPage>(session, publisherCatalogsAPI + query, { signal }), result => {
+    void run('load', signal => api<CatalogPage>(currentSession.current, publisherCatalogsAPI + query, { signal }), result => {
       setCatalogs(previous => cursor ? [...previous, ...result.catalogs.filter(catalog => !previous.some(current => current.catalog_id === catalog.catalog_id))] : result.catalogs)
       setAfter(result.next_after_slug)
       setSelected(previous => previous ?? result.catalogs[0] ?? null)
     })
-  }, [run, session])
+  }, [run])
 
-  useEffect(() => { load(); return () => request.current?.abort() }, [load])
+  const creating = pending === 'create'
+  useEffect(() => {
+    if (!creating) load()
+  }, [load, creating, session.access_token, session.user.id])
+  useEffect(() => () => request.current?.controller.abort(), [])
 
   const membershipEnded = useCallback(() => {
     setSelected(null)
@@ -90,9 +99,9 @@ export function PublisherCatalogsPage({ session, invitation, dismissInvitation }
       <h1 id="publisher-title">Publisher catalogs</h1>
       <a className="button" href="/">Back to workspace</a>
     </div>
-    {problem && <p role="alert" className="notice error">{problem}</p>}
+    {(createProblem || problem) && <p role="alert" className="notice error">{createProblem || problem}</p>}
     <form className="catalog-actions" onSubmit={create}>
-      <label>Catalog slug <input value={slug} onChange={event => setSlug(event.target.value)} required maxLength={63} pattern="[A-Za-z0-9][A-Za-z0-9._\-]*" disabled={pending === 'create'} /></label>
+      <label>Catalog slug <input value={slug} onChange={event => setSlug(event.target.value)} required maxLength={63} pattern="[A-Za-z0-9][A-Za-z0-9._\-]*" disabled={creating} /></label>
       <button className="button lime" disabled={!!pending}>Create catalog</button>
     </form>
     <div className="catalog-actions">

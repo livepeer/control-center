@@ -109,7 +109,7 @@ func (s *Server) addPublisherTools(server *mcp.Server) {
 				}
 				action = "app.create"
 			}
-			apply, err := s.prepareRegistryPublication(ctx, slug, path, in.Source, in.Expected, create, false)
+			apply, err := s.prepareRegistryPublication(ctx, slug, path, in.Source, in.Expected, false)
 			if err != nil {
 				return nil, err
 			}

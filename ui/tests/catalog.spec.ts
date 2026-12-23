@@ -93,6 +93,31 @@ test('a paginated publisher selection survives token renewal', async ({ page }) 
   await expect(page.getByRole('heading', { name: 'second' })).toBeVisible()
 })
 
+test('catalog creation keeps its response through token renewal', async ({ page }) => {
+  await authenticatePublisher(page)
+  const base = '/api/publisher/catalogs'
+  let create: Route | undefined
+  await page.route(`**${base}`, route => {
+    if (route.request().method() === 'POST') { create = route; return }
+    return route.fulfill({ json: { catalogs: [{ catalog_id: id, slug: 'existing' }], next_after_slug: null } })
+  })
+  await page.route(`**${base}/*/apps`, route => route.fulfill({ json: { apps: [], next_after_name: null } }))
+  await page.goto('/publisher')
+  await page.getByLabel('Catalog slug').fill('extra')
+  await page.getByRole('button', { name: 'Create catalog' }).click()
+  await expect.poll(() => !!create).toBe(true)
+  const refreshed = page.waitForRequest(request => request.url().endsWith(`${base}/existing/apps`) && request.headers().authorization?.endsWith('.renewed'))
+  await authenticate(page, session('renewed'))
+  await refreshed
+  await create!.fulfill({ status: 409, json: { code: 'publisher_catalog_limit', error: 'The account already belongs to three publisher catalogs.' } })
+  await expect(page.getByRole('alert')).toContainText('already belongs to three publisher catalogs')
+  const reloaded = page.waitForResponse(response => response.url().endsWith(base) && response.request().headers().authorization?.endsWith('.newer'))
+  await authenticate(page, session('newer'))
+  await (await reloaded).finished()
+  await expect(page.getByRole('alert')).toContainText('already belongs to three publisher catalogs')
+  await expect(page.getByLabel('Catalog slug')).toHaveValue('extra')
+})
+
 test('a publisher member joins from a link, shares an invitation, and leaves', async ({ page }) => {
   await authenticatePublisher(page)
   const base = '/api/publisher/catalogs'

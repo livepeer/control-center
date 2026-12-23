@@ -45,12 +45,8 @@ func TestPublisherCatalogLimitIncludesJoinedCatalogs(t *testing.T) {
 		accepted, denied = denied, accepted
 	}
 	requireStatus(t, accepted, 200)
-	for _, w := range []*httptest.ResponseRecorder{denied, create("session-a", "extra")} {
-		requireStatus(t, w, 409)
-		if !strings.Contains(w.Body.String(), "publisher_catalog_limit") {
-			t.Fatal(w.Body.String())
-		}
-	}
+	requireCode(t, denied, 409, "publisher_catalog_limit")
+	requireCode(t, create("session-a", "extra"), 409, "publisher_catalog_limit")
 	if n := count(t, s, `SELECT count(*) FROM lpcc.publisher_catalogs WHERE slug='extra'`); n != 0 {
 		t.Fatal("a denied creation reserved the slug")
 	}
@@ -61,10 +57,7 @@ func TestPublisherCatalogLimitIncludesJoinedCatalogs(t *testing.T) {
 	requireStatus(t, request(t, s, "DELETE", joined+"/members/"+ownerA, "session-a", nil), 204)
 	requireStatus(t, create("session-b", "epsilon"), 201)
 	recovery := request(t, s, "POST", "/api/admin/publisher/catalogs/control-center/recover", "session-a", map[string]string{"email": "b@example.invalid"})
-	requireStatus(t, recovery, 409)
-	if !strings.Contains(recovery.Body.String(), "publisher_catalog_limit") {
-		t.Fatal(recovery.Body.String())
-	}
+	requireCode(t, recovery, 409, "publisher_catalog_limit")
 	requireStatus(t, accept(waiting), 200)
 }
 
@@ -82,11 +75,7 @@ func TestPublisherWorkloadLimitAllowsRevisionsAndPublicEntries(t *testing.T) {
 	if got := readPublished(t, create(source), 200); got.RevisionID != first.RevisionID {
 		t.Fatal("a retry at the limit changed the revision")
 	}
-	full := create(publisherFixture(t, "another", "show"))
-	requireStatus(t, full, 409)
-	if !strings.Contains(full.Body.String(), "catalog_workload_limit") {
-		t.Fatal(full.Body.String())
-	}
+	requireCode(t, create(publisherFixture(t, "another", "show")), 409, "catalog_workload_limit")
 	updated := strings.Replace(source, `app_version = "1"`, `app_version = "2"`, 1)
 	requireStatus(t, request(t, s, "POST", apps+"/music/revisions", "session-a", map[string]string{
 		"source_toml": updated, "expected_head_revision_id": first.RevisionID,

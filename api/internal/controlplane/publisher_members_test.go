@@ -40,11 +40,7 @@ func TestPublisherMembershipLifecycle(t *testing.T) {
 	requireStatus(t, request(t, s, "POST", publisherInviteAccept, "session-b", map[string]string{"token": orchToken}), 400)
 
 	execSQL(t, s.db, `DELETE FROM lpcc.orchestrator_memberships WHERE user_id=$1`, ownerB)
-	denied := request(t, s, "POST", publisherInviteAccept, "session-b", token)
-	requireStatus(t, denied, 403)
-	if !strings.Contains(denied.Body.String(), "publisher_orchestrator_required") {
-		t.Fatal(denied.Body.String())
-	}
+	requireCode(t, request(t, s, "POST", publisherInviteAccept, "session-b", token), 403, "publisher_orchestrator_required")
 	execSQL(t, s.db, `INSERT INTO lpcc.orchestrator_memberships(user_id,orchestrator_address) VALUES($1,$2)`, ownerB, orchB)
 
 	accepted := make(chan int, 2)
@@ -75,11 +71,7 @@ func TestPublisherMembershipLifecycle(t *testing.T) {
 	apps := catalog + "/apps"
 	source := map[string]string{"source_toml": publisherFixture(t, "Music", "Music")}
 	execSQL(t, s.db, `DELETE FROM lpcc.orchestrator_memberships WHERE user_id=$1`, ownerB)
-	denied = request(t, s, "POST", apps, "session-b", source)
-	requireStatus(t, denied, 403)
-	if !strings.Contains(denied.Body.String(), "publisher_orchestrator_required") {
-		t.Fatal(denied.Body.String())
-	}
+	requireCode(t, request(t, s, "POST", apps, "session-b", source), 403, "publisher_orchestrator_required")
 	execSQL(t, s.db, `INSERT INTO lpcc.orchestrator_memberships(user_id,orchestrator_address) VALUES($1,$2)`, ownerB, orchB)
 	published := readPublished(t, request(t, s, "POST", apps, "session-b", source), 201)
 	revisionPath := apps + "/music/revisions/" + published.RevisionID
@@ -230,8 +222,5 @@ func TestPublisherRecoveryPreservesCatalog(t *testing.T) {
 		"mode": "immediate", "reason": "Test publisher eligibility after retirement",
 	}), "retired", 0, 0)
 	denied := request(t, s, "POST", "/api/admin/apps", "session-a", map[string]string{"source_toml": publisherFixture(t, "music", "music")})
-	requireStatus(t, denied, 403)
-	if !strings.Contains(denied.Body.String(), "publisher_orchestrator_required") {
-		t.Fatal(denied.Body.String())
-	}
+	requireCode(t, denied, 403, "publisher_orchestrator_required")
 }

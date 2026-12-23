@@ -19,21 +19,8 @@ func (s *Server) publisherMembers(ctx context.Context, userID, rawSlug string) (
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT u.id::text,COALESCE(u.email,'')`+livePublisherMembers+`
-	 AND c.slug=$1 ORDER BY u.id`, slug)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	members := []teamMember{}
-	for rows.Next() {
-		var member teamMember
-		if err := rows.Scan(&member.UserID, &member.Email); err != nil {
-			return nil, err
-		}
-		members = append(members, member)
-	}
-	return members, rows.Err()
+	return readTeamMembers(s.db.QueryContext(ctx, `SELECT u.id::text,COALESCE(u.email,'')`+livePublisherMembers+`
+	 AND c.slug=$1 ORDER BY u.id`, slug))
 }
 
 func (s *Server) listPublisherMembers(w http.ResponseWriter, r *http.Request) {
