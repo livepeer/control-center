@@ -434,6 +434,12 @@ func applyOwnerPolicy(ctx context.Context, tx *sql.Tx, node, name string, denied
 		return e
 	}
 	if !denied {
+		// The assignment was admitted when it was made and kept its resources
+		// while denied, so allowing it again does not check them, or one offline
+		// machine would keep the operator from allowing the app on all others.
+		// For apps that use GPUs, Runtime waits when the machine has lost some.
+		// Rolling Runtime back to a release without GPU apps is unsupported
+		// while any is assigned, denied or not.
 		if e = machineapps.CheckRequestedBudget(node, heads); e != nil {
 			return e
 		}

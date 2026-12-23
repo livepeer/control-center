@@ -14,9 +14,11 @@ function summary(id: string, n: number) { const { definition: _, ...rest } = rev
 type Assignment = { requested?: { desired: string; replicas?: number }; revision_id: string; digest: string; app_name: string; revision_number: number; generation: number; activation_generation: number; desired: string; replicas?: number; revision?: ReturnType<typeof revision>; start_allowed: boolean; start_after?: unknown; replacement?: unknown; failure?: string; completed_at: string | null; observed_at: null; actor_id: string; created_at: string }
 function assignment(id: string, n: number): Assignment { return { revision_id: id, digest: revision(id, n).digest, app_name: 'whoami', revision_number: n, revision: revision(id, n), generation: 1, activation_generation: 1, desired: 'present', replicas: 2, start_allowed: true, completed_at: null, observed_at: null, actor_id: owner, created_at: '2026-11-07T00:00:00Z' } }
 function absent(a: Assignment) { a.desired = 'absent'; a.start_allowed = false; delete a.revision; delete a.replicas; delete a.start_after }
-type Resources = { cpu_millicores: number; memory_bytes: number; ephemeral_storage_bytes: number }
-async function setup(page: Page, budget?: Resources | null) {
-  const state = { admin: true, assignments: [] as Assignment[], posts: [] as { method: string; path: string; body: Record<string, unknown> }[], held: [] as Route[], hold: false, gen: 0, listingReads: 0, budget }
+type Resources = { cpu_millicores: number; memory_bytes: number; ephemeral_storage_bytes: number; gpus?: number }
+type GPU = { count: number; video: boolean }
+function withGPU<T extends ReturnType<typeof revision>>(r: T, gpu?: GPU) { return gpu ? { ...r, definition: { ...r.definition, resources: { ...r.definition.resources, gpu } } } : r }
+async function setup(page: Page, budget?: Resources | null, gpu?: GPU) {
+  const state = { gpus: undefined as { usable: boolean; reason?: string } | null | undefined, admin: true, assignments: [] as Assignment[], posts: [] as { method: string; path: string; body: Record<string, unknown> }[], held: [] as Route[], hold: false, gen: 0, listingReads: 0, budget }
   await page.addInitScript(saved => {
     localStorage.setItem('sb-auth-auth-token', JSON.stringify(saved))
     const fetch = window.fetch.bind(window)
@@ -32,7 +34,7 @@ async function setup(page: Page, budget?: Resources | null) {
     if (path === '/api/machines') return route.fulfill({ json: { machines: [] } })
     if (path === '/api/admin/apps') return route.fulfill({ json: { apps: [{ name: 'whoami', head: summary(r2, 2), active_revision_count: 2 }], payment_mode: 'offchain', next_after_name: null } })
     if (path === '/api/admin/apps/whoami') return route.fulfill({ json: { revisions: [summary(r2, 2), summary(r1, 1)], next_before_revision: null } })
-    if (path.startsWith('/api/admin/apps/whoami/revisions/')) return route.fulfill({ json: revision(path.endsWith(r1) ? r1 : r2, path.endsWith(r1) ? 1 : 2) })
+    if (path.startsWith('/api/admin/apps/whoami/revisions/')) return route.fulfill({ json: withGPU(revision(path.endsWith(r1) ? r1 : r2, path.endsWith(r1) ? 1 : 2), gpu) })
     if (path === base && method === 'GET') {
       state.listingReads++
       if (state.hold) { state.held.push(route); return }
@@ -40,7 +42,7 @@ async function setup(page: Page, budget?: Resources | null) {
       const remaining = [...state.assignments].sort((a, b) => a.revision_id.localeCompare(b.revision_id)).filter(a => a.revision_id > after)
       const assignments = remaining.slice(0, 100)
       const replicas = state.assignments.reduce((n, a) => n + (a.requested ? (a.requested.desired === 'present' ? a.requested.replicas ?? 1 : 0) : a.desired === 'present' ? a.replicas ?? 1 : 0), 0)
-      const capacity = state.budget === undefined ? undefined : { budget: state.budget, requested: { cpu_millicores: 1000 * replicas, memory_bytes: 2 ** 30 * replicas, ephemeral_storage_bytes: 2 ** 31 * replicas } }
+      const capacity = state.budget === undefined ? undefined : { budget: state.budget, requested: { cpu_millicores: 1000 * replicas, memory_bytes: 2 ** 30 * replicas, ephemeral_storage_bytes: 2 ** 31 * replicas, ...gpu && replicas ? { gpus: gpu.count * replicas } : {} }, gpus: state.gpus }
       return route.fulfill({ json: { assignments, apps_generation: state.gen, published_generation: 0, next_after_revision_id: remaining.length > 100 ? assignments.at(-1)!.revision_id : null, last_config_fetch_at: null, capacity } })
     }
     if (path.startsWith(base + '/') && method !== 'GET') {
@@ -48,7 +50,7 @@ async function setup(page: Page, budget?: Resources | null) {
       const id = path.split('/')[6], old = state.assignments.find(a => a.revision_id === id)
       if (method === 'PUT') {
         if (old) { old.generation++; old.replicas = body.replicas }
-        else state.assignments.push({ ...assignment(id, id === r1 ? 1 : 2), replicas: body.replicas })
+        else state.assignments.push({ ...assignment(id, id === r1 ? 1 : 2), revision: withGPU(revision(id, id === r1 ? 1 : 2), gpu), replicas: body.replicas })
       } else if (method === 'DELETE' && old) { absent(old); old.generation++ }
       else if (method === 'POST' && old) {
         absent(old); old.generation++
@@ -259,6 +261,159 @@ test('assignment controls refuse changes that exceed the machine capacity', asyn
   await page.getByLabel(`Replicas for ${r2}`).fill('5')
   await expect(save).toBeEnabled()
   await expect(page.locator('p[role=note].error')).toHaveCount(0)
+})
+
+test('apps that use GPUs start only on GPUs the machine has', async ({ page }) => {
+  const roomy = { cpu_millicores: 64000, memory_bytes: 256 * 2 ** 30, ephemeral_storage_bytes: 500 * 2 ** 30 }
+  const state = await setup(page, { ...roomy, gpus: 3 }, { count: 1, video: true })
+  state.gpus = { usable: true }
+  const refresh = async () => { await page.getByRole('button', { name: 'Refresh assignments' }).click(); await expect(assign.or(save).first()).toBeVisible() }
+  const assign = page.getByRole('button', { name: 'Assign selected revision', exact: true }), save = page.getByRole('button', { name: 'Save replicas' })
+  await page.getByLabel('Catalog app for machine').selectOption('whoami')
+  await expect(page.getByText('Each instance uses 1 GPU, with its video encoder and decoder.')).toBeVisible()
+  await expect(page.getByText('0 of 3 GPUs.')).toBeVisible()
+  const replicas = page.getByLabel('New assignment replicas'), shortage = page.locator('#assign-shortage')
+  await replicas.fill('4')
+  await expect(shortage).toHaveText('Assigning the selected revision: not enough resources on this machine. GPUs: the assignments need 4 and the machine has 3 for apps.')
+  await expect(assign).toBeDisabled()
+
+  // Reports that do not vouch for the GPUs stop only apps that use them.
+  await replicas.fill('2')
+  for (const [gpus, budget, text] of [
+    [null, { ...roomy }, /^Assigning the selected revision: the machine has not reported its GPUs in the last two minutes/],
+    [null, null, /^Assigning the selected revision: the machine has not reported its GPUs in the last two minutes/],
+    [{ usable: false, reason: 'gpu_driver_unsupported' }, { ...roomy, gpus: 3 }, /does not support the machine's NVIDIA driver/],
+    [{ usable: false, reason: 'gpu_smoke_failed' }, { ...roomy, gpus: 0 }, /GPU smoke test failed/],
+    [{ usable: false, reason: 'gpu_driver_unknown' }, { ...roomy, gpus: 3 }, /did not report its NVIDIA driver version/],
+    [{ usable: false, reason: 'gpu_host_update_pending' }, { ...roomy, gpus: 3 }, /still has to take a host update/],
+    [{ usable: false, reason: 'gpu_new_reason' }, { ...roomy, gpus: 3 }, /gpu new reason/],
+  ] as const) {
+    state.gpus = gpus; state.budget = budget
+    await refresh(); await replicas.fill('2')
+    await expect(shortage).toHaveText(text)
+    await expect(assign).toBeDisabled()
+  }
+  state.gpus = { usable: true }; state.budget = { ...roomy, gpus: 3 }
+  await refresh(); await replicas.fill('2')
+  await expect(shortage).toHaveText('')
+  await assign.click()
+  await expect.poll(() => state.posts.length).toBe(1)
+  await expect(page.getByText('2 of 3 GPUs.')).toBeVisible()
+
+  // The machine loses two GPUs. A replacement would stop an instance that may
+  // not come back, while scaling down is what helps.
+  state.budget = { ...roomy, gpus: 1 }
+  await refresh()
+  await expect(page.getByText('This machine has fewer GPUs than its apps need.')).toBeVisible()
+  await expect(page.getByText('2 of 1 GPUs.')).toBeVisible()
+  await page.getByLabel('Catalog revision for machine').selectOption(r1)
+  await replicas.fill('2')
+  await expect(page.locator(`#replace-shortage-${r2}`)).toHaveText('Replacing revision 2: not enough resources on this machine. GPUs: the assignments need 2 and the machine has 1 for apps.')
+  await expect(page.getByRole('button', { name: 'Replace revision 2' })).toBeDisabled()
+  await page.getByLabel(`Replicas for ${r2}`).fill('3')
+  await expect(page.locator(`#replicas-shortage-${r2}`)).toHaveText(/need 3 and the machine has 1/)
+  await page.getByLabel(`Replicas for ${r2}`).fill('1')
+  await expect(page.locator(`#replicas-shortage-${r2}`)).toHaveText('')
+  await save.click()
+  await expect.poll(() => state.posts.length).toBe(2)
+  await expect(page.getByText('This machine has fewer GPUs than its apps need.')).toHaveCount(0)
+  // With enough for all, the same replacement is offered.
+  await page.getByLabel('Catalog revision for machine').selectOption(r1)
+  await replicas.fill('1')
+  await expect(page.getByRole('button', { name: 'Replace revision 2' })).toBeEnabled()
+})
+
+// A rolling replacement whose source, revision 1, still has to stop.
+function rolling(gpu?: GPU): Assignment[] {
+  const source = assignment(r1, 1), target = assignment(r2, 2)
+  absent(source); source.generation = 2
+  return [source, { ...target, revision: withGPU(revision(r2, 2), gpu), replicas: 3, replacement: { source_revision_id: r1, source_removal_generation: 2 } }]
+}
+test('scaling down a rolling replacement warns about the outage', async ({ page }) => {
+  const state = await setup(page)
+  const warning = page.getByText('It stops the previous revision before this one can take over.')
+  state.assignments = rolling()
+  await page.getByRole('button', { name: 'Refresh assignments' }).click()
+  await page.getByLabel(`Replicas for ${r2}`).fill('4')
+  // The live region is there before the warning, so it is announced.
+  await expect(page.locator(`#replicas-outage-${r2}`)).toHaveAttribute('aria-live', 'polite')
+  await expect(warning).toHaveCount(0)
+  await page.getByLabel(`Replicas for ${r2}`).fill('2')
+  await expect(warning).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Save replicas' })).toHaveAccessibleDescription(/stops the previous revision/)
+  // A source that is not listed here may still have to stop, unless the
+  // replacement is complete.
+  const [source, target] = state.assignments
+  state.assignments = [target]
+  await page.getByRole('button', { name: 'Refresh assignments' }).click()
+  await expect(page.getByText('whoami / revision 1')).toHaveCount(0)
+  await expect(warning).toBeVisible()
+  target.completed_at = '2026-12-23T00:00:00Z'
+  await page.getByRole('button', { name: 'Refresh assignments' }).click()
+  await expect(warning).toHaveCount(0)
+  target.completed_at = null
+  state.assignments = [source, target]
+  await page.getByRole('button', { name: 'Refresh assignments' }).click()
+  await expect(warning).toBeVisible()
+  // Once the source is gone, there is nothing left to stop.
+  source.completed_at = '2026-12-23T00:00:00Z'
+  await page.getByRole('button', { name: 'Refresh assignments' }).click()
+  await expect(warning).toHaveCount(0)
+})
+
+test('a stuck replacement without GPUs needs a budget to be scaled down', async ({ page }) => {
+  const state = await setup(page, null)
+  state.assignments = rolling()
+  await page.getByRole('button', { name: 'Refresh assignments' }).click()
+  const save = page.getByRole('button', { name: 'Save replicas' }), shortage = page.locator(`#replicas-shortage-${r2}`)
+  await page.getByLabel(`Replicas for ${r2}`).fill('2')
+  await expect(shortage).toHaveText(/unknown whether the fewer replicas fit/)
+  await expect(save).toBeDisabled()
+  // Other edits are left to Runtime, as before.
+  await page.getByLabel(`Replicas for ${r2}`).fill('4')
+  await expect(shortage).toHaveText('')
+  await expect(save).toBeEnabled()
+})
+
+test('a stuck replacement is scaled down only to what fits', async ({ page }) => {
+  const roomy = { cpu_millicores: 64000, memory_bytes: 256 * 2 ** 30, ephemeral_storage_bytes: 500 * 2 ** 30 }
+  const state = await setup(page, { ...roomy, gpus: 1 }, { count: 1, video: false })
+  state.gpus = { usable: true }
+  state.assignments = rolling({ count: 1, video: false })
+  const refresh = page.getByRole('button', { name: 'Refresh assignments' }), save = page.getByRole('button', { name: 'Save replicas' })
+  const replicas = page.getByLabel(`Replicas for ${r2}`), shortage = page.locator(`#replicas-shortage-${r2}`)
+  await refresh.click()
+  await replicas.fill('2')
+  await expect(shortage).toHaveText(/GPUs: the assignments need 2 and the machine has 1 for apps/)
+  await expect(save).toBeDisabled()
+  await replicas.fill('1')
+  await expect(shortage).toHaveText('')
+  await expect(save).toBeEnabled()
+  // The same goes for CPU, though the change needs less of it than before.
+  state.budget = { ...roomy, cpu_millicores: 1500, gpus: 3 }
+  await refresh.click()
+  await replicas.fill('2')
+  await expect(shortage).toHaveText(/CPU: the assignments need 2 CPU and the machine has 1.5 CPU for apps/)
+  await expect(save).toBeDisabled()
+  // Without a budget, nobody knows whether it fits.
+  state.budget = null; state.gpus = null
+  await refresh.click()
+  await expect(shortage).toHaveText(/has not reported its GPUs/)
+  await expect(save).toBeDisabled()
+  state.budget = { ...roomy, cpu_millicores: 1500, gpus: 3 }; state.gpus = { usable: true }
+  // With the source gone, scaling down stops nothing that serves.
+  state.assignments[0].completed_at = '2026-12-23T00:00:00Z'
+  await refresh.click()
+  await expect(shortage).toHaveText('')
+  await expect(save).toBeEnabled()
+})
+
+test('an API without GPU admission decides about GPU apps itself', async ({ page }) => {
+  await setup(page, { cpu_millicores: 64000, memory_bytes: 256 * 2 ** 30, ephemeral_storage_bytes: 500 * 2 ** 30, gpus: 4 }, { count: 2, video: false })
+  await page.getByLabel('Catalog app for machine').selectOption('whoami')
+  await expect(page.getByText('Each instance uses 2 GPUs.')).toBeVisible()
+  await expect(page.locator('#assign-shortage')).toHaveText('')
+  await expect(page.getByRole('button', { name: 'Assign selected revision', exact: true })).toBeEnabled()
 })
 
 test('an operator-denied assignment keeps its reservation when assigned again', async ({ page }) => {

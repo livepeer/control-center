@@ -492,6 +492,70 @@ func TestRollingReplacementFixesBrokenReplicaFirst(t *testing.T) {
 	}
 }
 
+// Control Center can end a rolling replacement that waits for GPUs by making it
+// smaller: the source is removed, and the target no longer replaces it. That
+// also helps when every replica is broken.
+func TestSmallerReplacementGoesOnWithoutLostGPUs(t *testing.T) {
+	for _, tc := range []struct {
+		replicas, left int
+		broken         bool
+	}{{3, 2, false}, {3, 2, true}, {2, 1, false}, {2, 1, true}} {
+		t.Run(fmt.Sprintf("%d to %d, broken: %v", tc.replicas, tc.left, tc.broken), func(t *testing.T) {
+			c, input, k, _, r, now := fixtureController(t)
+			set := *input.value.Payload.Intent
+			set.Entries[0].Revision.Definition.Resources.GPU = &schema.GPU{Count: 1}
+			set.Entries[0].Replicas = tc.replicas
+			testutil.Refresh(&set.Entries[0])
+			input.set(t, set)
+			k.view.Budget.GPUs = int64(tc.replicas)
+			registerApps(t, c, k)
+			for _, i := range c.Journal.View().Instances {
+				h := &health{uid: i.PodUID, ready: true, started: true, next: now.Add(24 * time.Hour)}
+				if tc.broken {
+					h.ready, h.failures = false, i.Definition.Health.Readiness.FailureThreshold
+				}
+				c.Probes.values[i.ID] = h
+			}
+			k.view.Budget.GPUs = int64(tc.left)
+			source, target := stageReplacement(t, input, tc.replicas, true)
+			running := func(revision string) int {
+				n := 0
+				for _, i := range c.Journal.View().Instances {
+					if i.Group.RevisionID == revision && i.Phase != "removed" && i.WithdrawalID == "" && i.PodUID != "" {
+						n++
+					}
+				}
+				return n
+			}
+			for range 10 {
+				tick(t, c)
+				k.apply(c)
+			}
+			waits := false
+			for _, a := range r.reports[len(r.reports)-1].Apps.Assignments {
+				waits = waits || (a.RevisionID == target.RevisionID && a.Generation == target.Generation && a.Reason == "gpu_unavailable")
+			}
+			if !waits || running(target.RevisionID) == tc.replicas {
+				t.Fatal("fixture should wait for a GPU and say so", r.reports[len(r.reports)-1].Apps.Assignments)
+			}
+
+			next := *input.value.Payload.Intent
+			next.Generation++
+			target.Generation++
+			target.Replicas, target.Replacement = tc.left, nil
+			next.Entries[1] = target
+			input.set(t, next)
+			for range 40 {
+				tick(t, c)
+				k.apply(c)
+			}
+			if old, fixed := running(source.RevisionID), running(target.RevisionID); old != 0 || fixed != tc.left {
+				t.Fatal("replacement did not finish", old, fixed, r.reports[len(r.reports)-1].Apps.Assignments)
+			}
+		})
+	}
+}
+
 // Reports from a Runtime without GPU apps carry no GPU count at all, which is
 // how Control Center tells them from a machine without GPUs.
 func TestBudgetWithoutGPUsIsLeftOut(t *testing.T) {

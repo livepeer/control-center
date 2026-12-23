@@ -14,7 +14,7 @@ import (
 	"github.com/livepeer/control-center/schema"
 )
 
-// Resources are CPU millicores and memory and ephemeral storage bytes.
+// Resources are CPU millicores, memory and ephemeral storage bytes, and GPUs.
 type Resources = contract.Resources
 
 // Limits returns one instance's resource limits. App Reconciler admits
@@ -22,7 +22,20 @@ type Resources = contract.Resources
 // quantity that cannot be read counts as unlimited.
 func Limits(d schema.DefinitionV1) Resources {
 	l := d.Resources.Limits
-	return Resources{CPU: quantity(l.CPU, "m"), Memory: quantity(l.Memory, "B"), Storage: quantity(l.EphemeralStorage, "B")}
+	r := Resources{CPU: quantity(l.CPU, "m"), Memory: quantity(l.Memory, "B"), Storage: quantity(l.EphemeralStorage, "B")}
+	if g := d.Resources.GPU; g != nil {
+		n := int64(g.Count)
+		r.GPUs = &n
+	}
+	return r
+}
+
+// GPUs returns how many GPUs r has. Resources without GPUs leave them out.
+func GPUs(r Resources) int64 {
+	if r.GPUs == nil {
+		return 0
+	}
+	return *r.GPUs
 }
 
 func quantity(value, unit string) int64 {
@@ -64,6 +77,10 @@ func Requested(heads []Version) Resources {
 		total.CPU = add(total.CPU, times(one.CPU, a.Replicas))
 		total.Memory = add(total.Memory, times(one.Memory, a.Replicas))
 		total.Storage = add(total.Storage, times(one.Storage, a.Replicas))
+		if n := times(GPUs(one), a.Replicas); n > 0 {
+			n = add(GPUs(total), n)
+			total.GPUs = &n
+		}
 	}
 	return total
 }
@@ -95,7 +112,7 @@ func Budget(ctx context.Context, q Querier, node string) (*Resources, error) {
 		return nil, err
 	}
 	var b Resources
-	if err := json.Unmarshal(raw, &b); err != nil || b.CPU < 0 || b.Memory < 0 || b.Storage < 0 {
+	if err := json.Unmarshal(raw, &b); err != nil || b.CPU < 0 || b.Memory < 0 || b.Storage < 0 || GPUs(b) < 0 {
 		return nil, nil
 	}
 	return &b, nil
@@ -110,7 +127,8 @@ type Shortage struct {
 
 // Shortages lists the resources that a change raises above the budget. A
 // total that does not grow is never refused, so a machine whose budget shrank
-// can still be scaled down or have assignments removed.
+// can still be scaled down or have assignments removed. GPUs have their own
+// check, GPUShortage.
 func Shortages(before, after, budget Resources) []Shortage {
 	var out []Shortage
 	for _, r := range []struct {
@@ -128,7 +146,21 @@ func Shortages(before, after, budget Resources) []Shortage {
 	return out
 }
 
+// GPUShortage returns the shortage when the requested total is above the
+// budget, or nil. Unlike other resources, a change that starts GPU instances is
+// refused for it also when the total does not grow: a replacement stops the old
+// instance first, and the new one could find no GPU on a machine that lost some.
+func GPUShortage(after, budget Resources) *Shortage {
+	if GPUs(after) <= GPUs(budget) {
+		return nil
+	}
+	return &Shortage{Resource: "gpu", Needed: GPUs(after), Available: GPUs(budget)}
+}
+
 func (s Shortage) String() string {
+	if s.Resource == "gpu" {
+		return fmt.Sprintf("GPUs: the assignments need %d and the machine has %d for apps.", s.Needed, s.Available)
+	}
 	name, needed, available := "Memory", bytes(s.Needed), bytes(s.Available)
 	if needed == available {
 		needed, available = strconv.FormatInt(s.Needed, 10)+" bytes", strconv.FormatInt(s.Available, 10)+" bytes"

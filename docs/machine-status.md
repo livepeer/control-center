@@ -86,7 +86,9 @@ and the GPUs that the device plugin registered with Kubernetes (`allocatable`).
 It follows what Control Center delivers: while the host reports the `gpu`
 feature, the device plugin is delivered, unless the driver is unsupported, and
 the host's record only says why GPUs are not offered. CPU apps keep running
-whatever it says. Control Center does not assign GPU apps yet (#211).
+whatever it says. Control Center assigns apps that use GPUs only while it says
+usable, and the driver is supported; see
+[GPU capacity](app-registry.md#gpu-capacity).
 
 | Shown | Meaning |
 | --- | --- |

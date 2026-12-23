@@ -107,11 +107,6 @@ func revisionForBinding(ctx context.Context, tx *sql.Tx, current *schema.Revisio
 	if r.Lifecycle.RetiredAt != nil {
 		return r, problem(409, "revision_retired", "Retired revisions cannot receive new bindings.")
 	}
-	// TODO(#211): admit GPU apps to machines with enough usable GPUs whose
-	// Runtime reports a GPU budget.
-	if r.Definition.Resources.GPU != nil {
-		return r, problem(409, "gpu_assignment_unavailable", "Apps that use GPUs cannot be assigned to machines yet.")
-	}
 	return r, nil
 }
 func (s *Server) publishRevision(ctx context.Context, tx *sql.Tx, user UserIdentity, d schema.DefinitionV1, source, expected string, create bool, b []byte) (AdminChange, error) {
