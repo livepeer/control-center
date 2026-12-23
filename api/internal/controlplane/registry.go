@@ -49,6 +49,9 @@ func registryDefinition(source, slug string, previous *schema.DefinitionV1) (sch
 		}
 	}
 	for i := range d.Apps {
+		if len(fields) == schema.MaxValidationFields {
+			break
+		}
 		app := &d.Apps[i]
 		field := "apps[" + strconv.Itoa(i) + "].name"
 		key := strings.ToLower(app.Name)
@@ -126,18 +129,22 @@ func (s *Server) validateApp(w http.ResponseWriter, r *http.Request, user UserId
 	s.respondRegistry(w, result, err)
 }
 
-func (s *Server) priorDefinition(ctx context.Context, name, revision string) (*schema.DefinitionV1, error) {
+func (s *Server) priorDefinition(ctx context.Context, name, revision string, requireHead bool) (*schema.DefinitionV1, error) {
 	if name == "" {
 		return nil, nil
 	}
 	var canonical []byte
-	err := s.db.QueryRowContext(ctx, `SELECT r.canonical FROM lpcc.app_revisions r JOIN lpcc.apps a ON a.name=r.app_name
-	 WHERE a.name=lower($1 COLLATE "C") AND r.revision_id=COALESCE(NULLIF($2,'')::uuid,a.head_revision_id)`, name, revision).Scan(&canonical)
+	err := s.db.QueryRowContext(ctx, `SELECT r.canonical FROM lpcc.apps a LEFT JOIN lpcc.app_revisions r ON r.app_name=a.name
+	 AND r.revision_id=COALESCE(NULLIF($2,'')::uuid,a.head_revision_id) AND (NOT $3 OR r.revision_id=a.head_revision_id)
+	 WHERE a.name=lower($1 COLLATE "C")`, name, revision, requireHead).Scan(&canonical)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
+		return nil, problem(404, "app_not_found", "App not found.")
 	}
 	if err != nil {
 		return nil, err
+	}
+	if canonical == nil {
+		return nil, staleRegistryHead()
 	}
 	d, err := schema.DecodeCanonical(canonical)
 	return &d, err
@@ -150,19 +157,8 @@ func (s *Server) validateRegistryDefinition(ctx context.Context, source, slug, n
 			return nil, problem(400, "invalid_precondition", "Provide the workload name and expected_head_revision_id.")
 		}
 		expected = id.String()
-		var head string
-		err = s.db.QueryRowContext(ctx, `SELECT head_revision_id::text FROM lpcc.apps WHERE name=lower($1 COLLATE "C")`, name).Scan(&head)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, problem(404, "app_not_found", "App not found.")
-		}
-		if err != nil {
-			return nil, err
-		}
-		if head != expected {
-			return nil, staleRegistryHead()
-		}
 	}
-	previous, err := s.priorDefinition(ctx, name, expected)
+	previous, err := s.priorDefinition(ctx, name, expected, true)
 	if err != nil {
 		return nil, err
 	}
@@ -224,7 +220,7 @@ func (s *Server) prepareRegistryPublication(ctx context.Context, slug, name, sou
 		}
 		expected = parsed.String()
 	}
-	previous, err := s.priorDefinition(ctx, name, expected)
+	previous, err := s.priorDefinition(ctx, name, expected, false)
 	if err != nil {
 		return nil, err
 	}

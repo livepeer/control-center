@@ -75,7 +75,7 @@ Catalog prices stay generic and immutable. Assignment and registration check com
 
 Publishing requires membership in an active orchestrator, including for administrators.
 
-1. Sign in as an administrator, open **Administration → App catalog**, and select **Create app**. Choose a catalog slug. The default is `control-center`.
+1. Sign in as an administrator, open **Administration → App catalog**, and select **Create app**. Choose the slug of an existing catalog you can publish to. The default is `control-center`.
 2. Paste TOML, select **Validate definition**, fix field errors, review normalized output, and select **Publish definition**.
 3. For updates, select the app and choose **Publish new revision** (refresh base and revalidate on conflicts).
 

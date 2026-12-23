@@ -160,7 +160,7 @@ func validateSemantics(d DefinitionV1) error {
 		check(validName && !names[app.Name], p+".name", "Use a unique public app name without traversal or controls.")
 		duplicate, overlaps := paths.add(app.Path + "/")
 		check(absolute(app.Path) && app.Path != "/" && !strings.ContainsAny(app.Path, "%?#\\") && !duplicate, p+".path", "Use a unique canonical backend prefix.")
-		for range min(overlaps, maxValidationFields-len(e.Fields)) {
+		for range min(overlaps, MaxValidationFields-len(e.Fields)) {
 			e.add(p+".path", "App prefixes cannot overlap.")
 		}
 		names[app.Name] = true

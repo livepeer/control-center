@@ -320,10 +320,11 @@ func addUserTool[In any](s *Server, server *mcp.Server, name, description string
 		if !errors.As(err, &expected) {
 			s.logLimited("MCP tool failed", "mcp.tool", user, err)
 		}
-		message := p.reason + ": " + p.message
+		var message strings.Builder
+		message.WriteString(p.reason + ": " + p.message)
 		for _, field := range p.fields {
-			message += "\n" + field.Path + ": " + field.Message
+			message.WriteString("\n" + field.Path + ": " + field.Message)
 		}
-		return nil, nil, errors.New(message)
+		return nil, nil, errors.New(message.String())
 	})
 }

@@ -46,23 +46,31 @@ export function TeamMembers({ session, team, path, authorityFailure, changed }: 
   const [expires, setExpires] = useState('')
   const [copied, setCopied] = useState(false)
   const active = useRef<AbortController | null>(null)
+  useEffect(() => {
+    const controller = new AbortController()
+    active.current = controller
+    setBusy(false)
+    return () => controller.abort()
+  }, [path, session.user.id])
+
+  const latestSession = useRef(session)
+  latestSession.current = session
   const latestRead = useRef(0)
   const refresh = useCallback(async (signal: AbortSignal) => {
     const generation = ++latestRead.current
     try {
-      const result = await api<{ members: Member[] }>(session, `${path}/members`, { signal })
+      const result = await api<{ members: Member[] }>(latestSession.current, `${path}/members`, { signal })
       if (!signal.aborted && generation === latestRead.current) { setMembers(result.members); setProblem('') }
     } catch (error) {
       if (!signal.aborted && generation === latestRead.current) { setProblem(error instanceof Error ? error.message : 'Could not load members.'); authorityFailure(error) }
     }
-  }, [session.access_token, path, authorityFailure])
+  }, [path, authorityFailure])
   useEffect(() => {
-    const controller = new AbortController(); active.current = controller
-    setBusy(false)
+    const controller = new AbortController()
     const load = () => { if (open) void refresh(controller.signal) }
     load(); window.addEventListener('focus', load)
     return () => { controller.abort(); window.removeEventListener('focus', load) }
-  }, [open, refresh])
+  }, [open, refresh, session.access_token, session.user.id])
   const invite = async () => {
     const signal = active.current!.signal
     setBusy(true); setProblem(''); setCopied(false)

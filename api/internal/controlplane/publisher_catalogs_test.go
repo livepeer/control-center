@@ -335,6 +335,14 @@ func TestPublisherMigrationCatalogsExistingWorkloads(t *testing.T) {
 	}
 	requireStatus(t, request(t, s, "POST", validate, "session-a", updated), 409)
 	bareSource := strings.Replace(bare.source, `app_version = "1"`, `app_version = "2"`, 1)
+	for _, endpoint := range []string{"validate", "revisions"} {
+		got := request(t, s, "POST", "/api/admin/apps/control-center%2Fwhoami/"+endpoint, "session-a",
+			map[string]string{"source_toml": bareSource, "expected_head_revision_id": current.id})
+		requireStatus(t, got, 409)
+		if !strings.Contains(got.Body.String(), "stale_head") {
+			t.Fatal(got.Body.String())
+		}
+	}
 	bareRevision := readPublished(t, request(t, s, "POST", "/api/admin/apps/control-center%2Fwhoami/revisions", "session-a",
 		map[string]string{"source_toml": bareSource, "expected_head_revision_id": bare.id}), 201)
 	if len(bareRevision.Definition.Apps) != 0 || bareRevision.Definition.Name != "whoami" {
@@ -357,6 +365,18 @@ func TestPublisherMigrationCatalogsExistingWorkloads(t *testing.T) {
 		t.Fatalf("catalog-changing rollback returned %v", err)
 	}
 	requireStatus(t, request(t, s, "GET", "/api/admin/apps/control-center%2Fmixed", "session-a", nil), 200)
+}
+
+func TestRegistryBoundsCatalogValidationErrors(t *testing.T) {
+	var source strings.Builder
+	source.WriteString(publisherFixture(t, "music", "music"))
+	for i := range schema.MaxValidationFields + 2 {
+		fmt.Fprintf(&source, "\n[[apps]]\nname = \"other/music-%d\"\npath = \"/other-%d\"\n", i, i)
+	}
+	_, _, err := registryDefinition(source.String(), "acme", nil)
+	if got := errorDetails(err); got.reason != "invalid_definition" || len(got.fields) != schema.MaxValidationFields {
+		t.Fatalf("catalog validation returned %s with %d fields", got.reason, len(got.fields))
+	}
 }
 
 func TestRegistryRetainsExactPublicAppSpelling(t *testing.T) {

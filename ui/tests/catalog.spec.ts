@@ -124,6 +124,7 @@ test('a publisher member joins from a link, shares an invitation, and leaves', a
   const joined = { catalog_id: revisionId, slug: 'shared' }
   const first = { catalog_id: id, slug: 'first' }
   let left = false
+  let invite: Route | undefined
   await page.route('**/api/**', route => {
     const path = new URL(route.request().url()).pathname
     if (path === '/api/config') return route.fallback()
@@ -135,7 +136,7 @@ test('a publisher member joins from a link, shares an invitation, and leaves', a
     if (path === base + '/shared/members') return route.fulfill({ json: { members: [
       { user_id: id, email: 'a@example.invalid' }, { user_id: revisionId, email: 'b@example.invalid' },
     ] } })
-    if (path === base + '/shared/invitations') return route.fulfill({ json: { token: 'new-token', expires_at: '2026-12-23T00:00:00Z' } })
+    if (path === base + '/shared/invitations') { invite = route; return }
     if (path === base + '/shared/members/' + id && route.request().method() === 'DELETE') {
       left = true
       return route.fulfill({ status: 204 })
@@ -152,12 +153,34 @@ test('a publisher member joins from a link, shares an invitation, and leaves', a
   await page.getByText('Members', { exact: true }).click()
   await expect(page.getByText('b@example.invalid')).toBeVisible()
   await page.getByRole('button', { name: 'Create invitation link' }).click()
+  await expect.poll(() => !!invite).toBe(true)
+  const refreshed = page.waitForResponse(response => response.url().endsWith('/shared/members') && response.request().headers().authorization?.endsWith('.renewed'))
+  await authenticate(page, session('renewed'))
+  await refreshed
+  await invite!.fulfill({ json: { token: 'new-token', expires_at: '2026-12-23T00:00:00Z' } })
   await expect(page.getByLabel('Invitation link', { exact: true })).toHaveValue(/\/publisher\/invite#token=new-token$/)
   page.once('dialog', dialog => dialog.accept())
   await page.getByRole('button', { name: 'Leave publisher' }).click()
   await expect(page.getByLabel('Active catalog')).toHaveValue('first')
   await expect(page.getByRole('option', { name: 'shared' })).toHaveCount(0)
   expect(left).toBe(true)
+})
+
+test('an explicit orchestrator invitation takes precedence over a saved publisher invitation', async ({ page }) => {
+  await authenticatePublisher(page)
+  await page.addInitScript(() => sessionStorage.setItem('lpcc-pending-publisher-invitation', 'saved-publisher'))
+  await page.route('**/api/**', route => {
+    const path = new URL(route.request().url()).pathname
+    if (path === '/api/config') return route.fallback()
+    if (path === '/api/orchestrator-invitations/preview') {
+      return route.fulfill({ json: { address: '0x1111111111111111111111111111111111111111', expires_at: '2026-12-23T00:00:00Z' } })
+    }
+    return route.fulfill({ json: { orchestrators: [], catalogs: [] } })
+  })
+  await page.goto('/invite#token=join-orchestrator')
+  await expect(page.getByRole('heading', { name: 'Join an orchestrator' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Accept invitation' })).toBeVisible()
+  expect(await page.evaluate(() => sessionStorage.getItem('lpcc-pending-publisher-invitation'))).toBe('saved-publisher')
 })
 
 test('an administrator can restore membership to an empty publisher', async ({ page }) => {

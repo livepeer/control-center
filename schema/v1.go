@@ -126,11 +126,11 @@ type ValidationError struct {
 	Fields []FieldError `json:"fields"`
 }
 
-const maxValidationFields = 32
+const MaxValidationFields = 32
 
 func (e *ValidationError) Error() string { return "invalid app definition" }
 func (e *ValidationError) add(path, message string) {
-	if len(e.Fields) < maxValidationFields {
+	if len(e.Fields) < MaxValidationFields {
 		e.Fields = append(e.Fields, FieldError{path, "invalid_field", message})
 	}
 }

@@ -280,7 +280,9 @@ function Dashboard({ client, session, invitation, dismissInvitation, publisherIn
   const adminOrchestrators = window.location.pathname === adminOrchestratorsPath
   const retirementPage = adminOrchestrators || window.location.pathname === retiredOrchestratorsPath
   const blocklistPage = window.location.pathname === orchestratorBlocklistPath
-  const publisherPage = publisherInvitation || [publisherPagePath, publisherInvitePath].includes(window.location.pathname)
+  const path = window.location.pathname
+  const publisherPage = path === publisherPagePath || path === publisherInvitePath ||
+    (path === '/' && !invitation && !!publisherInvitation)
   async function logout() {
     const { error } = await client.auth.signOut()
     if (error) setLogoutProblem(error.message)
