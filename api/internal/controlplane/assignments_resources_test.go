@@ -240,6 +240,19 @@ func TestGPUAdmissionNeedsUsableGPUs(t *testing.T) {
 		}, "gpu_unusable", new(false), machineconfig.GPUReasonDriverUnsupported},
 		{"unknown driver", func(t *testing.T, s *Server, c map[string]string) { reportGPUs(t, s, c, 1, "") }, "gpu_unusable", new(false), gpuDriverUnknown},
 		{"no GPU allocatable", func(t *testing.T, s *Server, c map[string]string) { reportGPUs(t, s, c, 0, listed) }, "gpu_unusable", new(false), machineconfig.GPUReasonNoneAllocatable},
+		// The host withdrew GPU support, and the device plugin is about to go.
+		{"support withdrawn", func(t *testing.T, s *Server, c map[string]string) {
+			reportGPUs(t, s, c, 2, listed)
+			execSQL(t, s.db, `UPDATE lpcc.machine_reports SET report=jsonb_set(jsonb_set(report-'gpu_support','{software,1,version}','"0"'),'{gpus,devices}','[]') WHERE node_id=$1 AND component='runtime'`, c["node_id"])
+		}, "gpu_unusable", new(false), machineconfig.GPUReasonSupportOff},
+		// The runner's budget still counts a GPU that Runtime's report has lost.
+		{"reports that disagree", func(t *testing.T, s *Server, c map[string]string) {
+			reportGPUs(t, s, c, 2, listed)
+			execSQL(t, s.db, `UPDATE lpcc.machine_reports SET report=jsonb_set(report,'{gpu_support,allocatable}','1') WHERE node_id=$1 AND component='runtime'`, c["node_id"])
+			if l := listCapacity(t, s, c); *l.Capacity.Budget.GPUs != 1 {
+				t.Fatal("listed GPUs", *l.Capacity.Budget.GPUs)
+			}
+		}, "insufficient_resources", new(true), ""},
 		{"too few GPUs", func(t *testing.T, s *Server, c map[string]string) { reportGPUs(t, s, c, 1, listed) }, "insufficient_resources", new(true), ""},
 		{"no GPUs at all", func(t *testing.T, s *Server, c map[string]string) {
 			reportGPUs(t, s, c, 0, listed)

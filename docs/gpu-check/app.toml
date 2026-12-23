@@ -2,8 +2,8 @@
 # isolation, discovery and calls. It needs no image of its own: the driver's CUDA
 # library comes from the machine, and the server below calls it with ctypes.
 #
-#   GET  /health  200 once CUDA can use the GPU
-#   POST /run     fills 256 MiB of GPU memory, reads it back and reports the GPU
+#   GET  /health  200 while CUDA can use the GPU
+#   POST /run     fills 64 MiB of GPU memory, reads it back and reports the GPU
 #
 # See "Check a GPU machine" in docs/app-registry.md.
 name = "gpu-check"
@@ -16,10 +16,12 @@ image = "python@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7
 platform = "linux/amd64"
 user = "65532:65532"
 entrypoint = ["python3", "-u", "-c", '''
-import ctypes, json, sys, time
-from http.server import BaseHTTPRequestHandler, HTTPServer
+import ctypes, json, sys, threading, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-SIZE = 256 << 20
+SIZE = 64 << 20
+LIMIT = 30  # seconds a run may take
+LOCK, since = threading.Lock(), [0.0]
 c = ctypes
 try:
     cuda = c.CDLL("libcuda.so.1")
@@ -51,6 +53,7 @@ print("using", GPU)
 
 
 def run():
+    call("cuCtxSetCurrent", ctx)  # each request has its own thread
     start, ptr = time.monotonic(), c.c_uint64()
     call("cuMemAlloc_v2", c.byref(ptr), c.c_size_t(SIZE))
     try:
@@ -65,6 +68,8 @@ def run():
 
 
 class Handler(BaseHTTPRequestHandler):
+    timeout = 10  # for clients that stop sending
+
     def reply(self, code, body):
         data = json.dumps(body).encode()
         self.send_response(code)
@@ -74,23 +79,34 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
-        self.reply(*((200, {"ok": True}) if self.path == "/health" else (404, {"error": "not found"})))
+        if self.path != "/health":
+            return self.reply(404, {"error": "not found"})
+        # A GPU that hangs never lets the run end.
+        ok = not since[0] or time.monotonic() - since[0] < LIMIT
+        self.reply(200 if ok else 503, {"ok": ok})
 
     def do_POST(self):
+        # Unread, a body would reset the connection before the client has the reply.
         self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 1 << 20))
         if self.path != "/run":
             return self.reply(404, {"error": "not found"})
+        if not LOCK.acquire(timeout=LIMIT):
+            return self.reply(503, {"ok": False, "error": "the GPU does not finish an earlier run"})
         try:
-            self.reply(200, run())
+            since[0] = time.monotonic()
+            reply = 200, run()
         except RuntimeError as e:
-            self.reply(500, {"ok": False, "error": str(e)})
+            reply = 500, {"ok": False, "error": str(e)}
+        finally:
+            since[0] = 0.0
+            LOCK.release()
+        self.reply(*reply)
 
     def log_message(self, *args):
         pass
 
 
-# One thread: a CUDA context belongs to the thread that made it.
-HTTPServer(("", 8080), Handler).serve_forever()
+ThreadingHTTPServer(("", 8080), Handler).serve_forever()
 ''']
 
 [resources.limits]

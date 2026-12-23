@@ -128,9 +128,11 @@ Starting instances that use GPUs needs a machine that reported all of this in th
 
 A machine can lose GPUs later. Running apps keep the GPUs they have, and an app that cannot get one waits as `gpu_unavailable`. Healthy instances are then not restarted for a changed secret or a rolling replacement. **Manage apps** says that the machine has too few GPUs. Scale down or remove apps that use GPUs until the rest fit, which is always possible, or restore the GPU.
 
+Do not roll the Runtime image back to a release that cannot run GPU apps while any is assigned, also one that an operator denied. That Runtime cannot read them, and stops applying any app change.
+
 ### Check a GPU machine
 
-[`gpu-check/app.toml`](gpu-check/app.toml) is a small app that uses one GPU. It runs on the public Python image, so there is nothing to build. Publish it, assign it to the machine, and call `POST /run` on it like any other app. It fills 256 MiB of GPU memory, reads it back, and returns the GPU's name, UUID and memory. It is ready only once CUDA can use the GPU. It does not test video encoding.
+[`gpu-check/app.toml`](gpu-check/app.toml) is a small app that uses one GPU. It runs on the public Python image, so there is nothing to build. Publish it, assign it to the machine, and call `POST /run` on it like any other app. It fills 64 MiB of GPU memory, reads it back, and returns the GPU's name, UUID and memory. It is ready only once CUDA can use the GPU. It does not test video encoding.
 
 ### Replace a revision
 
@@ -138,7 +140,7 @@ A machine can lose GPUs later. Running apps keep the GPUs they have, and an app 
 
 - Matching replica limits above one roll within the shared limit. Each successor must be ready and registered before the next source is withdrawn. Target failure pauses replacement.
 - A limit of one or differing limits requires source cleanup first.
-- Rolling cleanup blocks adding replicas and replacement chains. Replicas can be reduced, such as on a machine that has too little left for all of them. One replica cannot roll, so reducing to one stops the source at once, and is refused while the machine has room for two. A blocked sequential target cannot be replaced. Removing the target continues source removal. Wait for cleanup acknowledgement before reassigning a removed revision.
+- Rolling cleanup blocks adding replicas and replacement chains. Replicas can be reduced, such as on a machine that has too little left for all of them. The last ready instance stays until another is ready. One replica cannot roll, so reducing to one stops the source at once, and is refused while the machine has room for two. A blocked sequential target cannot be replaced. Removing the target continues source removal. Wait for cleanup acknowledgement before reassigning a removed revision.
 
 - Equal replica limits `> 1` roll within that combined limit, waiting for each successor to become ready and registered before withdrawing another source and pausing on target failure.
 - Limit `1` or differing limits complete source cleanup first.

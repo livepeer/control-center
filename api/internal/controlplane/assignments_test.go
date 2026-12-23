@@ -15,6 +15,7 @@ import (
 	"github.com/livepeer/control-center/api/internal/controlplane/machineapps"
 	"github.com/livepeer/control-center/api/internal/controlplane/machineconfig"
 	"github.com/livepeer/control-center/runtime/contract"
+	"github.com/livepeer/control-center/runtime/gvisor"
 	"github.com/livepeer/control-center/schema"
 )
 
@@ -777,6 +778,30 @@ func TestScaleDownDuringRollingReplacement(t *testing.T) {
 		}
 		requireStatus(t, appReport(t, s, c, findApp(t, set, old.RevisionID), digest, "removed"), 200)
 		requireStatus(t, putApp(t, s, c, next, 1, 1), 200)
+	})
+	// Two of the new revision fit, but the first has no room beside what is left
+	// of the source, which stays until then.
+	t.Run("to one beside a larger source", func(t *testing.T) {
+		s := newTestServer(t)
+		adminA(t, s)
+		c := enroll(t, s, ownerA, strings.Repeat("d", 64))
+		large := publishAssignmentRevision(t, s, strings.Replace(registryFixture(t), "cpu = 1\n", "cpu = 2\n", 1), "")
+		requireStatus(t, putApp(t, s, c, large, 0, 3), 202)
+		next := publishAssignmentRevision(t, s, registryFixture(t), large.RevisionID)
+		requireStatus(t, request(t, s, "POST", appPath(c, large)+"/replace", "session-a", map[string]any{"expected_generation": 1, "target": map[string]any{"revision_id": next.RevisionID, "digest": next.Digest, "expected_generation": 0, "replicas": 3}}), 202)
+		reportBudget(t, s, c, &contract.Resources{CPU: 3000, Memory: 64 << 30, Storage: 100 << 30})
+		requireCode(t, putApp(t, s, c, next, 1, 1), 409, "replacement_blocked")
+		reportBudget(t, s, c, &contract.Resources{CPU: 2999, Memory: 64 << 30, Storage: 100 << 30})
+		requireStatus(t, putApp(t, s, c, next, 1, 1), 202)
+	})
+	// Another app's missing GPU is no reason to stop a CPU app's source.
+	t.Run("to one beside an app without its GPU", func(t *testing.T) {
+		s, c, _, next, _ := setup(t)
+		listed := gvisor.NVIDIADrivers()[0]
+		reportGPUs(t, s, c, 1, listed)
+		requireStatus(t, putApp(t, s, c, publishGPU(t, s, "gpu", 1, ""), 0, 1), 202)
+		reportGPUs(t, s, c, 0, listed)
+		requireCode(t, putApp(t, s, c, next, 1, 1), 409, "replacement_blocked")
 	})
 }
 

@@ -570,6 +570,126 @@ func TestScalingDownFreesReplacementHeldForGPUs(t *testing.T) {
 	}
 }
 
+// After scaling down, instances too many stop even when the new revision is not
+// ready: one at a time, broken ones first, and never the last that serves.
+func TestScaledDownReplacementStopsExcessSource(t *testing.T) {
+	const source = "33333333-3333-4333-8333-333333333333"
+	for _, tc := range []struct {
+		name string
+		// Each instance's state, by slot.
+		sources, targets []string
+		// The sources that stop, in order, when nothing else changes.
+		stops []string
+	}{
+		{"one too many", []string{"ready", "ready"}, []string{"starting"}, []string{"source 1"}},
+		{"new revision fails", []string{"ready", "ready"}, []string{"broken", "broken"}, []string{"source 1"}},
+		{"broken source first", []string{"broken", "ready"}, []string{"broken"}, []string{"source 0"}},
+		{"starting source first", []string{"starting", "ready"}, []string{"broken"}, []string{"source 0"}},
+		// Healthy, but callers cannot reach it.
+		{"unregistered source first", []string{"unregistered", "ready"}, []string{"starting"}, []string{"source 0"}},
+		{"only one source serves", []string{"broken", "ready", "unregistered"}, nil, []string{"source 0", "source 2"}},
+		// These stop by themselves, and do not count until then.
+		{"source with a lost Pod", []string{"lost", "ready"}, []string{"starting"}, nil},
+		{"draining target", []string{"ready", "ready"}, []string{"draining"}, nil},
+		{"target with a lost Pod", []string{"ready", "ready"}, []string{"lost"}, nil},
+		{"ready target beyond the replicas", []string{"ready"}, []string{"broken", "broken", "ready"}, nil},
+		// Node's first observations report every instance as not ready.
+		{"just restarted", []string{"unregistered", "broken"}, []string{"broken", "broken"}, []string{"source 1"}},
+		{"target slot beyond the replicas", []string{"ready"}, []string{"starting", "", "ready"}, nil},
+		{"only broken sources", []string{"broken", "broken"}, []string{"broken", "broken"}, []string{"source 1", "source 0"}},
+		{"last ready source of three", []string{"broken", "ready", "broken"}, []string{"broken", "broken"}, []string{"source 2", "source 0"}},
+		// Nobody serves, so there is nothing to protect.
+		{"only starting sources", []string{"starting", "starting"}, []string{"broken"}, []string{"source 1"}},
+		{"only unregistered sources", []string{"unregistered", "unregistered"}, []string{"broken"}, []string{"source 1"}},
+		// App Reconciler just started.
+		{"unknown states", []string{"unknown", "unknown", "unknown"}, nil, nil},
+		{"unknown states beside a broken one", []string{"broken", "unknown"}, []string{"unknown"}, []string{"source 0"}},
+		// Without one too many, the replacement rolls on.
+		{"no successor yet", []string{"ready", "ready", "ready"}, nil, []string{"source 2", "source 1"}},
+		{"new revision works", []string{"ready", "ready"}, []string{"ready", "ready"}, []string{"source 1", "source 0"}},
+		{"one of the new revision works", []string{"ready"}, []string{"ready", "broken"}, []string{"source 0"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Now()
+			target := testutil.Assignment(t).Entries[0]
+			target.Replicas = 2
+			target.Replacement = &schema.AppReplacement{RevisionID: source, ActivationGeneration: 1, Generation: 2, Replicas: 2}
+			s := initialState()
+			s.AssignmentReasons = map[string]string{}
+			s.Payload.Intent = &schema.AppAssignmentSetV1{Entries: []schema.AppAssignment{target}}
+			// Without an observation from Node since App Reconciler started.
+			c := &Controller{Probes: NewProbes()}
+			view := View{Pods: map[string]Pod{}}
+			if !strings.Contains(tc.name, "unknown") {
+				c.proofs, c.observedSince = map[string]proof{}, now.Add(-time.Minute)
+			}
+			if tc.name == "just restarted" {
+				c.observedSince = now.Add(time.Second - time.Minute)
+			}
+			for kind, works := range map[string][]string{"source": tc.sources, "target": tc.targets} {
+				for slot, state := range works {
+					if state == "" {
+						continue
+					}
+					i := &Instance{ID: fmt.Sprint(kind, " ", slot), PodUID: "pod", Phase: "running", CreatedAt: now, Definition: target.Revision.Definition}
+					i.Name, i.Group.Slot, i.Group.RevisionID, i.Group.ActivationGeneration = i.ID, slot, source, 1
+					if kind == "target" {
+						i.Group.RevisionID, i.Group.ActivationGeneration = target.RevisionID, target.ActivationGeneration
+					}
+					s.Instances[i.ID], view.Pods[i.Name] = i, Pod{UID: "pod", Phase: "Running"}
+					h := &health{uid: "pod", observedAt: now}
+					switch state {
+					case "ready":
+						h.ready, h.started = true, true
+						c.proofs[i.ID] = proof{PodUID: "pod", Observation: Observation{At: now, TTL: time.Minute}, App: AppObservation{Status: "ready"}}
+					case "broken":
+						h.started, h.failures = true, i.Definition.Health.Readiness.FailureThreshold
+					case "starting":
+						h.failures = i.Definition.Health.Readiness.FailureThreshold
+					case "unregistered":
+						h.ready, h.started = true, true
+					case "lost", "draining":
+						h.ready, h.started = true, true
+						c.proofs[i.ID] = proof{PodUID: "pod", Observation: Observation{At: now, TTL: time.Minute}, App: AppObservation{Status: "ready"}}
+						if state == "lost" {
+							i.Reason = "process_lost"
+						} else {
+							i.WithdrawalID = "withdrawn"
+						}
+					case "unknown":
+						continue
+					}
+					c.Probes.values[i.ID] = h
+				}
+			}
+			stopping := func() []string {
+				var ids []string
+				for id, i := range s.Instances {
+					if i.Group.RevisionID == source && i.WithdrawalID == "" && !retainRolling(&s, i, c, now, view) {
+						ids = append(ids, id)
+					}
+				}
+				return ids
+			}
+			for _, want := range tc.stops {
+				if got := stopping(); len(got) != 1 || got[0] != want {
+					t.Fatalf("stops %q, want %q", got, want)
+				}
+				i := s.Instances[want]
+				i.WithdrawalID = "withdrawn"
+				if got := stopping(); len(got) != 0 {
+					t.Fatalf("%q stops while %q drains", got, want)
+				}
+				i.Phase, i.RegistrationGone = "removed", true
+				delete(view.Pods, i.Name)
+			}
+			if got := stopping(); len(got) != 0 {
+				t.Fatalf("%q stops too", got)
+			}
+		})
+	}
+}
+
 // Reports from a Runtime without GPU apps carry no GPU count at all, which is
 // how Control Center tells them from a machine without GPUs.
 func TestBudgetWithoutGPUsIsLeftOut(t *testing.T) {

@@ -60,6 +60,19 @@ func times(a int64, n int) int64 {
 	return a * int64(n)
 }
 
+// Sum adds resources up.
+func Sum(all ...Resources) Resources {
+	var total Resources
+	for _, r := range all {
+		total.CPU, total.Memory, total.Storage = add(total.CPU, r.CPU), add(total.Memory, r.Memory), add(total.Storage, r.Storage)
+		if n := GPUs(r); n > 0 {
+			n = add(GPUs(total), n)
+			total.GPUs = &n
+		}
+	}
+	return total
+}
+
 // Requested sums the limits of every replica of the present assignments,
 // choosing each head's entry as CheckRequestedBudget does, so work masked by
 // policy keeps its reservation.
@@ -74,13 +87,8 @@ func Requested(heads []Version) Resources {
 			continue
 		}
 		one := Limits(a.Revision.Definition)
-		total.CPU = add(total.CPU, times(one.CPU, a.Replicas))
-		total.Memory = add(total.Memory, times(one.Memory, a.Replicas))
-		total.Storage = add(total.Storage, times(one.Storage, a.Replicas))
-		if n := times(GPUs(one), a.Replicas); n > 0 {
-			n = add(GPUs(total), n)
-			total.GPUs = &n
-		}
+		gpus := times(GPUs(one), a.Replicas)
+		total = Sum(total, Resources{CPU: times(one.CPU, a.Replicas), Memory: times(one.Memory, a.Replicas), Storage: times(one.Storage, a.Replicas), GPUs: &gpus})
 	}
 	return total
 }

@@ -19,6 +19,7 @@ APP = Path(__file__).resolve().parents[2] / 'docs/gpu-check/app.toml'
 CUDA = r'''
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 int cuInit(unsigned flags) { return getenv("NO_DEVICE") ? 100 : 0; }
 int cuGetErrorName(int code, const char **out) { *out = code == 2 ? "CUDA_ERROR_OUT_OF_MEMORY" : "CUDA_ERROR_NO_DEVICE"; return 0; }
 int cuDeviceGetCount(int *n) { *n = 1; return 0; }
@@ -27,9 +28,10 @@ int cuDeviceGetName(char *name, int size, int dev) { strncpy(name, "NVIDIA L4", 
 int cuDeviceGetUuid_v2(unsigned char *uuid, int dev) { for (int i = 0; i < 16; i++) uuid[i] = i; return 0; }
 int cuDeviceTotalMem_v2(size_t *n, int dev) { *n = (size_t)22 << 30; return 0; }
 int cuCtxCreate_v2(void **ctx, unsigned flags, int dev) { *ctx = ctx; return 0; }
+int cuCtxSetCurrent(void *ctx) { return 0; }
 int cuMemAlloc_v2(unsigned long long *p, size_t n) { if (getenv("FAIL_ALLOC")) return 2; *p = (unsigned long long)malloc(n); return 0; }
 int cuMemFree_v2(unsigned long long p) { free((void *)p); return 0; }
-int cuMemsetD8_v2(unsigned long long p, unsigned char v, size_t n) { memset((void *)p, v, n); return 0; }
+int cuMemsetD8_v2(unsigned long long p, unsigned char v, size_t n) { if (getenv("HANG")) sleep(60); memset((void *)p, v, n); return 0; }
 int cuMemcpyDtoH_v2(void *out, unsigned long long p, size_t n) { memcpy(out, (void *)p, n); if (getenv("CORRUPT")) ((char *)out)[n - 1] = 0; return 0; }
 '''
 
@@ -50,13 +52,15 @@ class GPUCheckApp(unittest.TestCase):
         source.write_text(CUDA)
         subprocess.run([compiler, '-shared', '-fPIC', '-o', str(cls.library / 'libcuda.so.1'), str(source)], check=True)
 
-    def start(self, library=None, **env):
+    def start(self, library=None, limit=30, **env):
         with socket.socket() as s:
             s.bind(('127.0.0.1', 0))
             port = s.getsockname()[1]
-        listen = 'HTTPServer(("", %d)' % self.port
+        listen = 'ThreadingHTTPServer(("", %d)' % self.port
         self.assertEqual(self.code.count(listen), 1)
-        code = self.code.replace(listen, 'HTTPServer(("127.0.0.1", %d)' % port)
+        code = self.code.replace(listen, 'ThreadingHTTPServer(("127.0.0.1", %d)' % port)
+        self.assertEqual(code.count('LIMIT = 30 '), 1)
+        code = code.replace('LIMIT = 30 ', 'LIMIT = %d ' % limit)
         env = {'PATH': os.environ['PATH'], 'LD_LIBRARY_PATH': str(library or self.library), **env}
         self.assertEqual(self.command, ['python3', '-u', '-c'])
         process = subprocess.Popen([sys.executable, *self.command[1:], code], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -87,12 +91,33 @@ class GPUCheckApp(unittest.TestCase):
         self.assertEqual(self.wait(process, url), (200, {'ok': True}))
         for _ in range(2):
             status, result = self.call(url + '/run', 'POST', b'{}')
-            self.assertEqual((status, result.pop('ok'), result.pop('bytes')), (200, True, 256 << 20))
+            self.assertEqual((status, result.pop('ok'), result.pop('bytes')), (200, True, 64 << 20))
             self.assertGreater(result.pop('ms'), 0)
             self.assertEqual(result, {'gpu': {'devices': 1, 'name': 'NVIDIA L4', 'memory_mib': 22528,
                                               'uuid': 'GPU-00010203-0405-0607-0809-0a0b0c0d0e0f'}})
         self.assertEqual(self.call(url + '/other')[0], 404)
         self.assertEqual(self.call(url + '/other', 'POST', b'')[0], 404)
+
+    def test_unfinished_upload_blocks_nobody(self):
+        process, url = self.start()
+        self.wait(process, url)
+        with socket.create_connection(('127.0.0.1', int(url.rsplit(':', 1)[1]))) as slow:
+            slow.sendall(b'POST /run HTTP/1.0\r\nContent-Length: 1000\r\n\r\n{')
+            time.sleep(0.2)
+            started = time.monotonic()
+            self.assertEqual(self.call(url + '/health')[0], 200)
+            self.assertEqual(self.call(url + '/run', 'POST', b'{}')[0], 200)
+            self.assertLess(time.monotonic() - started, 5)
+
+    def test_hanging_gpu_is_not_healthy(self):
+        process, url = self.start(limit=1, HANG='1')
+        self.wait(process, url)
+        with socket.create_connection(('127.0.0.1', int(url.rsplit(':', 1)[1]))) as hangs:
+            hangs.sendall(b'POST /run HTTP/1.0\r\n\r\n')
+            time.sleep(0.2)
+            self.assertEqual(self.call(url + '/health')[0], 200)
+            self.assertEqual(self.call(url + '/run', 'POST', b''), (503, {'ok': False, 'error': 'the GPU does not finish an earlier run'}))
+            self.assertEqual(self.call(url + '/health'), (503, {'ok': False}))
 
     def test_reports_failures(self):
         for env, message in (({'FAIL_ALLOC': '1'}, 'cuMemAlloc_v2: CUDA_ERROR_OUT_OF_MEMORY'),

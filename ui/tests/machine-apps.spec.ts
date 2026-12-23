@@ -329,8 +329,11 @@ test('scaling a rolling replacement to one replica warns about the outage', asyn
   await page.getByRole('button', { name: 'Refresh assignments' }).click()
   await page.getByLabel(`Replicas for ${r2}`).fill('2')
   await expect(warning).toHaveCount(0)
+  // The live region is there before the warning, so it is announced.
+  await expect(page.locator(`#replicas-outage-${r2}`)).toHaveAttribute('aria-live', 'polite')
   await page.getByLabel(`Replicas for ${r2}`).fill('1')
   await expect(warning).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Save replicas' })).toHaveAccessibleDescription(/stops the previous revision/)
   // A finished replacement has nothing left to stop.
   state.assignments[0].completed_at = '2026-12-23T00:00:00Z'
   await page.getByRole('button', { name: 'Refresh assignments' }).click()

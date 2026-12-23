@@ -25,22 +25,25 @@ type proof struct {
 	PodUID      string
 }
 type Controller struct {
-	Secrets      *SecretDelivery
-	Journal      *Journal
-	Input        Inputs
-	Cluster      Cluster
-	Owner        Owner
-	Store        artifact.Store
-	ArtifactURL  string
-	Probes       *Probes
-	Wake         chan<- struct{} // Optional buffered notification for the scheduling loop.
-	Reporter     Reporter
-	Now          func() time.Time
-	mu           sync.Mutex
-	proofs       map[string]proof
-	fault        string
-	recoverOwner bool
-	settled      bool // Owned by the reconciliation loop.
+	Secrets     *SecretDelivery
+	Journal     *Journal
+	Input       Inputs
+	Cluster     Cluster
+	Owner       Owner
+	Store       artifact.Store
+	ArtifactURL string
+	Probes      *Probes
+	Wake        chan<- struct{} // Optional buffered notification for the scheduling loop.
+	Reporter    Reporter
+	Now         func() time.Time
+	mu          sync.Mutex
+	proofs      map[string]proof
+	// observedSince is when Node observations last became available, such as
+	// after App Reconciler started.
+	observedSince time.Time
+	fault         string
+	recoverOwner  bool
+	settled       bool // Owned by the reconciliation loop.
 }
 
 func (c *Controller) now() time.Time {
@@ -200,6 +203,9 @@ func (c *Controller) observe(o Observation) error {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.proofs == nil && proofs != nil {
+		c.observedSince = c.now()
+	}
 	c.proofs = proofs
 	if proofs != nil {
 		c.fault = ""
