@@ -105,9 +105,6 @@ func (s *Server) addPublisherTools(server *mcp.Server) {
 			create := path == ""
 			action := AdminAction("app.publish")
 			if create {
-				if in.Expected != "" {
-					return nil, problem(400, "invalid_precondition", "Provide a workload name when updating a revision.")
-				}
 				action = "app.create"
 			}
 			apply, err := s.prepareRegistryPublication(ctx, slug, path, in.Source, in.Expected, create, false)

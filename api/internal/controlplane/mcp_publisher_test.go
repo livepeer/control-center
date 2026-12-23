@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"uuid"
 
 	"github.com/golang-jwt/jwt/v5"
 )
@@ -138,12 +139,19 @@ func TestMCPPublisherToolsRequireNewOAuthClient(t *testing.T) {
 	s.params.ControlCenterMCPOAuthClientID = operatorTestClient
 	execSQL(t, s.db, `INSERT INTO lpcc.operator_mcp_oauth(client_id,resource) VALUES($1,$2)`,
 		operatorTestClient, s.mcpURL())
+	execSQL(t, s.db, `CREATE TABLE auth.oauth_clients(id uuid PRIMARY KEY)`)
+	execSQL(t, s.db, `INSERT INTO auth.oauth_clients(id) VALUES($1)`, mcpClient)
 	requireNoError(t, Migrate(t.Context(), s.db))
 	requireNoError(t, s.ConfigureMCP(t.Context()))
 	if s.mcp.publisherTools {
 		t.Fatal("the previously configured client gained publisher access")
 	}
 	s.params.ControlCenterMCPOAuthClientID = mcpClient
+	requireNoError(t, s.ConfigureMCP(t.Context()))
+	if s.mcp.publisherTools {
+		t.Fatal("a previously registered inactive client gained publisher access")
+	}
+	s.params.ControlCenterMCPOAuthClientID = uuid.New().String()
 	requireNoError(t, s.ConfigureMCP(t.Context()))
 	if !s.mcp.publisherTools {
 		t.Fatal("the new OAuth client cannot access publisher tools")

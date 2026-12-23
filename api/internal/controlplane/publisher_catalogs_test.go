@@ -302,9 +302,18 @@ func TestRegistryRetainsExactPublicAppSpelling(t *testing.T) {
 	if d.Apps[0].Name != "acme/music" {
 		t.Fatal(d.Apps[0].Name)
 	}
-	_, _, err = registryDefinition(strings.Replace(current, "Acme/Music", "ACME/music", 1), "acme", &prior)
-	if errorDetails(err).reason != "invalid_definition" {
-		t.Fatalf("ambiguous spelling returned %v", err)
+	for _, alias := range []string{"ACME/music", "music"} {
+		_, _, err := registryDefinition(strings.Replace(current, "Acme/Music", alias, 1), "acme", &prior)
+		if errorDetails(err).reason != "invalid_definition" {
+			t.Fatalf("ambiguous spelling %q returned %v", alias, err)
+		}
+	}
+	prior, err = schema.ParseTOML([]byte(current))
+	requireNoError(t, err)
+	d, _, err = registryDefinition(strings.Replace(current, "Acme/Music", "music", 1), "acme", &prior)
+	requireNoError(t, err)
+	if d.Apps[0].Name != "Acme/Music" {
+		t.Fatal(d.Apps[0].Name)
 	}
 }
 
@@ -322,5 +331,35 @@ func TestPublisherRollbackWaitsForCatalogCreation(t *testing.T) {
 	requireNoError(t, tx.Commit())
 	if err := <-rolledBack; err == nil || !strings.Contains(err.Error(), "retain publisher catalog schema") {
 		t.Fatalf("migration rollback returned %v", err)
+	}
+}
+
+func TestPublisherRollbackKeepsCatalogAfterAccountDeletion(t *testing.T) {
+	s := newTestServer(t)
+	requireStatus(t, request(t, s, "POST", testPublisherCatalogs, "session-b", map[string]string{"slug": "empty"}), 201)
+	execSQL(t, s.db, `DELETE FROM auth.users WHERE id=$1`, ownerB)
+	if err := rollbackMigrationsThrough(t.Context(), s.db, 23); err == nil || !strings.Contains(err.Error(), "retain publisher catalog schema") {
+		t.Fatalf("rollback discarded a reserved slug: %v", err)
+	}
+}
+
+func TestQueuedAdministratorPublicationRejectsBannedAccount(t *testing.T) {
+	s := newTestServer(t)
+	adminA(t, s)
+	source := registryFixture(t)
+	lock, err := s.policyTx(t.Context())
+	requireNoError(t, err)
+	defer lock.Rollback()
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		done <- request(t, s, "POST", "/api/admin/apps", "session-a", map[string]string{"source_toml": source})
+	}()
+	waitForPolicyWaiters(t, s, 1)
+	_, err = lock.Exec(`UPDATE auth.users SET banned_until=now()+interval '1 hour' WHERE id=$1`, ownerA)
+	requireNoError(t, err)
+	requireNoError(t, lock.Commit())
+	requireStatus(t, <-done, 403)
+	if count(t, s, `SELECT count(*) FROM lpcc.apps`) != 0 {
+		t.Fatal("an administrator published after being banned")
 	}
 }

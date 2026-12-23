@@ -192,15 +192,19 @@ func TestRegistryPolicyAndBindingSeam(t *testing.T) {
 		t.Fatal("changed definition did not publish as revision 2", status, active.Revision)
 	}
 	for _, path := range []string{"/api/admin/apps", "/api/admin/apps/control-center%2FWHOAMI/revisions"} {
-		w := request(t, s, "POST", path, "session-a", map[string]string{
-			"source_toml":               strings.Replace(source, `name = "whoami"`, `name = "WHOAMI"`, 1),
-			"expected_head_revision_id": first.RevisionID,
-		})
+		input := map[string]string{"source_toml": strings.Replace(source, `name = "whoami"`, `name = "WHOAMI"`, 1)}
+		if strings.HasSuffix(path, "/revisions") {
+			input["expected_head_revision_id"] = first.RevisionID
+		}
+		w := request(t, s, "POST", path, "session-a", input)
 		requireStatus(t, w, 409)
 		if !strings.Contains(w.Body.String(), `"code":"revision_retired"`) {
 			t.Fatal(w.Body.String())
 		}
 	}
+	requireStatus(t, request(t, s, "POST", "/api/admin/apps", "session-a", map[string]string{
+		"source_toml": source, "expected_head_revision_id": first.RevisionID,
+	}), 400)
 	summary, err := s.appSummary(t.Context(), "control-center/whoami")
 	requireNoError(t, err)
 	if summary.Head.RevisionID != active.RevisionID || summary.RevisionCount != 2 {

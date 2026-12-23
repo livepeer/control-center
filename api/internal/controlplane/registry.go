@@ -52,24 +52,28 @@ func registryDefinition(source, slug string, previous *schema.DefinitionV1) (sch
 		app := &d.Apps[i]
 		field := "apps[" + strconv.Itoa(i) + "].name"
 		key := strings.ToLower(app.Name)
-		if retained, exists := folded[key]; !exact[app.Name] && exists {
-			if retained == "" {
-				fields = append(fields, schema.FieldError{Path: field, Code: "invalid_field", Message: "Use the exact spelling of the existing public app name."})
-				continue
+		if !exact[app.Name] {
+			if _, exists := folded[key]; !exists {
+				local := strings.TrimPrefix(key, slug+"/")
+				if !schema.ValidName(local) {
+					fields = append(fields, schema.FieldError{Path: field, Code: "invalid_field", Message: "Use a local app name or qualify it with this catalog slug."})
+					continue
+				}
+				key = qualifyCatalogApp(slug, local)
+				app.Name = key
 			}
-			app.Name = retained
-		} else if !exact[app.Name] {
-			local := strings.TrimPrefix(key, slug+"/")
-			if !schema.ValidName(local) {
-				fields = append(fields, schema.FieldError{Path: field, Code: "invalid_field", Message: "Use a local app name or qualify it with this catalog slug."})
-				continue
+			if retained, exists := folded[key]; exists {
+				if retained == "" {
+					fields = append(fields, schema.FieldError{Path: field, Code: "invalid_field", Message: "Use the exact spelling of the existing public app name."})
+					continue
+				}
+				app.Name = retained
 			}
-			app.Name = qualifyCatalogApp(slug, local)
 		}
-		if seen[strings.ToLower(app.Name)] {
+		if seen[key] {
 			fields = append(fields, schema.FieldError{Path: field, Code: "invalid_field", Message: "Public app names must be unique regardless of case."})
 		}
-		seen[strings.ToLower(app.Name)] = true
+		seen[key] = true
 	}
 	if len(fields) > 0 {
 		return d, nil, definitionProblem(&schema.ValidationError{Fields: fields})
@@ -213,6 +217,9 @@ func staleRegistryHead() error {
 }
 
 func (s *Server) prepareRegistryPublication(ctx context.Context, slug, name, source, expected string, create, admin bool) (AdminApply, error) {
+	if create && expected != "" {
+		return nil, problem(400, "invalid_precondition", "Provide a workload name when updating a revision.")
+	}
 	if !create {
 		parsed, err := uuid.Parse(expected)
 		if err != nil || parsed == (uuid.UUID{}) {

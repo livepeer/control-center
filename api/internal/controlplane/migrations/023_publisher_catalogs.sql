@@ -30,36 +30,43 @@ ALTER TABLE lpcc.publisher_invitation_acceptances ENABLE ROW LEVEL SECURITY;
 CREATE TABLE lpcc.publisher_mcp_prior_clients (client_id TEXT PRIMARY KEY);
 ALTER TABLE lpcc.publisher_mcp_prior_clients ENABLE ROW LEVEL SECURITY;
 INSERT INTO lpcc.publisher_mcp_prior_clients SELECT client_id FROM lpcc.operator_mcp_oauth;
+DO $$ BEGIN
+ IF to_regclass('auth.oauth_clients') IS NOT NULL THEN
+  INSERT INTO lpcc.publisher_mcp_prior_clients
+  SELECT id::text FROM auth.oauth_clients ON CONFLICT DO NOTHING;
+ END IF;
+END $$;
+
+CREATE FUNCTION lpcc.publisher_catalog_prefixes(definition BYTEA) RETURNS SETOF TEXT
+LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
+ SELECT CASE WHEN strpos(app->>'name','/')>0 AND prefix ~ '^[a-z0-9][a-z0-9._-]{0,62}$' THEN prefix END
+ FROM jsonb_array_elements(NULLIF(convert_from(definition,'UTF8')::jsonb->'apps','null'::jsonb)) AS a(app)
+ CROSS JOIN LATERAL (SELECT lower(split_part(app->>'name','/',1) COLLATE "C") AS prefix) normalized
+$$;
 
 CREATE FUNCTION lpcc.publisher_catalog_slug(definition BYTEA) RETURNS TEXT
 LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
  SELECT COALESCE(CASE WHEN count(*)=count(prefix) AND count(DISTINCT prefix)=1 THEN min(prefix) END,'control-center')
- FROM (
-  SELECT CASE WHEN strpos(app->>'name','/')>0 AND prefix ~ '^[a-z0-9][a-z0-9._-]{0,62}$' THEN prefix END AS prefix
-  FROM jsonb_array_elements(NULLIF(convert_from(definition,'UTF8')::jsonb->'apps','null'::jsonb)) AS a(app)
-  CROSS JOIN LATERAL (SELECT lower(split_part(app->>'name','/',1) COLLATE "C") AS prefix) normalized
- ) prefixes
+ FROM lpcc.publisher_catalog_prefixes(definition) AS prefix
 $$;
 
 REVOKE ALL ON lpcc.publisher_catalogs,lpcc.publisher_memberships,lpcc.publisher_invitation_acceptances,lpcc.publisher_mcp_prior_clients FROM PUBLIC;
-REVOKE ALL ON FUNCTION lpcc.publisher_catalog_slug(BYTEA) FROM PUBLIC;
+REVOKE ALL ON FUNCTION lpcc.publisher_catalog_prefixes(BYTEA),lpcc.publisher_catalog_slug(BYTEA) FROM PUBLIC;
 DO $$ DECLARE browser_role TEXT;
 BEGIN
  FOREACH browser_role IN ARRAY ARRAY['anon','authenticated'] LOOP
   IF EXISTS(SELECT FROM pg_roles WHERE rolname=browser_role) THEN
    EXECUTE format('REVOKE ALL ON lpcc.publisher_catalogs,lpcc.publisher_memberships,lpcc.publisher_invitation_acceptances,lpcc.publisher_mcp_prior_clients FROM %I',browser_role);
-   EXECUTE format('REVOKE ALL ON FUNCTION lpcc.publisher_catalog_slug(BYTEA) FROM %I',browser_role);
+   EXECUTE format('REVOKE ALL ON FUNCTION lpcc.publisher_catalog_prefixes(BYTEA),lpcc.publisher_catalog_slug(BYTEA) FROM %I',browser_role);
   END IF;
  END LOOP;
 END $$;
 
 -- Claim historical public prefixes before self-service catalog creation starts.
 INSERT INTO lpcc.publisher_catalogs(slug)
-SELECT DISTINCT lower(split_part(app->>'name','/',1) COLLATE "C")
-FROM lpcc.app_revisions r
-CROSS JOIN LATERAL jsonb_array_elements(NULLIF(convert_from(r.canonical,'UTF8')::jsonb->'apps','null'::jsonb)) AS a(app)
-WHERE strpos(app->>'name','/')>0
- AND lower(split_part(app->>'name','/',1) COLLATE "C") ~ '^[a-z0-9][a-z0-9._-]{0,62}$'
+SELECT prefix FROM lpcc.app_revisions r
+CROSS JOIN LATERAL lpcc.publisher_catalog_prefixes(r.canonical) AS prefix
+WHERE prefix IS NOT NULL
 UNION SELECT 'control-center';
 
 -- A single prefix in the current definition determines the catalog. Bare
@@ -91,8 +98,14 @@ ALTER TABLE lpcc.apps
 SELECT pg_advisory_xact_lock(1129073483,2);
 DO $$ BEGIN
  IF EXISTS(SELECT FROM lpcc.publisher_memberships) OR EXISTS(SELECT FROM lpcc.publisher_invitation_acceptances)
- OR EXISTS(SELECT app_name FROM lpcc.apps GROUP BY app_name HAVING count(*)>1) THEN
-  RAISE EXCEPTION 'retain publisher catalog schema while teams or conflicting app names exist';
+ OR EXISTS(SELECT app_name FROM lpcc.apps GROUP BY app_name HAVING count(*)>1)
+ OR EXISTS(
+  SELECT slug FROM lpcc.publisher_catalogs WHERE slug<>'control-center'
+  EXCEPT SELECT prefix FROM lpcc.app_revisions r
+  CROSS JOIN LATERAL lpcc.publisher_catalog_prefixes(r.canonical) AS prefix
+  WHERE prefix IS NOT NULL
+ ) THEN
+  RAISE EXCEPTION 'retain publisher catalog schema while publisher catalogs, teams, or conflicting app names exist';
  END IF;
  IF EXISTS(
   SELECT FROM lpcc.apps a LEFT JOIN lpcc.app_revisions r ON r.revision_id=a.head_revision_id
@@ -113,5 +126,5 @@ ALTER TABLE lpcc.app_revisions ENABLE TRIGGER immutable_revision,
 ALTER TABLE lpcc.apps
  ADD CONSTRAINT apps_name_check CHECK(name ~ '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$'),
  ADD CONSTRAINT app_head_same_app FOREIGN KEY(name,head_revision_id) REFERENCES lpcc.app_revisions(app_name,revision_id);
-DROP FUNCTION lpcc.publisher_catalog_slug(BYTEA);
+DROP FUNCTION lpcc.publisher_catalog_slug(BYTEA),lpcc.publisher_catalog_prefixes(BYTEA);
 DROP TABLE lpcc.publisher_mcp_prior_clients,lpcc.publisher_invitation_acceptances,lpcc.publisher_memberships,lpcc.publisher_catalogs;

@@ -138,6 +138,9 @@ func (s *Server) publisherPath(ctx context.Context, userID, slug, name string) (
 
 func requireCatalogWriter(ctx context.Context, q rowQuerier, slug, userID string, admin bool) error {
 	if admin {
+		if err := lockPublisherAccount(ctx, q, userID); err != nil {
+			return err
+		}
 		var teamless bool
 		err := q.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1`+livePublisherMembers+` AND m.catalog_id=catalog.catalog_id)
 		 FROM lpcc.publisher_catalogs catalog WHERE slug=$1`, slug).Scan(&teamless)
@@ -169,9 +172,9 @@ func publisherMembership(ctx context.Context, q rowQuerier, slug, userID string)
 	return catalog, err
 }
 
-func lockPublisherAccount(ctx context.Context, tx *sql.Tx, userID string) error {
+func lockPublisherAccount(ctx context.Context, q rowQuerier, userID string) error {
 	var id string
-	err := tx.QueryRowContext(ctx, `SELECT u.id::text FROM auth.users u WHERE u.id=$1 AND `+activePublisherAccount+` FOR SHARE`, userID).Scan(&id)
+	err := q.QueryRowContext(ctx, `SELECT u.id::text FROM auth.users u WHERE u.id=$1 AND `+activePublisherAccount+` FOR SHARE`, userID).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return problem(403, "publisher_account_unavailable", "This account cannot manage a publisher catalog.")
 	}
