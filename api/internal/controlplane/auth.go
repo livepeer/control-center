@@ -43,6 +43,9 @@ func (s *Server) user(ctx context.Context, token string) (UserIdentity, error) {
 	if token == "" {
 		return UserIdentity{}, problem(401, "authentication_required", "Sign in to continue.")
 	}
+	if strings.HasPrefix(token, publisherTokenPrefix) {
+		return UserIdentity{}, problem(401, "invalid_session", "Sign in to use this route.")
+	}
 	if sessiontoken.ForOutsideApp(token) {
 		return UserIdentity{}, problem(403, "app_session_refused", "This sign-in belongs to another app and cannot be used here.")
 	}

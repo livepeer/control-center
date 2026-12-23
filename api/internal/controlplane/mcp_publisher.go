@@ -111,7 +111,7 @@ func (s *Server) addPublisherTools(server *mcp.Server) {
 			if err != nil {
 				return nil, err
 			}
-			return s.mcpPublisherMutation(ctx, user, action, apply)
+			return s.mcpPublisherMutation(ctx, user, action, apply.forUser())
 		})
 	addUserTool(s, server, "retire_publisher_app_revision", "Permanently retire a revision and prevent new assignments.", false,
 		func(ctx context.Context, user string, in struct {
@@ -126,7 +126,7 @@ func (s *Server) addPublisherTools(server *mcp.Server) {
 			if err != nil {
 				return nil, err
 			}
-			return s.mcpPublisherMutation(ctx, user, "app.retire", apply)
+			return s.mcpPublisherMutation(ctx, user, "app.retire", apply.forUser())
 		})
 }
 

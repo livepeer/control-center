@@ -118,7 +118,7 @@ List routes accept `limit` (default `50`, max `100`) and exclusive cursors `afte
 
 Use a single URL-encoded path segment for `{name}` in admin routes, such as `acme%2Fmusic`. A revision's `catalog_path` is its lookup path. The revision's `name` is the local workload key used by Runtime.
 
-Signed-in users can list their catalogs with `GET /api/publisher/catalogs` (`limit`, `after_slug`). Those who belong to an active orchestrator can create one with `POST /api/publisher/catalogs` (`slug`). Catalog members can use `/api/publisher/catalogs/{slug}/apps` for the same app operations and pagination as `/api/admin/apps`, using the unqualified workload key for `{name}`. Publish and retire requests use the same fields shown above. Publisher writes are audited with the signed-in actor.
+Signed-in users can list their catalogs with `GET /api/publisher/catalogs` (`limit`, `after_slug`). Those who belong to an active orchestrator can create one with `POST /api/publisher/catalogs` (`slug`). Catalog members can use `/api/publisher/catalogs/{slug}/apps` for the same app operations and pagination as `/api/admin/apps`, using the unqualified workload key for `{name}`. Publish and retire requests use the same fields shown above. Publisher writes are audited with the actor that performed them.
 
 | Publisher team route | Purpose | Body |
 | --- | --- | --- |
@@ -128,6 +128,38 @@ Signed-in users can list their catalogs with `GET /api/publisher/catalogs` (`lim
 | `POST /api/publisher-invitations/accept` | Join the catalog | `token` |
 | `DELETE /api/publisher/catalogs/{slug}/members/{user_id}` | Remove a member or leave | — |
 | `POST /api/admin/publisher/catalogs/{slug}/recover` | Restore access for an existing verified account when no active members remain | `email` |
+
+### Publish from CI
+
+A publisher team can create a service account for its catalog. Its token can list and inspect apps, validate TOML, and publish within that catalog. To enable permanent revision retirement, set `can_retire` when creating the account. Publication requires at least one current member of the sponsoring team to belong to an active orchestrator.
+
+Use a human session for the routes below, relative to `/api/publisher/catalogs/{slug}/service-accounts`. Creation and rotation also require the caller to belong to an active orchestrator.
+
+| Route | Purpose | Body |
+| --- | --- | --- |
+| `GET` on the collection | List accounts and active credential IDs with `limit` and `after_id` | — |
+| `POST` on the collection | Create an account and issue its first credential | `name`, optional `can_retire` |
+| `POST /{account_id}/credentials` | Rotate credentials | — |
+| `DELETE /{account_id}/credentials/{credential_id}` | Revoke a credential | — |
+| `DELETE /{account_id}` | Disable the account and all its credentials | — |
+
+Copy the returned token into your CI secret store when it is issued. Tokens expire after 30 days. Rotation shortens the remaining lifetime of existing tokens to at most one hour so you can update CI and then revoke the old token. When an administrator recovers a catalog with no live members, the new team must issue fresh credentials.
+
+For an existing workload, a release job can read the current revision, validate the new TOML, and publish against that revision. Set `CONTROL_CENTER_URL` and supply `PUBLISHER_TOKEN` from CI secrets.
+
+```bash
+set -euo pipefail
+app="$CONTROL_CENTER_URL/api/publisher/catalogs/acme/apps/music"
+auth="Authorization: Bearer $PUBLISHER_TOKEN"
+
+head=$(curl -fsS -H "$auth" "$app" | jq -er '.app.head.revision_id')
+draft=$(jq -n --rawfile source app.toml '{source_toml: $source}')
+curl -fsS -H "$auth" -H 'Content-Type: application/json' -d "$draft" "$app/validate"
+publish=$(jq --arg head "$head" '. + {expected_head_revision_id: $head}' <<< "$draft")
+curl -fsS -H "$auth" -H 'Content-Type: application/json' -d "$publish" "$app/revisions"
+```
+
+For a new workload, validate at the catalog's `/apps/validate` route and submit the same draft to `/apps`.
 
 ## Assign revisions to machines
 

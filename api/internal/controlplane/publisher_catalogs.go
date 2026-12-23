@@ -113,8 +113,14 @@ func (s *Server) publisherCatalogList(ctx context.Context, userID, after string,
 }
 
 func (s *Server) authorizeCatalogPath(r *http.Request, user UserIdentity) (string, error) {
-	slug, name := r.PathValue("catalog"), r.PathValue("name")
-	slug, path, err := s.publisherPath(r.Context(), user.ID, slug, name)
+	return s.authorizePublisherAppPath(r, registryActor{id: user.ID}, false)
+}
+
+func (s *Server) authorizePublisherAppPath(r *http.Request, actor registryActor, retire bool) (string, error) {
+	slug, path, err := normalizePublisherPath(r.PathValue("catalog"), r.PathValue("name"))
+	if err == nil {
+		err = actor.requireCatalogAccess(r.Context(), s.db, slug, false, retire)
+	}
 	if err != nil {
 		return "", err
 	}
@@ -124,6 +130,14 @@ func (s *Server) authorizeCatalogPath(r *http.Request, user UserIdentity) (strin
 }
 
 func (s *Server) publisherPath(ctx context.Context, userID, slug, name string) (string, string, error) {
+	slug, name, err := normalizePublisherPath(slug, name)
+	if err == nil {
+		err = requireCatalogWriter(ctx, s.db, slug, userID, false)
+	}
+	return slug, name, err
+}
+
+func normalizePublisherPath(slug, name string) (string, string, error) {
 	if !catalogSlugPattern.MatchString(slug) {
 		return "", "", problem(404, "catalog_not_found", "Catalog not found.")
 	}
@@ -134,7 +148,7 @@ func (s *Server) publisherPath(ctx context.Context, userID, slug, name string) (
 		}
 		name = qualifyCatalogApp(slug, strings.ToLower(name))
 	}
-	return slug, name, requireCatalogWriter(ctx, s.db, slug, userID, false)
+	return slug, name, nil
 }
 
 func requireCatalogWriter(ctx context.Context, q rowQuerier, slug, userID string, admin bool) error {
