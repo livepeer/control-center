@@ -384,3 +384,17 @@ func TestGPUResources(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestGPUCheckApp(t *testing.T) {
+	source, err := os.ReadFile("../docs/gpu-check/app.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := parse(t, string(source))
+	if d.Resources.GPU == nil || *d.Resources.GPU != (schema.GPU{Count: 1}) || d.Container.User == nil || d.Health.Readiness.Type != "http" {
+		t.Fatalf("GPU check app: %+v", d)
+	}
+	if _, err := schema.CanonicalBytes(d); err != nil {
+		t.Fatal(err)
+	}
+}

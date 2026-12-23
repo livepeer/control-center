@@ -492,6 +492,84 @@ func TestRollingReplacementFixesBrokenReplicaFirst(t *testing.T) {
 	}
 }
 
+// Control Center can make a rolling replacement smaller when the machine lost
+// GPUs, which is how one that waits for them goes on, also when every replica is
+// broken. One replica cannot roll, so the source stops and frees its GPU.
+func TestScalingDownFreesReplacementHeldForGPUs(t *testing.T) {
+	for _, tc := range []struct {
+		replicas, left int
+		broken         bool
+	}{{3, 2, false}, {3, 2, true}, {2, 1, false}, {2, 1, true}} {
+		t.Run(fmt.Sprintf("%d to %d, broken: %v", tc.replicas, tc.left, tc.broken), func(t *testing.T) {
+			c, input, k, _, r, now := fixtureController(t)
+			set := *input.value.Payload.Intent
+			set.Entries[0].Revision.Definition.Resources.GPU = &schema.GPU{Count: 1}
+			set.Entries[0].Replicas = tc.replicas
+			testutil.Refresh(&set.Entries[0])
+			input.set(t, set)
+			k.view.Budget.GPUs = int64(tc.replicas)
+			registerApps(t, c, k)
+			ready := func() {
+				for _, i := range c.Journal.View().Instances {
+					if i.PodUID == "" || i.WithdrawalID != "" {
+						continue
+					}
+					h := &health{uid: i.PodUID, ready: true, started: true, next: now.Add(24 * time.Hour)}
+					if tc.broken && i.Group.RevisionID == set.Entries[0].RevisionID {
+						h.ready, h.failures = false, i.Definition.Health.Readiness.FailureThreshold
+					}
+					c.Probes.values[i.ID] = h
+					s := c.Journal.View()
+					if h.ready {
+						c.proofs[i.ID] = proof{PodUID: i.PodUID, Observation: Observation{RunnerID: s.Identity.RunnerID, Credential: s.Identity.Credential, Accepted: true, At: *now, TTL: time.Hour}, App: AppObservation{ID: i.AppID, Status: "ready", SessionIDs: []string{}}}
+					}
+				}
+			}
+			ready()
+			k.view.Budget.GPUs = int64(tc.left)
+			source, target := stageReplacement(t, input, tc.replicas, true)
+			running := func(revision string) int {
+				n := 0
+				for _, i := range c.Journal.View().Instances {
+					if i.Group.RevisionID == revision && i.Phase != "removed" && i.WithdrawalID == "" && i.PodUID != "" {
+						n++
+					}
+				}
+				return n
+			}
+			for range 10 {
+				tick(t, c)
+				k.apply(c)
+			}
+			if n := running(target.RevisionID); n != 0 {
+				t.Fatal("fixture should wait for a GPU", n)
+			}
+
+			next := *input.value.Payload.Intent
+			next.Generation++
+			target.Generation++
+			target.Replicas = tc.left
+			if tc.left > 1 {
+				rolling := *target.Replacement
+				rolling.Replicas = tc.left
+				target.Replacement = &rolling
+			} else {
+				target.Replacement = nil
+			}
+			next.Entries[1] = target
+			input.set(t, next)
+			for range 60 {
+				ready()
+				tick(t, c)
+				k.apply(c)
+			}
+			if old, fixed := running(source.RevisionID), running(target.RevisionID); old != 0 || fixed != tc.left {
+				t.Fatal("replacement did not finish", old, fixed, r.reports[len(r.reports)-1].Apps.Assignments)
+			}
+		})
+	}
+}
+
 // Reports from a Runtime without GPU apps carry no GPU count at all, which is
 // how Control Center tells them from a machine without GPUs.
 func TestBudgetWithoutGPUsIsLeftOut(t *testing.T) {

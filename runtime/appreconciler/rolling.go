@@ -69,7 +69,9 @@ func retainRolling(s *State, i *Instance, c *Controller, now time.Time, view Vie
 		if blocked || rollingCount(s, a) < r.Replicas || i.ID != candidate {
 			return true
 		}
-		if a.Revision != nil && c.keepsGPU(s, i, a.Revision.Definition, view, now) {
+		// An instance beyond the replicas has no successor: the replacement was
+		// scaled down, which is how one goes on after the machine lost GPUs.
+		if rollingCount(s, a) == r.Replicas && a.Revision != nil && c.keepsGPU(s, i, a.Revision.Definition, view, now) {
 			s.AssignmentReasons[a.RevisionID] = "gpu_unavailable"
 			return true
 		}

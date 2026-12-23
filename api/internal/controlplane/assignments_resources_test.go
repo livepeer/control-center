@@ -9,10 +9,11 @@ import (
 
 	"github.com/livepeer/control-center/api/internal/controlplane/machineconfig"
 	"github.com/livepeer/control-center/runtime/contract"
+	"github.com/livepeer/control-center/runtime/gvisor"
 )
 
 // reportBudget sends the Runtime report that carries the machine's app budget.
-func reportBudget(t *testing.T, s *Server, c map[string]string, b *contract.Resources) {
+func reportBudget(t *testing.T, s *Server, c map[string]string, b *contract.Resources) contract.Metadata {
 	t.Helper()
 	if err := s.reconcile(t.Context()); err != nil {
 		t.Fatal(err)
@@ -26,12 +27,25 @@ func reportBudget(t *testing.T, s *Server, c map[string]string, b *contract.Reso
 	}
 	report := currentReport(t, s, c["node_id"], machineconfig.Report{NodeID: m.NodeID, CredentialVersion: m.CredentialVersion, Component: "runner", Generation: m.Generation, BundleFormat: contract.BundleFormat, Ready: true, Reason: "ready", Apps: &contract.AppStatus{Instances: []contract.InstanceStatus{}, Budget: b}})
 	requireStatus(t, request(t, s, "POST", "/v1/nodes/"+c["node_id"]+"/status", c["token"], report), 200)
+	return m
+}
+
+// reportGPUs sends both reports that GPU admission reads: a budget with plenty
+// of everything but GPUs, and Runtime's own with the driver.
+func reportGPUs(t *testing.T, s *Server, c map[string]string, allocatable int, driver string) {
+	t.Helper()
+	gpus := int64(allocatable)
+	m := reportBudget(t, s, c, &contract.Resources{CPU: 64000, Memory: 256 << 30, Storage: 500 << 30, GPUs: &gpus})
+	report := currentReport(t, s, c["node_id"], machineconfig.Report{NodeID: m.NodeID, CredentialVersion: m.CredentialVersion, Component: "runtime", Generation: m.Generation, Reason: "applying",
+		Software: gpuSoftware(gvisor.Version(), machineconfig.GPUHostFeature), GPUs: gpuInventory(driver), GPUSupport: &contract.GPUSupport{State: contract.GPUSupportOffered, Allocatable: &allocatable}})
+	requireStatus(t, request(t, s, "POST", "/v1/nodes/"+c["node_id"]+"/status", c["token"], report), 200)
 }
 
 type capacityListing struct {
 	Capacity struct {
 		Budget    *contract.Resources `json:"budget"`
 		Requested contract.Resources  `json:"requested"`
+		GPUs      *gpuAdmission       `json:"gpus"`
 	} `json:"capacity"`
 	Assignments []struct {
 		RevisionID string `json:"revision_id"`
@@ -184,34 +198,139 @@ func TestAssignmentResourceAdmissionReplacementAndRetry(t *testing.T) {
 	requireShortage(t, putApp(t, s, c, other, 0, 1), "resources.cpu")
 }
 
-// Until admission checks a machine's GPUs, an app that uses them can be
-// published but not assigned (#211).
-func TestGPUAppsCannotBeAssignedYet(t *testing.T) {
+// publishGPU publishes a revision of the fixture whose instances use GPUs.
+func publishGPU(t *testing.T, s *Server, name string, count int, parent string) CatalogRevision {
+	t.Helper()
+	source := strings.Replace(registryFixture(t), `name = "whoami"`, `name = "`+name+`"`, 1)
+	return publishAssignmentRevision(t, s, source+fmt.Sprintf("\n[resources.gpu]\ncount = %d\n", count), parent)
+}
+
+func TestGPUAdmissionNeedsUsableGPUs(t *testing.T) {
+	listed := gvisor.NVIDIADrivers()[0]
+	for _, tc := range []struct {
+		name   string
+		report func(*testing.T, *Server, map[string]string)
+		code   string
+		usable *bool
+		reason string
+	}{
+		{"no report", func(*testing.T, *Server, map[string]string) {}, "gpu_capacity_unknown", nil, ""},
+		// Such a Runtime cannot run GPU apps, and one would stop its app changes.
+		{"a Runtime without GPU apps", func(t *testing.T, s *Server, c map[string]string) {
+			reportGPUs(t, s, c, 1, listed)
+			reportBudget(t, s, c, &contract.Resources{CPU: 64000, Memory: 256 << 30, Storage: 500 << 30})
+		}, "gpu_capacity_unknown", nil, ""},
+		{"stale budget", func(t *testing.T, s *Server, c map[string]string) {
+			reportGPUs(t, s, c, 1, listed)
+			execSQL(t, s.db, `UPDATE lpcc.machine_reports SET received_at=now()-interval '3 minutes' WHERE node_id=$1 AND component='runner'`, c["node_id"])
+		}, "gpu_capacity_unknown", nil, ""},
+		{"stale inventory", func(t *testing.T, s *Server, c map[string]string) {
+			reportGPUs(t, s, c, 1, listed)
+			execSQL(t, s.db, `UPDATE lpcc.machine_reports SET received_at=now()-interval '3 minutes' WHERE node_id=$1 AND component='runtime'`, c["node_id"])
+		}, "gpu_capacity_unknown", nil, ""},
+		{"an earlier enrollment's inventory", func(t *testing.T, s *Server, c map[string]string) {
+			reportGPUs(t, s, c, 1, listed)
+			execSQL(t, s.db, `UPDATE lpcc.machine_reports SET credential_version=credential_version-1 WHERE node_id=$1 AND component='runtime'`, c["node_id"])
+		}, "gpu_capacity_unknown", nil, ""},
+		{"unsupported driver", func(t *testing.T, s *Server, c map[string]string) { reportGPUs(t, s, c, 1, unlistedDriver) }, "gpu_unusable", new(false), machineconfig.GPUReasonDriverUnsupported},
+		// The machine still runs another gVisor release, so its GPUs work now.
+		{"driver unsupported after the next update", func(t *testing.T, s *Server, c map[string]string) {
+			reportGPUs(t, s, c, 1, unlistedDriver)
+			execSQL(t, s.db, `UPDATE lpcc.machine_reports SET report=jsonb_set(report,'{software,0,version}','"release-20200101.0"') WHERE node_id=$1 AND component='runtime'`, c["node_id"])
+		}, "gpu_unusable", new(false), machineconfig.GPUReasonDriverUnsupported},
+		{"unknown driver", func(t *testing.T, s *Server, c map[string]string) { reportGPUs(t, s, c, 1, "") }, "gpu_unusable", new(false), gpuDriverUnknown},
+		{"no GPU allocatable", func(t *testing.T, s *Server, c map[string]string) { reportGPUs(t, s, c, 0, listed) }, "gpu_unusable", new(false), machineconfig.GPUReasonNoneAllocatable},
+		{"too few GPUs", func(t *testing.T, s *Server, c map[string]string) { reportGPUs(t, s, c, 1, listed) }, "insufficient_resources", new(true), ""},
+		{"no GPUs at all", func(t *testing.T, s *Server, c map[string]string) {
+			reportGPUs(t, s, c, 0, listed)
+			execSQL(t, s.db, `UPDATE lpcc.machine_reports SET report=report-'gpus'-'gpu_support'-'software' WHERE node_id=$1 AND component='runtime'`, c["node_id"])
+		}, "insufficient_resources", new(true), ""},
+		{"enough GPUs", func(t *testing.T, s *Server, c map[string]string) { reportGPUs(t, s, c, 2, listed) }, "", new(true), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newTestServer(t)
+			adminA(t, s)
+			c := enroll(t, s, ownerA, fmt.Sprintf("%064x", 211))
+			tc.report(t, s, c)
+			l := listCapacity(t, s, c)
+			if got := l.Capacity.GPUs; (got == nil) != (tc.usable == nil) || (got != nil && (got.Usable != *tc.usable || got.Reason != tc.reason)) {
+				t.Fatalf("listed GPU state: %+v", got)
+			}
+			gpu := publishGPU(t, s, "gpu", 2, "")
+			w := putApp(t, s, c, gpu, 0, 1)
+			if tc.code == "" {
+				requireStatus(t, w, 202)
+				if l := listCapacity(t, s, c); l.Capacity.Requested.GPUs == nil || *l.Capacity.Requested.GPUs != 2 {
+					t.Fatalf("assigned GPUs not listed: %+v", l.Capacity.Requested)
+				}
+				return
+			}
+			requireCode(t, w, 409, tc.code)
+			if tc.code == "insufficient_resources" {
+				requireShortage(t, w, "resources.gpu")
+			}
+			if tc.reason != "" && !strings.Contains(w.Body.String(), tc.reason) {
+				t.Fatal("reason not named", w.Body.String())
+			}
+			if l := listCapacity(t, s, c); len(l.Assignments) != 0 {
+				t.Fatalf("refused app was saved: %+v", l.Assignments)
+			}
+			// CPU apps do not depend on any of this.
+			requireStatus(t, putApp(t, s, c, publishAssignmentRevision(t, s, registryFixture(t), ""), 0, 1), 202)
+		})
+	}
+}
+
+func TestGPUAdmissionCountsEveryGPUApp(t *testing.T) {
 	s := newTestServer(t)
 	adminA(t, s)
-	c := enroll(t, s, ownerA, fmt.Sprintf("%064x", 211))
-	gpus := int64(4)
-	reportBudget(t, s, c, &contract.Resources{CPU: 8000, Memory: 8 << 30, Storage: 100 << 30, GPUs: &gpus})
-	if l := listCapacity(t, s, c); l.Capacity.Budget == nil || l.Capacity.Budget.GPUs == nil || *l.Capacity.Budget.GPUs != 4 {
-		t.Fatalf("GPU budget not kept: %+v", l.Capacity)
-	}
-	cpu := publishAssignmentRevision(t, s, registryFixture(t), "")
-	gpu := publishAssignmentRevision(t, s, registryFixture(t)+"\n[resources.gpu]\ncount = 1\n", cpu.RevisionID)
-	if gpu.Definition.Resources.GPU == nil || gpu.Definition.Resources.GPU.Count != 1 {
-		t.Fatalf("published definition lost its GPUs: %+v", gpu.Definition.Resources)
-	}
-	refused := func(w *httptest.ResponseRecorder) {
+	c := enroll(t, s, ownerA, fmt.Sprintf("%064x", 2110))
+	listed := gvisor.NVIDIADrivers()[0]
+	reportGPUs(t, s, c, 3, listed)
+	first, second := publishGPU(t, s, "first", 1, ""), publishGPU(t, s, "whoami", 1, "")
+	requireStatus(t, putApp(t, s, c, first, 0, 2), 202)
+	requireStatus(t, putApp(t, s, c, second, 0, 1), 202)
+	requireShortage(t, putApp(t, s, c, second, 1, 2), "resources.gpu")
+	next := publishGPU(t, s, "whoami", 2, second.RevisionID)
+	replace := func(from, to CatalogRevision, generation int64, replicas int) *httptest.ResponseRecorder {
 		t.Helper()
-		requireStatus(t, w, 409)
-		if !strings.Contains(w.Body.String(), `"code":"gpu_assignment_unavailable"`) {
-			t.Fatal(w.Body.String())
-		}
+		return request(t, s, "POST", appPath(c, from)+"/replace", "session-a", map[string]any{"expected_generation": generation, "target": map[string]any{"revision_id": to.RevisionID, "digest": to.Digest, "expected_generation": 0, "replicas": replicas}})
 	}
-	refused(putApp(t, s, c, gpu, 0, 1))
-	requireStatus(t, putApp(t, s, c, cpu, 0, 1), 202)
-	refused(request(t, s, "POST", "/api/admin/machines/"+c["node_id"]+"/apps/"+cpu.RevisionID+"/replace", "session-a", map[string]any{"expected_generation": 1, "target": map[string]any{"revision_id": gpu.RevisionID, "digest": gpu.Digest, "expected_generation": 0}}))
-	if l := listCapacity(t, s, c); len(l.Assignments) != 1 || l.Assignments[0].RevisionID != cpu.RevisionID || l.Assignments[0].Generation != 1 || l.Assignments[0].Desired != "present" {
-		t.Fatalf("a refused GPU app changed the assignments: %+v", l.Assignments)
+	requireShortage(t, replace(second, next, 1, 1), "resources.gpu")
+
+	// The machine loses a GPU. A replacement with the same GPUs would stop an
+	// instance that may not come back.
+	reportGPUs(t, s, c, 2, listed)
+	same := publishAssignmentRevision(t, s, strings.Replace(registryFixture(t), `app_version = "1"`, `app_version = "2"`, 1)+"\n[resources.gpu]\ncount = 1\n", next.RevisionID)
+	requireShortage(t, replace(second, same, 1, 1), "resources.gpu")
+	// Leaving GPUs is always possible, and so is using fewer.
+	cpu := publishAssignmentRevision(t, s, registryFixture(t), same.RevisionID)
+	requireStatus(t, putApp(t, s, c, first, 1, 1), 202)
+	requireStatus(t, replace(second, cpu, 1, 1), 202)
+	if l := listCapacity(t, s, c); l.Capacity.Requested.GPUs == nil || *l.Capacity.Requested.GPUs != 1 {
+		t.Fatalf("GPUs of a replaced app still counted: %+v", l.Capacity.Requested)
+	}
+	// Without any fresh report too.
+	execSQL(t, s.db, `UPDATE lpcc.machine_reports SET received_at=now()-interval '3 minutes' WHERE node_id=$1`, c["node_id"])
+	requireCode(t, putApp(t, s, c, first, 2, 2), 409, "gpu_capacity_unknown")
+	requireStatus(t, request(t, s, "DELETE", appPath(c, first), "session-a", map[string]any{"expected_generation": 2}), 202)
+}
+
+func TestGPUAdmissionConcurrent(t *testing.T) {
+	s := newTestServer(t)
+	adminA(t, s)
+	c := enroll(t, s, ownerA, fmt.Sprintf("%064x", 2111))
+	reportGPUs(t, s, c, 1, gvisor.NVIDIADrivers()[0])
+	first, second := publishGPU(t, s, "first", 1, ""), publishGPU(t, s, "second", 1, "")
+	results := make(chan int, 2)
+	for _, r := range []CatalogRevision{first, second} {
+		go func(r CatalogRevision) { results <- putApp(t, s, c, r, 0, 1).Code }(r)
+	}
+	if a, b := <-results, <-results; a+b != 202+409 {
+		t.Fatal(a, b)
+	}
+	if l := listCapacity(t, s, c); len(l.Assignments) != 1 || *l.Capacity.Requested.GPUs != 1 {
+		t.Fatalf("both apps claimed the GPU: %+v", l)
 	}
 }
 

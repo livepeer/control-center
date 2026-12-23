@@ -1,23 +1,26 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Session } from '@supabase/supabase-js'
 import { api, APIError } from './api'
+import { gpuReasons } from './machine-status'
 
+export type GPU = { count: number; video: boolean }
 type Quantities = { cpu: string; memory: string; ephemeral_storage: string }
-type Revision = { revision_id: string; digest: string; name: string; revision: number; app_version: string; lifecycle: { retired_at: string | null }; definition: { name: string; instances: { replicas: number }; resources?: { limits: Quantities } } }
+type Revision = { revision_id: string; digest: string; name: string; revision: number; app_version: string; lifecycle: { retired_at: string | null }; definition: { name: string; instances: { replicas: number }; resources?: { limits: Quantities; gpu?: GPU } } }
 type Summary = Pick<Revision, 'revision_id' | 'digest' | 'revision' | 'app_version' | 'lifecycle'>
 type App = { name: string; head: Summary }
 type Selection = Summary & { name: string; definition?: Revision['definition'] }
 type Assignment = { revision_id: string; digest: string; app_name: string; revision_number: number; generation: number; activation_generation: number; desired: 'present' | 'absent'; replicas?: number; revision?: Revision; requested?: { desired: 'present' | 'absent'; replicas?: number }; start_after?: unknown; replacement?: unknown; start_allowed: boolean; completed_at: string | null; failure?: string; observed_at: string | null; created_at: string; actor_id: string }
-type Resources = { cpu_millicores: number; memory_bytes: number; ephemeral_storage_bytes: number }
-type Listing = { assignments: Assignment[]; apps_generation: number; published_generation: number; delivery_error: string | null; next_after_revision_id: string | null; last_config_fetch_at: string | null; capacity?: { budget: Resources | null; requested: Resources } }
+type Resources = { cpu_millicores: number; memory_bytes: number; ephemeral_storage_bytes: number; gpus?: number }
+type Listing = { assignments: Assignment[]; apps_generation: number; published_generation: number; delivery_error: string | null; next_after_revision_id: string | null; last_config_fetch_at: string | null; capacity?: { budget: Resources | null; requested: Resources; gpus?: { usable: boolean; reason?: string } | null } }
 
 // App Reconciler admits instances by their limits; the API checks the same
 // totals. A quantity that cannot be read counts as unlimited, as in the API.
 function quantity(value: string | undefined, unit: string) { return value?.endsWith(unit) && /^\d+$/.test(value.slice(0, -unit.length)) ? Number(value.slice(0, -unit.length)) : Infinity }
 function limits(definition: Revision['definition'] | undefined, replicas: number): Resources | null {
   const l = definition?.resources?.limits
-  return l ? { cpu_millicores: quantity(l.cpu, 'm') * replicas, memory_bytes: quantity(l.memory, 'B') * replicas, ephemeral_storage_bytes: quantity(l.ephemeral_storage, 'B') * replicas } : null
+  return l ? { cpu_millicores: quantity(l.cpu, 'm') * replicas, memory_bytes: quantity(l.memory, 'B') * replicas, ephemeral_storage_bytes: quantity(l.ephemeral_storage, 'B') * replicas, gpus: (definition?.resources?.gpu?.count ?? 0) * replicas } : null
 }
+export function gpuNeed(gpu: GPU) { return `Each instance uses ${gpu.count} ${gpu.count === 1 ? 'GPU' : 'GPUs'}${gpu.video ? ', with its video encoder and decoder' : ''}.` }
 // Rounds halves up, as the API's messages do.
 function decimal(v: number) { return String(Math.round(v * 100) / 100) }
 function cpu(m: number) { return Number.isFinite(m) ? `${decimal(m / 1000)} CPU` : 'an unlimited amount of CPU' }
@@ -32,11 +35,23 @@ function reserved(a: Assignment | undefined, definition: Revision['definition'] 
   if (a?.requested) return a.requested.desired === 'present' ? limits(definition, a.requested.replicas ?? 1) : null
   return a?.desired === 'present' ? limits(definition, a.replicas ?? 1) : null
 }
-// What a change adds over what it releases, refused like the API: only a
-// resource that grows past the budget.
-function shortages(capacity: Listing['capacity'], add: Resources | null, ...release: (Resources | null)[]) {
-  const budget = capacity?.budget
-  if (!budget || !capacity || !add) return []
+// Why instances with GPUs cannot start, as the API decides it. A replacement
+// starts them even when it needs no more GPUs than before.
+function gpuProblem(capacity: Listing['capacity'], add: Resources, delta: number, replaces: boolean) {
+  if (!capacity || capacity.gpus === undefined || !add.gpus || (delta <= 0 && !replaces)) return ''
+  if (!capacity.gpus) return 'the machine has not reported its GPUs in the last two minutes, so apps that use GPUs cannot start on it.'
+  if (capacity.gpus.usable) return ''
+  const { reason = '' } = capacity.gpus
+  return `apps cannot use this machine's GPUs now. ${reason === 'gpu_driver_unsupported' ? "The gVisor release that Control Center installs does not support the machine's NVIDIA driver. Install and hold a supported driver." : gpuReasons[reason] || reason.replaceAll('_', ' ')}`
+}
+// What a change adds over what it releases, refused like the API: a resource
+// that grows past the budget, or GPUs that cannot all be there.
+function shortages(capacity: Listing['capacity'], replaces: boolean, add: Resources | null, ...release: (Resources | null)[]) {
+  if (!capacity || !add) return []
+  const gpus = release.reduce((n, r) => n - (r?.gpus ?? 0), add.gpus ?? 0), problem = gpuProblem(capacity, add, gpus, replaces)
+  if (problem) return [problem]
+  const budget = capacity.budget
+  if (!budget) return []
   const out: string[] = []
   for (const [name, key, format] of [['CPU', 'cpu_millicores', cpu], ['Memory', 'memory_bytes', size], ['Ephemeral storage', 'ephemeral_storage_bytes', size]] as const) {
     const delta = release.reduce((n, r) => n - (r?.[key] ?? 0), add[key]), after = capacity.requested[key] + delta
@@ -44,9 +59,11 @@ function shortages(capacity: Listing['capacity'], add: Resources | null, ...rele
     const [needed, available] = format(after) === format(budget[key]) ? (key === 'cpu_millicores' ? [`${after}m CPU`, `${budget[key]}m CPU`] : [`${after} bytes`, `${budget[key]} bytes`]) : [format(after), format(budget[key])]
     if (delta > 0 && after > budget[key]) out.push(`${name}: the assignments need ${needed} and the machine has ${available} for apps.`)
   }
-  return out
+  const needed = (capacity.requested.gpus ?? 0) + gpus, available = budget.gpus ?? 0
+  if (add.gpus && (gpus > 0 || replaces) && needed > available) out.push(`GPUs: the assignments need ${needed} and the machine has ${available} for apps.`)
+  return out.length ? ['not enough resources on this machine.', ...out] : []
 }
-function Shortage({ id, action, messages }: { id: string; action: string; messages: string[] }) { return <p id={id} role="note" aria-live="polite" className={messages.length ? 'notice error' : 'shortage-empty'}>{messages.length ? `${action}: not enough resources on this machine. ${messages.join(' ')}` : ''}</p> }
+function Shortage({ id, action, messages }: { id: string; action: string; messages: string[] }) { return <p id={id} role="note" aria-live="polite" className={messages.length ? 'notice error' : 'shortage-empty'}>{messages.length ? `${action}: ${messages.join(' ')}` : ''}</p> }
 type Detail = { assignment: Assignment; revision: Revision; history: Assignment[]; next_before_generation: number | null }
 
 export function MachineApps({ session, machine, authorityFailure }: { session: Session; machine: { node_id: string; hostname: string; }; authorityFailure: (error: APIError) => void }) {
@@ -165,11 +182,11 @@ export function MachineApps({ session, machine, authorityFailure }: { session: S
   // tell what the change releases and leaves the check to the API.
   const next = listing?.next_after_revision_id
   const selectedUnknown = !selectedAssignment && !!next && !!selected && selected.revision_id > next
-  const assignShortage = selectedUnknown ? [] : shortages(listing?.capacity, selectedLimits, reserved(selectedAssignment, selected?.definition))
-  const replicaShortage = (a: Assignment) => validCount(count(a)) ? shortages(listing?.capacity, limits(a.revision?.definition, count(a)), reserved(a, a.revision?.definition)) : []
+  const assignShortage = selectedUnknown ? [] : shortages(listing?.capacity, false, selectedLimits, reserved(selectedAssignment, selected?.definition))
+  const replicaShortage = (a: Assignment) => validCount(count(a)) ? shortages(listing?.capacity, false, limits(a.revision?.definition, count(a)), reserved(a, a.revision?.definition)) : []
   const replaceable = (a: Assignment) => !!selected && selected.revision_id !== a.revision_id && selected.name === a.revision?.name
   // Shown only when resources are what stops the replacement.
-  const replaceShortage = (a: Assignment) => replaceable(a) && !selectedUnknown && !selected?.lifecycle.retired_at && !(a.start_after && !a.start_allowed) && !(selectedAssignment && (present(selectedAssignment) || !selectedAssignment.completed_at)) ? shortages(listing?.capacity, selectedLimits, reserved(a, a.revision?.definition), reserved(selectedAssignment, selected?.definition)) : []
+  const replaceShortage = (a: Assignment) => replaceable(a) && !selectedUnknown && !selected?.lifecycle.retired_at && !(a.start_after && !a.start_allowed) && !(selectedAssignment && (present(selectedAssignment) || !selectedAssignment.completed_at)) ? shortages(listing?.capacity, true, selectedLimits, reserved(a, a.revision?.definition), reserved(selectedAssignment, selected?.definition)) : []
   const capacity = listing?.capacity
   // With a known budget, wait for the selected definition so its limits are checked.
   const limitsPending = !!capacity?.budget && !selected?.definition
@@ -179,8 +196,9 @@ export function MachineApps({ session, machine, authorityFailure }: { session: S
     {problem && <div role="alert" className="notice error">{problem}{fields.length > 0 && <ul>{fields.map((f, i) => <li key={i}><code>{f.path}</code>: {f.message}</li>)}</ul>}</div>}{message && <div role="status" className="notice success">{message}</div>}
     {listing && <p className="muted">Desired app generation {listing.apps_generation}; published {listing.published_generation}. Last bundle request: {listing.last_config_fetch_at ? new Date(listing.last_config_fetch_at).toLocaleString() : 'None'}{listing.delivery_error ? ` · Delivery failed: ${listing.delivery_error}` : ''}</p>}
     {capacity && <p className="muted">{capacity.budget
-      ? `App resource limits assigned: ${cpu(capacity.requested.cpu_millicores)} of ${cpu(capacity.budget.cpu_millicores)}, ${size(capacity.requested.memory_bytes)} of ${size(capacity.budget.memory_bytes)} memory, ${size(capacity.requested.ephemeral_storage_bytes)} of ${size(capacity.budget.ephemeral_storage_bytes)} ephemeral storage.`
+      ? `App resource limits assigned: ${cpu(capacity.requested.cpu_millicores)} of ${cpu(capacity.budget.cpu_millicores)}, ${size(capacity.requested.memory_bytes)} of ${size(capacity.budget.memory_bytes)} memory, ${size(capacity.requested.ephemeral_storage_bytes)} of ${size(capacity.budget.ephemeral_storage_bytes)} ephemeral storage${capacity.budget.gpus || capacity.requested.gpus ? `, ${capacity.requested.gpus ?? 0} of ${capacity.budget.gpus ?? 0} GPUs` : ''}.`
       : 'Machine capacity unknown: Runtime has not reported its resources in the last two minutes, so it checks them when it applies an assignment.'}</p>}
+    {capacity?.budget && (capacity.requested.gpus ?? 0) > (capacity.budget.gpus ?? 0) && <p role="note" className="notice error">This machine has fewer GPUs than its apps need. Running apps keep theirs, and the others wait. Scale down or remove apps that use GPUs, or restore the GPU.</p>}
     <div className="catalog-actions">
       <label>Catalog app <select aria-label="Catalog app for machine" value={appName} disabled={busy} onChange={e => chooseApp(e.target.value)}><option value="">Choose an app</option>{apps.map(a => <option key={a.name}>{a.name}</option>)}</select></label>
       <label>Revision <select aria-label="Catalog revision for machine" value={selected?.revision_id || ''} disabled={busy || !appName} onChange={e => chooseRevision(e.target.value)}><option value="">Choose a revision</option>{revisions.map(r => <option key={r.revision_id} value={r.revision_id}>Revision {r.revision} · version {r.app_version || '(unversioned)'}{r.lifecycle.retired_at ? ' (retired)' : ''}</option>)}</select></label>
@@ -189,6 +207,7 @@ export function MachineApps({ session, machine, authorityFailure }: { session: S
       {moreApps && <button className="button" disabled={busy} onClick={() => loadApps(moreApps)}>More catalog apps</button>}{moreRevisions && <button className="button" disabled={busy} onClick={() => chooseApp(appName, moreRevisions)}>Older catalog revisions</button>}
     </div>
     <Shortage id="assign-shortage" action="Assigning the selected revision" messages={selectedAssignment && present(selectedAssignment) ? [] : assignShortage} />
+    {selected?.definition?.resources?.gpu && <p className="muted">{gpuNeed(selected.definition.resources.gpu)}</p>}
     {selected?.definition && <details><summary>Inspect selected revision</summary><code>{selected.digest}</code><pre>{JSON.stringify(selected.definition, null, 2)}</pre></details>}
     <ul className="catalog-list">{listing?.assignments.map(a => <li key={a.revision_id}>
       <div><strong>{a.app_name} / revision {a.revision_number}</strong><p>{label(a)}</p><code>{a.revision_id}</code><p className="muted">Desired {a.generation} · activation {a.activation_generation}{a.observed_at ? ` · last observation ${new Date(a.observed_at).toLocaleString()}` : ''}</p></div>
@@ -197,6 +216,7 @@ export function MachineApps({ session, machine, authorityFailure }: { session: S
         <button className="button" disabled={busy} onClick={() => mutate(`${base}/${a.revision_id}`, 'DELETE', { expected_generation: a.generation })}>Remove revision {a.revision?.revision}</button>
         <button className="button" disabled={busy || !selected || selected.revision_id === a.revision_id || selected.name !== a.revision?.name || !!selected.lifecycle.retired_at || !validCount(replicas) || !!(a.start_after && !a.start_allowed) || replaceShortage(a).length > 0 || limitsPending || !!(selectedAssignment && (present(selectedAssignment) || !selectedAssignment.completed_at))} aria-describedby={`replace-shortage-${a.revision_id}`} onClick={() => selected && mutate(`${base}/${a.revision_id}/replace`, 'POST', { expected_generation: a.generation, target: { revision_id: selected.revision_id, digest: selected.digest, expected_generation: selectedAssignment?.generation || 0, replicas } })}>Replace revision {a.revision?.revision}</button></>}
       </div>
+      {present(a) && !!a.replacement && !a.completed_at && (a.replicas ?? 1) > 1 && count(a) === 1 && <p role="note" className="notice error">Saving one replica stops the previous revision before this one can take over. If this revision does not start, the app stays down.</p>}
       {present(a) && <><Shortage id={`replicas-shortage-${a.revision_id}`} action={`Saving ${count(a)} replicas`} messages={replicaShortage(a)} /><Shortage id={`replace-shortage-${a.revision_id}`} action={`Replacing revision ${a.revision?.revision}`} messages={replaceShortage(a)} /></>}
     </li>)}</ul>
     {listing?.assignments.length === 0 && <p>No app assignments.</p>}{listing?.next_after_revision_id && <button className="button" disabled={busy} onClick={() => load(listing.next_after_revision_id!)}>More assignments</button>}

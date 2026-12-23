@@ -1,0 +1,114 @@
+# A small app that uses one GPU, to check a GPU machine end to end: assignment,
+# isolation, discovery and calls. It needs no image of its own: the driver's CUDA
+# library comes from the machine, and the server below calls it with ctypes.
+#
+#   GET  /health  200 once CUDA can use the GPU
+#   POST /run     fills 256 MiB of GPU memory, reads it back and reports the GPU
+#
+# See "Check a GPU machine" in docs/app-registry.md.
+name = "gpu-check"
+app_version = "1"
+schema_version = 1
+
+[container]
+# python:3.12-slim
+image = "python@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14"
+platform = "linux/amd64"
+user = "65532:65532"
+entrypoint = ["python3", "-u", "-c", '''
+import ctypes, json, sys, time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+SIZE = 256 << 20
+c = ctypes
+try:
+    cuda = c.CDLL("libcuda.so.1")
+except OSError as e:
+    sys.exit("this container has no GPU: %s" % e)
+
+
+def call(name, *args):
+    code = getattr(cuda, name)(*args)
+    if code:
+        text = c.c_char_p()
+        cuda.cuGetErrorName(code, c.byref(text))
+        raise RuntimeError("%s: %s" % (name, (text.value or b"error %d" % code).decode()))
+
+
+count, dev, ctx = c.c_int(), c.c_int(), c.c_void_p()
+name, uuid, total = c.create_string_buffer(100), (c.c_ubyte * 16)(), c.c_size_t()
+call("cuInit", 0)
+call("cuDeviceGetCount", c.byref(count))
+call("cuDeviceGet", c.byref(dev), 0)
+call("cuDeviceGetName", name, 100, dev)
+call("cuDeviceGetUuid_v2", uuid, dev)
+call("cuDeviceTotalMem_v2", c.byref(total), dev)
+call("cuCtxCreate_v2", c.byref(ctx), 0, dev)
+u = bytes(uuid).hex()
+GPU = {"devices": count.value, "name": name.value.decode(), "memory_mib": total.value >> 20,
+       "uuid": "GPU-" + "-".join((u[:8], u[8:12], u[12:16], u[16:20], u[20:]))}
+print("using", GPU)
+
+
+def run():
+    start, ptr = time.monotonic(), c.c_uint64()
+    call("cuMemAlloc_v2", c.byref(ptr), c.c_size_t(SIZE))
+    try:
+        call("cuMemsetD8_v2", ptr, c.c_ubyte(0xA5), c.c_size_t(SIZE))
+        out = c.create_string_buffer(SIZE)
+        call("cuMemcpyDtoH_v2", out, ptr, c.c_size_t(SIZE))
+    finally:
+        call("cuMemFree_v2", ptr)
+    if out.raw.count(0xA5) != SIZE:
+        raise RuntimeError("GPU memory does not hold what was written")
+    return {"ok": True, "gpu": GPU, "bytes": SIZE, "ms": round((time.monotonic() - start) * 1000, 1)}
+
+
+class Handler(BaseHTTPRequestHandler):
+    def reply(self, code, body):
+        data = json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        self.reply(*((200, {"ok": True}) if self.path == "/health" else (404, {"error": "not found"})))
+
+    def do_POST(self):
+        self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 1 << 20))
+        if self.path != "/run":
+            return self.reply(404, {"error": "not found"})
+        try:
+            self.reply(200, run())
+        except RuntimeError as e:
+            self.reply(500, {"ok": False, "error": str(e)})
+
+    def log_message(self, *args):
+        pass
+
+
+# One thread: a CUDA context belongs to the thread that made it.
+HTTPServer(("", 8080), Handler).serve_forever()
+''']
+
+[resources.limits]
+cpu = 1
+memory = "1GiB"
+
+[resources.gpu]
+count = 1
+
+[http]
+port = 8080
+
+[health.readiness]
+type = "http"
+path = "/health"
+
+[runner]
+mode = "single-shot"
+
+[price]
+unit = "fixed"

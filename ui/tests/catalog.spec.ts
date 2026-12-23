@@ -130,6 +130,15 @@ test('lost authority clears the draft and late validation data', async ({ page }
   await expect(page.getByLabel('New app TOML')).not.toHaveValue('privileged draft')
 })
 
+test('a revision says which GPUs its instances use', async ({ page }) => {
+  const { revision } = await setup(page, true)
+  await page.getByRole('button', { name: 'Cancel' }).click()
+  await expect(page.getByText('sha256:published')).toBeVisible()
+  await expect(page.getByText('Each instance uses')).toHaveCount(0)
+  revision.definition = { name: 'example', resources: { gpu: { count: 2, video: true } } } as typeof revision.definition
+  await page.getByRole('button', { name: 'example', exact: true }).click()
+  await expect(page.getByText('Each instance uses 2 GPUs, with its video encoder and decoder.')).toBeVisible()
+})
 test('stale head preserves the draft and explicitly refreshes the publication base', async ({ page }) => {
   const state = await setup(page, true)
   await page.getByLabel('New revision TOML').fill('name="example" # edited draft')
