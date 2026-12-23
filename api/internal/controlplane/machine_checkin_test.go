@@ -1,6 +1,7 @@
 package controlplane
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"net/http"
@@ -209,6 +210,83 @@ func TestReportRowContactLetsAppliedOnchainReportCommitWhileConfigFetchHoldsRow(
 		t.Fatal("applied report did not commit evidence, contact, and grant readiness together")
 	}
 	requireNoError(t, gate.Commit())
+}
+
+func TestMachineCheckInDuringUnchangedPublication(t *testing.T) {
+	s, _, credentials := onchainMachine(t)
+	node := credentials["node_id"]
+	path := "/v1/nodes/" + node
+	report := onchainAdmissionReport(onchainMetadata(t, s, node), issueReportGrant(t, s, credentials, "a"))
+	requireStatus(t, request(t, s, http.MethodPost, path+"/status", credentials["token"], report), 200)
+	requireNoError(t, s.reconcile(t.Context()))
+	metadata := onchainMetadata(t, s, node)
+	report = onchainAdmissionReport(metadata, issueReportGrant(t, s, credentials, "b"))
+	report.Sequence++
+	if count(t, s, `SELECT count(*) FROM lpcc.machine_app_deliveries d JOIN lpcc.machine_configs c USING(node_id)
+ WHERE d.node_id=$1 AND d.bundle_sha256=c.sha256 AND d.apps_digest=$2`, node, metadata.AppsDigest) != 1 {
+		t.Fatal("expected a delivery receipt for the current bundle")
+	}
+
+	publisher := s.configs
+	var publishErr error
+	var publications int
+	s.db = traceTestQueries(t, s.db, func(query string) {
+		if query == "commit" {
+			// The check-in still holds both row locks when pgx traces COMMIT.
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			publishErr = publisher.Reconcile(ctx)
+			publications++
+		}
+	})
+	s.configs = s.newConfigurationManager()
+	result := readCheckInResponse(t, request(t, s, http.MethodPost, path+"/check-in", credentials["token"], map[string]any{
+		"runtime": report, "sent_at": time.Now(),
+	}))
+	if publications != 1 {
+		t.Fatalf("expected one publication during the check-in commit, got %d", publications)
+	}
+	requireNoError(t, publishErr)
+	if result.Runtime == nil || result.Runtime.HTTPStatus != 200 {
+		t.Fatalf("Runtime check-in failed during unchanged publication: %+v", result.Runtime)
+	}
+	var sequence uint64
+	requireNoError(t, s.db.QueryRow(`SELECT COALESCE(observation->>'sequence',report->>'sequence')
+ FROM lpcc.machine_reports WHERE node_id=$1 AND component='runtime'`, node).Scan(&sequence))
+	if sequence != report.Sequence {
+		t.Fatalf("Runtime report sequence = %d, want %d", sequence, report.Sequence)
+	}
+}
+
+func TestUnchangedBundleRepairsPublicationRecords(t *testing.T) {
+	s, credentials, report := connectorMachineReport(t)
+	node := credentials["node_id"]
+	requireStatus(t, request(t, s, http.MethodPost, "/v1/nodes/"+node+"/status", credentials["token"], report), 200)
+	requireNoError(t, s.configs.Reconcile(t.Context()))
+	var digest, appsDigest string
+	var generatedAt time.Time
+	requireNoError(t, s.db.QueryRow(`SELECT c.sha256,c.generated_at,d.apps_digest
+ FROM lpcc.machine_configs c JOIN lpcc.machine_app_deliveries d USING(node_id)
+ WHERE c.node_id=$1 AND d.bundle_sha256=c.sha256`, node).Scan(&digest, &generatedAt, &appsDigest))
+	execSQL(t, s.db, `TRUNCATE lpcc.machine_app_deliveries`)
+	execSQL(t, s.db, `INSERT INTO lpcc.machine_app_deliveries(node_id,apps_digest,bundle_sha256,apps_generation,entries,terminal)
+ VALUES($1,'sha256:'||repeat('0',64),$2,1,'[]',false),
+       ($1,$3,repeat('0',64),1,'[]',false)`, node, digest, appsDigest)
+	requireNoError(t, s.configs.Reconcile(t.Context()))
+	if count(t, s, `SELECT count(*) FROM lpcc.machine_app_deliveries WHERE node_id=$1 AND bundle_sha256=$2 AND apps_digest=$3`,
+		node, digest, appsDigest) != 1 {
+		t.Fatal("unchanged publication did not restore the correct delivery")
+	}
+
+	execSQL(t, s.db, `UPDATE lpcc.machine_states SET apps_error='generation_failed' WHERE node_id=$1`, node)
+	requireNoError(t, s.configs.Reconcile(t.Context()))
+	if count(t, s, `SELECT count(*) FROM lpcc.machine_states WHERE node_id=$1 AND apps_error IS NULL`, node) != 1 {
+		t.Fatal("unchanged publication did not clear the obsolete app error")
+	}
+	if count(t, s, `SELECT count(*) FROM lpcc.machine_configs WHERE node_id=$1 AND sha256=$2 AND generated_at=$3`,
+		node, digest, generatedAt) != 1 {
+		t.Fatal("repairing publication records rewrote the bundle")
+	}
 }
 
 func TestGracefulRetirementSeesReportContactCommittedWhileWaiting(t *testing.T) {

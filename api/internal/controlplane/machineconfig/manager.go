@@ -438,9 +438,15 @@ func (s *Manager) plan(ctx context.Context, m Machine, record *Record, observer 
 	return exposure, false, err
 }
 
-// Publish serializes enrollment changes and artifact writes before reading the
-// shared rollout/provider revision, so a lock wait cannot publish a stale plan.
+// Publish skips an unchanged snapshot. Pending writes serialize enrollment and
+// artifact changes before rechecking the shared rollout/provider revision.
 func (s *Manager) publish(ctx context.Context, m Machine, revision int64, data []byte, digest string, apps *schema.AppAssignmentSetV1, appsError string) error {
+	if !m.Terminal {
+		current, err := s.publicationCurrent(ctx, m, revision, digest, apps, appsError)
+		if err != nil || current {
+			return err
+		}
+	}
 	tx, err := s.store.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -491,4 +497,27 @@ func (s *Manager) publish(ctx context.Context, m Machine, revision int64, data [
 		return err
 	}
 	return tx.Commit()
+}
+
+// Check the whole publication in one snapshot so an unchanged pass needs
+// neither the machine-row lock nor the bundle-row lock.
+func (s *Manager) publicationCurrent(ctx context.Context, m Machine, revision int64, digest string, apps *schema.AppAssignmentSetV1, appsError string) (bool, error) {
+	var appsDigest string
+	if apps != nil {
+		raw, err := schema.CanonicalAssignmentSet(*apps)
+		if err != nil {
+			// Let publication validate the assignment after checking the revision.
+			return false, nil
+		}
+		appsDigest = schema.Digest(raw)
+	}
+	var current bool
+	err := s.store.DB.QueryRowContext(ctx, `SELECT EXISTS(
+ SELECT FROM lpcc.machines m JOIN lpcc.machine_states s USING(node_id) JOIN lpcc.machine_configs c USING(node_id)
+ WHERE m.node_id=$1 AND m.credential_version=$2 AND s.revision=$3 AND c.sha256=$4
+ AND s.apps_error IS NOT DISTINCT FROM NULLIF($5,'')
+ AND ($6='' OR EXISTS(SELECT FROM lpcc.machine_app_deliveries d
+  WHERE d.node_id=m.node_id AND d.apps_digest=$6 AND d.bundle_sha256=c.sha256)))`,
+		m.NodeID, m.CredentialVersion, revision, digest, appsError, appsDigest).Scan(&current)
+	return current, err
 }

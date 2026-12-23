@@ -37,6 +37,8 @@ func TestArtifactPublicationFencesAfterLockWait(t *testing.T) {
 			if e = s.reconcile(t.Context()); e != nil {
 				t.Fatal(e)
 			}
+			// Leave a pending write so the next publication exercises its lock fences.
+			execSQL(t, s.db, `UPDATE lpcc.machine_states SET apps_error='generation_failed' WHERE node_id=$1`, m.NodeID)
 			newer := old
 			if credentialChange {
 				m.CredentialVersion++
@@ -74,20 +76,7 @@ func TestArtifactPublicationFencesAfterLockWait(t *testing.T) {
 			}
 			done := make(chan error, 1)
 			go func() { done <- s.reconcile(t.Context()) }()
-			deadline := time.Now().Add(5 * time.Second)
-			blocked := false
-			for time.Now().Before(deadline) {
-				if e = s.db.QueryRow(`SELECT EXISTS(SELECT FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock')`).Scan(&blocked); e != nil {
-					t.Fatal(e)
-				}
-				if blocked {
-					break
-				}
-				time.Sleep(10 * time.Millisecond)
-			}
-			if !blocked {
-				t.Fatal("publisher did not wait behind concurrent commit")
-			}
+			waitForStateLock(t, s, "%", 1)
 			if e = tx.Commit(); e != nil {
 				t.Fatal(e)
 			}
