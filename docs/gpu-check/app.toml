@@ -86,8 +86,11 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(200 if ok else 503, {"ok": ok})
 
     def do_POST(self):
+        length = self.headers.get("Content-Length") or "0"
+        if not (length.isascii() and length.isdigit()):
+            return self.reply(400, {"error": "invalid Content-Length"})
         # Unread, a body would reset the connection before the client has the reply.
-        self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 1 << 20))
+        self.rfile.read(min(int(length), 1 << 20))
         if self.path != "/run":
             return self.reply(404, {"error": "not found"})
         if not LOCK.acquire(timeout=LIMIT):
@@ -126,5 +129,7 @@ path = "/health"
 [runner]
 mode = "single-shot"
 
+# Machines with onchain payments need a price above zero.
 [price]
+amount = "0.001"
 unit = "fixed"

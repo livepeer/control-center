@@ -728,81 +728,121 @@ func TestReplacementLockTimeoutDiagnostics(t *testing.T) {
 	}
 }
 
-// A rolling replacement can be made smaller before its source is gone, which it
-// may never be on a machine that has too little left for all of it.
-func TestScaleDownDuringRollingReplacement(t *testing.T) {
-	setup := func(t *testing.T) (*Server, map[string]string, CatalogRevision, CatalogRevision, schema.AppAssignment) {
-		t.Helper()
-		s := newTestServer(t)
-		adminA(t, s)
-		c := enroll(t, s, ownerA, strings.Repeat("d", 64))
-		old := publishAssignmentRevision(t, s, registryFixture(t), "")
-		requireStatus(t, putApp(t, s, c, old, 0, 3), 202)
-		next := publishAssignmentRevision(t, s, strings.Replace(registryFixture(t), `app_version = "1"`, `app_version = "2"`, 1), old.RevisionID)
-		requireStatus(t, request(t, s, "POST", appPath(c, old)+"/replace", "session-a", map[string]any{"expected_generation": 1, "target": map[string]any{"revision_id": next.RevisionID, "digest": next.Digest, "expected_generation": 0, "replicas": 3}}), 202)
-		set, _, _ := appBundle(t, s, c)
-		return s, c, old, next, findApp(t, set, next.RevisionID)
+// reportReason sends a Runtime report that gives an assignment this reason.
+func reportReason(t *testing.T, s *Server, c map[string]string, a schema.AppAssignment, reason string, budget *contract.Resources) {
+	t.Helper()
+	requireNoError(t, s.reconcile(t.Context()))
+	w := request(t, s, "GET", "/v1/nodes/"+c["node_id"]+"/config", c["token"], nil)
+	requireStatus(t, w, 200)
+	var m contract.Metadata
+	requireNoError(t, json.Unmarshal([]byte(archiveFiles(t, w.Body.Bytes())["runtime.json"]), &m))
+	report := currentReport(t, s, c["node_id"], machineconfig.Report{NodeID: m.NodeID, CredentialVersion: m.CredentialVersion, Component: "runner", Generation: m.Generation, BundleFormat: contract.BundleFormat, Ready: true, Reason: "ready",
+		Apps: &contract.AppStatus{Budget: budget, Instances: []contract.InstanceStatus{}, Assignments: []contract.AssignmentStatus{{RevisionID: a.RevisionID, Generation: a.Generation, ActivationGeneration: a.ActivationGeneration, Reason: reason}}}})
+	requireStatus(t, request(t, s, "POST", "/v1/nodes/"+c["node_id"]+"/status", c["token"], report), 200)
+}
+
+// A rolling replacement that waits for resources may never finish, such as on a
+// machine that lost a GPU. Making it smaller ends it instead.
+func TestScaleDownReplacementThatWaitsForResources(t *testing.T) {
+	for _, tc := range []struct {
+		reason   string
+		replicas int
+		change   string
+		allowed  bool
+	}{
+		{"gpu_unavailable", 2, "", true},
+		{"gpu_unavailable", 1, "", true},
+		{"resource_refused", 2, "", true},
+		{"gpu_unavailable", 4, "", false},
+		{"", 2, "", false},
+		{"cleanup_pending", 1, "", false},
+		// The report must be about now.
+		{"gpu_unavailable", 2, `UPDATE lpcc.machine_reports SET received_at=now()-interval '3 minutes' WHERE node_id=$1`, false},
+		{"gpu_unavailable", 2, `UPDATE lpcc.machine_reports SET report=jsonb_set(report,'{observed_at}',to_jsonb(now()-interval '3 minutes')),observation=NULL WHERE node_id=$1`, false},
+		{"gpu_unavailable", 2, `UPDATE lpcc.machine_reports SET report=jsonb_set(report,'{clock_uncertain}','true') WHERE node_id=$1`, false},
+		{"gpu_unavailable", 2, `UPDATE lpcc.machine_reports SET report=jsonb_set(report,'{apps,assignments,0,generation}','7') WHERE node_id=$1`, false},
+	} {
+		t.Run(fmt.Sprint(tc.reason, " to ", tc.replicas, " ", tc.change), func(t *testing.T) {
+			s := newTestServer(t)
+			adminA(t, s)
+			c := enroll(t, s, ownerA, strings.Repeat("d", 64))
+			old := publishAssignmentRevision(t, s, registryFixture(t), "")
+			requireStatus(t, putApp(t, s, c, old, 0, 3), 202)
+			next := publishAssignmentRevision(t, s, strings.Replace(registryFixture(t), `app_version = "1"`, `app_version = "2"`, 1), old.RevisionID)
+			requireStatus(t, request(t, s, "POST", appPath(c, old)+"/replace", "session-a", map[string]any{"expected_generation": 1, "target": map[string]any{"revision_id": next.RevisionID, "digest": next.Digest, "expected_generation": 0, "replicas": 3}}), 202)
+			set, _, _ := appBundle(t, s, c)
+			before := findApp(t, set, next.RevisionID)
+			reportReason(t, s, c, before, tc.reason, nil)
+			if tc.change != "" {
+				execSQL(t, s.db, tc.change, c["node_id"])
+			}
+			if !tc.allowed {
+				requireCode(t, putApp(t, s, c, next, 1, tc.replicas), 409, "replacement_blocked")
+				return
+			}
+			requireStatus(t, putApp(t, s, c, next, 1, tc.replicas), 202)
+			set, digest, _ := appBundle(t, s, c)
+			target, source := findApp(t, set, next.RevisionID), findApp(t, set, old.RevisionID)
+			// Instances of the target that already run stay.
+			if target.Replicas != tc.replicas || target.ActivationGeneration != before.ActivationGeneration || !target.StartAllowed || target.StartAfter != nil || target.Replacement != nil || source.Desired != "absent" {
+				t.Fatal("scaled replacement", target, source)
+			}
+			// The same request still succeeds later.
+			reportReason(t, s, c, target, "", nil)
+			requireStatus(t, putApp(t, s, c, next, 1, tc.replicas), 200)
+			requireStatus(t, appReport(t, s, c, source, digest, "removed"), 200)
+			requireStatus(t, putApp(t, s, c, next, 1, tc.replicas), 200)
+			requireStatus(t, putApp(t, s, c, next, 2, 3), 202)
+		})
 	}
-	t.Run("to two", func(t *testing.T) {
-		s, c, old, next, before := setup(t)
-		requireStatus(t, putApp(t, s, c, next, 1, 2), 202)
-		requireStatus(t, putApp(t, s, c, next, 1, 2), 200)
-		set, digest, _ := appBundle(t, s, c)
-		target := findApp(t, set, next.RevisionID)
-		want := *before.Replacement
-		want.Replicas = 2
-		if target.Replicas != 2 || target.ActivationGeneration != before.ActivationGeneration || !target.StartAllowed || target.StartAfter != nil || target.Replacement == nil || *target.Replacement != want {
-			t.Fatal("replacement stopped rolling", target)
-		}
-		requireStatus(t, putApp(t, s, c, next, 2, 3), 409)
-		requireStatus(t, appReport(t, s, c, findApp(t, set, old.RevisionID), digest, "removed"), 200)
-		// The same request still succeeds after the cleanup.
-		requireStatus(t, putApp(t, s, c, next, 1, 2), 200)
-		requireStatus(t, putApp(t, s, c, next, 2, 3), 202)
-	})
-	t.Run("to one", func(t *testing.T) {
-		s, c, old, next, before := setup(t)
-		// Healthy instances of the source would stop at once, so the machine
-		// must be too small for two. Each needs 1 CPU.
-		requireCode(t, putApp(t, s, c, next, 1, 1), 409, "replacement_blocked")
-		reportBudget(t, s, c, &contract.Resources{CPU: 2000, Memory: 64 << 30, Storage: 100 << 30})
-		requireCode(t, putApp(t, s, c, next, 1, 1), 409, "replacement_blocked")
-		reportBudget(t, s, c, &contract.Resources{CPU: 1999, Memory: 64 << 30, Storage: 100 << 30})
-		requireStatus(t, putApp(t, s, c, next, 1, 1), 202)
-		requireStatus(t, putApp(t, s, c, next, 1, 1), 200)
-		set, digest, _ := appBundle(t, s, c)
-		target := findApp(t, set, next.RevisionID)
-		// An instance that already runs stays, and counts as before.
-		if target.Replicas != 1 || target.ActivationGeneration != before.ActivationGeneration || !target.StartAllowed || target.StartAfter != nil || target.Replacement != nil {
-			t.Fatal("one replica must not roll or wait", target)
-		}
-		requireStatus(t, appReport(t, s, c, findApp(t, set, old.RevisionID), digest, "removed"), 200)
-		requireStatus(t, putApp(t, s, c, next, 1, 1), 200)
-	})
-	// Two of the new revision fit, but the first has no room beside what is left
-	// of the source, which stays until then.
-	t.Run("to one beside a larger source", func(t *testing.T) {
-		s := newTestServer(t)
-		adminA(t, s)
-		c := enroll(t, s, ownerA, strings.Repeat("d", 64))
-		large := publishAssignmentRevision(t, s, strings.Replace(registryFixture(t), "cpu = 1\n", "cpu = 2\n", 1), "")
-		requireStatus(t, putApp(t, s, c, large, 0, 3), 202)
-		next := publishAssignmentRevision(t, s, registryFixture(t), large.RevisionID)
-		requireStatus(t, request(t, s, "POST", appPath(c, large)+"/replace", "session-a", map[string]any{"expected_generation": 1, "target": map[string]any{"revision_id": next.RevisionID, "digest": next.Digest, "expected_generation": 0, "replicas": 3}}), 202)
-		reportBudget(t, s, c, &contract.Resources{CPU: 3000, Memory: 64 << 30, Storage: 100 << 30})
-		requireCode(t, putApp(t, s, c, next, 1, 1), 409, "replacement_blocked")
-		reportBudget(t, s, c, &contract.Resources{CPU: 2999, Memory: 64 << 30, Storage: 100 << 30})
-		requireStatus(t, putApp(t, s, c, next, 1, 1), 202)
-	})
-	// Another app's missing GPU is no reason to stop a CPU app's source.
-	t.Run("to one beside an app without its GPU", func(t *testing.T) {
-		s, c, _, next, _ := setup(t)
-		listed := gvisor.NVIDIADrivers()[0]
-		reportGPUs(t, s, c, 1, listed)
-		requireStatus(t, putApp(t, s, c, publishGPU(t, s, "gpu", 1, ""), 0, 1), 202)
-		reportGPUs(t, s, c, 0, listed)
-		requireCode(t, putApp(t, s, c, next, 1, 1), 409, "replacement_blocked")
-	})
+}
+
+// The source stops when the replacement ends, so the smaller target must fit.
+func TestScaledDownReplacementMustFit(t *testing.T) {
+	listed := gvisor.NVIDIADrivers()[0]
+	roomy := contract.Resources{CPU: 64000, Memory: 256 << 30, Storage: 500 << 30}
+	for _, tc := range []struct {
+		name string
+		gpus int
+		// What is left when the replacement waits.
+		cpu, left int64
+		refused   map[int]string
+		fits      int
+	}{
+		{"one GPU left", 1, 64000, 1, map[int]string{2: "insufficient_resources"}, 1},
+		{"two GPUs left", 1, 64000, 2, nil, 2},
+		{"no GPU left", 1, 64000, 0, map[int]string{2: "gpu_unusable", 1: "gpu_unusable"}, 0},
+		// The fixture's instances use 1 CPU each.
+		{"one CPU left", 0, 1999, 3, map[int]string{2: "insufficient_resources"}, 1},
+		// GPUs that other apps miss are not this app's.
+		{"without GPUs", 0, 2000, 0, nil, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newTestServer(t)
+			adminA(t, s)
+			c := enroll(t, s, ownerA, strings.Repeat("d", 64))
+			source := registryFixture(t)
+			if tc.gpus > 0 {
+				source += fmt.Sprintf("\n[resources.gpu]\ncount = %d\n", tc.gpus)
+			}
+			reportGPUs(t, s, c, 3, listed)
+			old := publishAssignmentRevision(t, s, source, "")
+			requireStatus(t, putApp(t, s, c, old, 0, 3), 202)
+			next := publishAssignmentRevision(t, s, strings.Replace(source, `app_version = "1"`, `app_version = "2"`, 1), old.RevisionID)
+			requireStatus(t, request(t, s, "POST", appPath(c, old)+"/replace", "session-a", map[string]any{"expected_generation": 1, "target": map[string]any{"revision_id": next.RevisionID, "digest": next.Digest, "expected_generation": 0, "replicas": 3}}), 202)
+			set, _, _ := appBundle(t, s, c)
+			reportGPUs(t, s, c, int(tc.left), listed)
+			budget := roomy
+			budget.CPU, budget.GPUs = tc.cpu, &tc.left
+			reportReason(t, s, c, findApp(t, set, next.RevisionID), "gpu_unavailable", &budget)
+			for replicas, code := range tc.refused {
+				requireCode(t, putApp(t, s, c, next, 1, replicas), 409, code)
+			}
+			if tc.fits > 0 {
+				requireStatus(t, putApp(t, s, c, next, 1, tc.fits), 202)
+			}
+		})
+	}
 }
 
 func TestReplacementSelectsCleanupPolicyAndPreservesLineage(t *testing.T) {

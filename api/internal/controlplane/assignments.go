@@ -17,6 +17,7 @@ import (
 
 	"github.com/livepeer/control-center/api/internal/controlplane/machineapps"
 	"github.com/livepeer/control-center/api/internal/controlplane/machineconfig"
+	"github.com/livepeer/control-center/runtime/contract"
 	"github.com/livepeer/control-center/runtime/gvisor"
 	"github.com/livepeer/control-center/schema"
 )
@@ -153,7 +154,9 @@ func (s *Server) prepareAssignment(r *http.Request, _ UserIdentity) (AdminApply,
 		}
 		affected := []string{id}
 		changed := false
-		replacesWithGPUs := false
+		// startsGPUs is a change that stops instances before others start that
+		// use GPUs. endsReplacement is one that does so by scaling down.
+		startsGPUs, endsReplacement := false, false
 		if method == "DELETE" || replace {
 			if old.Generation == 0 {
 				return AdminChange{}, problem(404, "assignment_not_found", "Assignment not found.")
@@ -239,7 +242,7 @@ func (s *Server) prepareAssignment(r *http.Request, _ UserIdentity) (AdminApply,
 						return AdminChange{}, e
 					}
 					changed = true
-					replacesWithGPUs = revision.Definition.Resources.GPU != nil
+					startsGPUs = revision.Definition.Resources.GPU != nil
 				}
 			} else {
 				if old.Desired == "absent" {
@@ -303,43 +306,22 @@ func (s *Server) prepareAssignment(r *http.Request, _ UserIdentity) (AdminApply,
 					if e != nil {
 						return AdminChange{}, e
 					}
-					saved := old.AppAssignment
-					if old.Requested != nil {
-						saved = *old.Requested
-					}
-					if old.Generation == *in.Expected+1 && saved.Replacement != nil {
-						// A retry of a change made before the cleanup completed.
-						done = false
-					}
-					switch {
-					case done:
-						a.Replacement = nil
-					case n > base.Replicas:
-						return AdminChange{}, problem(409, "replacement_blocked", "Wait for rolling source cleanup before scaling up.")
-					case n > 1:
-						// Fewer replicas fit a machine that has too little left for
-						// all of them, such as after losing a GPU.
-						rolling := *base.Replacement
-						rolling.Replicas = n
-						a.Replacement = &rolling
-					default:
-						// One replica cannot roll. The source stops at once, healthy
-						// or not, so this is only for a machine that cannot hold two.
-						if old.Generation == *in.Expected {
-							source, e := optionalHead(ctx, tx, node, base.Replacement.RevisionID)
-							if e != nil {
+					// Scaling down ends a replacement that cannot go on: the source
+					// stops, and the target starts on what that frees. A retry finds
+					// the change saved, whatever the reports say by then.
+					if !done && old.Generation == *in.Expected {
+						stuck := false
+						if n < base.Replicas {
+							if stuck, e = waitsForResources(ctx, tx, node, base); e != nil {
 								return AdminChange{}, e
-							}
-							room, e := canRoll(ctx, tx, node, before, id, revision.Definition, source.RevisionRef)
-							if e != nil {
-								return AdminChange{}, e
-							}
-							if room {
-								return AdminChange{}, problem(409, "replacement_blocked", "Scaling to one replica would stop the previous revision at once, and this machine has room for two. Scale to two, or wait for rolling source cleanup.")
 							}
 						}
-						a.Replacement = nil
+						if !stuck {
+							return AdminChange{}, problem(409, "replacement_blocked", "Wait for rolling source cleanup before scaling. Replicas can be reduced sooner only while Runtime reports that the replacement waits for resources.")
+						}
+						startsGPUs, endsReplacement = revision.Definition.Resources.GPU != nil, true
 					}
+					a.Replacement = nil
 				}
 				a.StartAfter = base.StartAfter
 				a.StartAllowed = base.StartAllowed
@@ -371,7 +353,7 @@ func (s *Server) prepareAssignment(r *http.Request, _ UserIdentity) (AdminApply,
 				if err != nil || machineapps.CheckRequestedBudget(node, heads) != nil {
 					return AdminChange{}, problem(400, "assignment_limit", "Requested assignments exceed the machine limits.")
 				}
-				if err = checkResources(ctx, tx, node, before, heads, replacesWithGPUs); err != nil {
+				if err = checkResources(ctx, tx, node, before, heads, startsGPUs, endsReplacement); err != nil {
 					return AdminChange{}, err
 				}
 			}
@@ -422,31 +404,6 @@ func (s *Server) prepareAssignment(r *http.Request, _ UserIdentity) (AdminApply,
 	}, nil
 }
 
-// canRoll says whether the machine has room to finish a rolling replacement
-// with two replicas: for both of them, and before that for one beside an
-// instance of the source. Without a fresh budget it assumes so.
-func canRoll(ctx context.Context, tx *sql.Tx, node string, heads []machineapps.Version, id string, target schema.DefinitionV1, source schema.RevisionRef) (bool, error) {
-	budget, _, err := machineCapacity(ctx, tx, node)
-	if err != nil || budget == nil {
-		return true, err
-	}
-	old, err := loadPinnedRevision(ctx, tx, source)
-	if err != nil {
-		return false, err
-	}
-	others := machineapps.Requested(slices.DeleteFunc(slices.Clone(heads), func(v machineapps.Version) bool { return v.RevisionID == id }))
-	one := machineapps.Limits(target)
-	for _, beside := range []machineapps.Resources{one, machineapps.Limits(old.Definition)} {
-		wanted := machineapps.Sum(others, one, beside)
-		if len(machineapps.Shortages(machineapps.Resources{}, wanted, *budget)) > 0 ||
-			// Missing GPUs do not stop an app that uses none.
-			(target.Resources.GPU != nil && machineapps.GPUShortage(wanted, *budget) != nil) {
-			return false, nil
-		}
-	}
-	return true, nil
-}
-
 // checkResources refuses a change that raises the machine's requested app
 // resources above the budget its Runtime last reported. Without a fresh
 // budget the change is accepted, and Runtime refuses work that does not fit.
@@ -454,19 +411,29 @@ func canRoll(ctx context.Context, tx *sql.Tx, node string, heads []machineapps.V
 // A change that starts instances with GPUs needs more: a Runtime that reports
 // GPUs, since an older one cannot run such apps and would stop applying any app
 // change, and GPUs that apps can use now and after the next host update.
-func checkResources(ctx context.Context, tx *sql.Tx, node string, before, after []machineapps.Version, replacesWithGPUs bool) error {
+//
+// A change that ends a replacement which waits for resources stops the source,
+// so what is left must fit, although it needs less than before.
+func checkResources(ctx context.Context, tx *sql.Tx, node string, before, after []machineapps.Version, startsGPUs, endsReplacement bool) error {
 	budget, gpus, err := machineCapacity(ctx, tx, node)
 	if err != nil {
 		return err
 	}
 	requested, wanted := machineapps.Requested(before), machineapps.Requested(after)
-	startsGPUs := replacesWithGPUs || machineapps.GPUs(wanted) > machineapps.GPUs(requested)
+	startsGPUs = startsGPUs || machineapps.GPUs(wanted) > machineapps.GPUs(requested)
+	if endsReplacement {
+		requested = machineapps.Resources{}
+	}
 	if startsGPUs {
 		if gpus == nil {
 			return problem(409, "gpu_capacity_unknown", "The machine has not reported its GPUs in the last two minutes, so apps that use GPUs cannot start on it.")
 		}
 		if !gpus.Usable {
-			return problem(409, "gpu_unusable", "Apps cannot use this machine's GPUs now ("+gpus.Reason+"). Its status page says what to do.")
+			message := "Apps cannot use this machine's GPUs now (" + gpus.Reason + "). Its status page says what to do."
+			if gpus.Reason == gpuDriverUnknown {
+				message = "Runtime did not report this machine's NVIDIA driver version (" + gpus.Reason + "), so it is unknown whether gVisor supports it. Check on the host that the driver is loaded, such as with nvidia-smi."
+			}
+			return problem(409, "gpu_unusable", message)
 		}
 	}
 	if budget == nil {
@@ -500,28 +467,57 @@ type gpuAdmission struct {
 // their driver, so gVisor's support for it is unknown.
 const gpuDriverUnknown = "gpu_driver_unknown"
 
+// freshReport reads a component's report from the machine's current enrollment.
+// It returns nil when what the report says was observed over two minutes ago, or
+// at an unknown time, however recently it arrived.
+func freshReport(ctx context.Context, q machineapps.Querier, node, component string) (*machineconfig.Report, error) {
+	var raw []byte
+	var received time.Time
+	err := q.QueryRowContext(ctx, `SELECT r.report || COALESCE(r.observation,'{}'::jsonb),r.received_at FROM lpcc.machine_reports r JOIN lpcc.enrollments e USING(node_id)
+ WHERE r.node_id=$1 AND r.component=$2 AND r.credential_version=e.credential_version AND e.retired_at IS NULL`, node, component).Scan(&raw, &received)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var report machineconfig.Report
+	if err := json.Unmarshal(raw, &report); err != nil {
+		return nil, err
+	}
+	if machineconfig.ObservationTime(report, received).Before(time.Now().Add(-2 * time.Minute)) {
+		return nil, nil
+	}
+	return &report, nil
+}
+
+// waitsForResources says whether Runtime reports that this version of an
+// assignment cannot start instances for lack of GPUs or other resources.
+func waitsForResources(ctx context.Context, q machineapps.Querier, node string, v machineapps.Version) (bool, error) {
+	report, err := freshReport(ctx, q, node, "runner")
+	if err != nil || report == nil || report.Apps == nil {
+		return false, err
+	}
+	return slices.ContainsFunc(report.Apps.Assignments, func(a contract.AssignmentStatus) bool {
+		return a.RevisionID == v.RevisionID && a.Generation == v.Generation && (a.Reason == "gpu_unavailable" || a.Reason == "resource_refused")
+	}), nil
+}
+
 // machineCapacity returns the machine's app resources budget, as
 // machineapps.Budget does, and whether apps can use its GPUs. The latter is nil
-// when its Runtime has not reported both under the current enrollment in the
-// last two minutes, the budget's window.
+// without a fresh report of both.
 func machineCapacity(ctx context.Context, q machineapps.Querier, node string) (*machineapps.Resources, *gpuAdmission, error) {
 	budget, err := machineapps.Budget(ctx, q, node)
 	if err != nil || budget == nil || budget.GPUs == nil {
 		return budget, nil, err
 	}
-	var raw []byte
-	err = q.QueryRowContext(ctx, `SELECT r.report FROM lpcc.machine_reports r JOIN lpcc.enrollments e USING(node_id)
- WHERE r.node_id=$1 AND r.component='runtime' AND r.credential_version=e.credential_version AND e.retired_at IS NULL
- AND r.received_at>now()-interval '2 minutes'`, node).Scan(&raw)
-	if errors.Is(err, sql.ErrNoRows) {
-		return budget, nil, nil
+	runner, err := freshReport(ctx, q, node, "runner")
+	if err != nil || runner == nil {
+		return budget, nil, err
 	}
-	if err != nil {
-		return nil, nil, err
-	}
-	var report machineconfig.Report
-	if err := json.Unmarshal(raw, &report); err != nil {
-		return nil, nil, err
+	report, err := freshReport(ctx, q, node, "runtime")
+	if err != nil || report == nil {
+		return budget, nil, err
 	}
 	// The two reports are sent apart, so after losing a GPU one of them can
 	// still count it.
@@ -529,7 +525,7 @@ func machineCapacity(ctx context.Context, q machineapps.Querier, node string) (*
 		n := int64(*s.Allocatable)
 		budget.GPUs = &n
 	}
-	return budget, gpusUsable(report, *budget.GPUs), nil
+	return budget, gpusUsable(*report, *budget.GPUs), nil
 }
 
 func gpusUsable(report machineconfig.Report, count int64) *gpuAdmission {

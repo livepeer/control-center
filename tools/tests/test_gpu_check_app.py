@@ -95,6 +95,10 @@ class GPUCheckApp(unittest.TestCase):
             self.assertGreater(result.pop('ms'), 0)
             self.assertEqual(result, {'gpu': {'devices': 1, 'name': 'NVIDIA L4', 'memory_mib': 22528,
                                               'uuid': 'GPU-00010203-0405-0607-0809-0a0b0c0d0e0f'}})
+        for length in ('-1', 'x', '1.5', '\u00b2'):
+            with socket.create_connection(('127.0.0.1', int(url.rsplit(':', 1)[1])), timeout=20) as client:
+                client.sendall(('POST /run HTTP/1.0\r\nContent-Length: %s\r\n\r\n' % length).encode('latin-1'))
+                self.assertIn(b' 400 ', client.recv(100))
         self.assertEqual(self.call(url + '/other')[0], 404)
         self.assertEqual(self.call(url + '/other', 'POST', b'')[0], 404)
 

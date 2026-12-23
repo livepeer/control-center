@@ -183,9 +183,9 @@ export function MachineApps({ session, machine, authorityFailure }: { session: S
   const next = listing?.next_after_revision_id
   const selectedUnknown = !selectedAssignment && !!next && !!selected && selected.revision_id > next
   const assignShortage = selectedUnknown ? [] : shortages(listing?.capacity, false, selectedLimits, reserved(selectedAssignment, selected?.definition))
-  const replicaShortage = (a: Assignment) => validCount(count(a)) ? shortages(listing?.capacity, false, limits(a.revision?.definition, count(a)), reserved(a, a.revision?.definition)) : []
-  // One replica cannot roll, so the API stops what is left of the source.
-  const stopsSource = (a: Assignment) => !!a.replacement && !a.completed_at && (a.replicas ?? 1) > 1 && count(a) === 1
+  // Scaling down ends a replacement that is stuck, which stops its source.
+  const stopsSource = (a: Assignment) => !!a.replacement && !a.completed_at && validCount(count(a)) && count(a) < (a.replicas ?? 1)
+  const replicaShortage = (a: Assignment) => validCount(count(a)) ? shortages(listing?.capacity, stopsSource(a), limits(a.revision?.definition, count(a)), reserved(a, a.revision?.definition)) : []
   const replaceable = (a: Assignment) => !!selected && selected.revision_id !== a.revision_id && selected.name === a.revision?.name
   // Shown only when resources are what stops the replacement.
   const replaceShortage = (a: Assignment) => replaceable(a) && !selectedUnknown && !selected?.lifecycle.retired_at && !(a.start_after && !a.start_allowed) && !(selectedAssignment && (present(selectedAssignment) || !selectedAssignment.completed_at)) ? shortages(listing?.capacity, true, selectedLimits, reserved(a, a.revision?.definition), reserved(selectedAssignment, selected?.definition)) : []
@@ -218,7 +218,7 @@ export function MachineApps({ session, machine, authorityFailure }: { session: S
         <button className="button" disabled={busy} onClick={() => mutate(`${base}/${a.revision_id}`, 'DELETE', { expected_generation: a.generation })}>Remove revision {a.revision?.revision}</button>
         <button className="button" disabled={busy || !selected || selected.revision_id === a.revision_id || selected.name !== a.revision?.name || !!selected.lifecycle.retired_at || !validCount(replicas) || !!(a.start_after && !a.start_allowed) || replaceShortage(a).length > 0 || limitsPending || !!(selectedAssignment && (present(selectedAssignment) || !selectedAssignment.completed_at))} aria-describedby={`replace-shortage-${a.revision_id}`} onClick={() => selected && mutate(`${base}/${a.revision_id}/replace`, 'POST', { expected_generation: a.generation, target: { revision_id: selected.revision_id, digest: selected.digest, expected_generation: selectedAssignment?.generation || 0, replicas } })}>Replace revision {a.revision?.revision}</button></>}
       </div>
-      {present(a) && <p id={`replicas-outage-${a.revision_id}`} role="note" aria-live="polite" className={stopsSource(a) ? 'notice error' : 'shortage-empty'}>{stopsSource(a) ? 'Saving one replica stops the previous revision before this one can take over. If this revision does not start, the app stays down.' : ''}</p>}
+      {present(a) && <p id={`replicas-outage-${a.revision_id}`} role="note" aria-live="polite" className={stopsSource(a) ? 'notice error' : 'shortage-empty'}>{stopsSource(a) ? 'Saving fewer replicas is possible only while this replacement waits for resources. It stops the previous revision before this one can take over. If this revision does not start, the app stays down.' : ''}</p>}
       {present(a) && <><Shortage id={`replicas-shortage-${a.revision_id}`} action={`Saving ${count(a)} replicas`} messages={replicaShortage(a)} /><Shortage id={`replace-shortage-${a.revision_id}`} action={`Replacing revision ${a.revision?.revision}`} messages={replaceShortage(a)} /></>}
     </li>)}</ul>
     {listing?.assignments.length === 0 && <p>No app assignments.</p>}{listing?.next_after_revision_id && <button className="button" disabled={busy} onClick={() => load(listing.next_after_revision_id!)}>More assignments</button>}

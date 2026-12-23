@@ -120,13 +120,13 @@ Multiple revisions coexist with one assignment per revision and enrollment. New 
 
 ### GPU capacity
 
-Starting instances that use GPUs needs a machine that reported all of this in the last two minutes, whether the change assigns an app, adds replicas or replaces a revision:
+Starting instances that use GPUs needs a machine that observed and reported all of this in the last two minutes, whether the change assigns an app, adds replicas or replaces a revision:
 
 - how many GPUs apps can use. Only a Runtime that can run GPU apps reports it. Without it the change is refused with `409` `gpu_capacity_unknown`, unlike other resources;
 - GPUs that apps can use, with an NVIDIA driver that the gVisor release Control Center installs supports. Otherwise it is refused with `409` `gpu_unusable` and the reason, which the [machine status](machine-status.md#read-the-gpu-inventory) explains;
 - enough GPUs for every present assignment. Otherwise it is refused with `409` `insufficient_resources` on `resources.gpu`. A replacement is refused for this also when it needs no more GPUs than before, since it stops the old instance first.
 
-A machine can lose GPUs later. Running apps keep the GPUs they have, and an app that cannot get one waits as `gpu_unavailable`. Healthy instances are then not restarted for a changed secret or a rolling replacement. **Manage apps** says that the machine has too few GPUs. Scale down or remove apps that use GPUs until the rest fit, which is always possible, or restore the GPU.
+A machine can lose GPUs later. Running apps keep the GPUs they have, and an app that cannot get one waits as `gpu_unavailable`. Healthy instances are then not restarted for a changed secret or a rolling replacement. **Manage apps** says that the machine has too few GPUs. Scale down or remove apps that use GPUs until the rest fit, or restore the GPU.
 
 Do not roll the Runtime image back to a release that cannot run GPU apps while any is assigned, also one that an operator denied. That Runtime cannot read them, and stops applying any app change.
 
@@ -140,11 +140,11 @@ Do not roll the Runtime image back to a release that cannot run GPU apps while a
 
 - Matching replica limits above one roll within the shared limit. Each successor must be ready and registered before the next source is withdrawn. Target failure pauses replacement.
 - A limit of one or differing limits requires source cleanup first.
-- Rolling cleanup blocks adding replicas and replacement chains. Replicas can be reduced, such as on a machine that has too little left for all of them. The last ready instance stays until another is ready. One replica cannot roll, so reducing to one stops the source at once, and is refused while the machine has room for two. A blocked sequential target cannot be replaced. Removing the target continues source removal. Wait for cleanup acknowledgement before reassigning a removed revision.
+- Rolling cleanup blocks replica edits and replacement chains. While Runtime reports that the target waits for GPUs or other resources, its replicas can be reduced. That ends the rolling replacement: the source stops, and the target starts on what that frees, so the fewer replicas must fit. A blocked sequential target cannot be replaced. Removing the target continues source removal. Wait for cleanup acknowledgement before reassigning a removed revision.
 
 - Equal replica limits `> 1` roll within that combined limit, waiting for each successor to become ready and registered before withdrawing another source and pausing on target failure.
 - Limit `1` or differing limits complete source cleanup first.
-- Adding replicas and replacement chains are blocked during rolling cleanup, and blocked sequential targets cannot be replaced again.
+- Replica edits and replacement chains are blocked during rolling cleanup, except for reducing a target that waits for resources. Blocked sequential targets cannot be replaced again.
 - Removing a target keeps source removal active, and reassigning a removing revision waits for acknowledged cleanup.
 
 **Applied — health unverified** confirms replica reconciliation and safe scale-down only. Health, registration, capacity, and discoverability are tracked separately, and bundle delivery alone leaves completion unconfirmed. Assignment details show pinned settings, actor, time, and paginated desired history.

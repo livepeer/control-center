@@ -322,22 +322,36 @@ test('apps that use GPUs start only on GPUs the machine has', async ({ page }) =
   await expect(page.getByRole('button', { name: 'Replace revision 2' })).toBeEnabled()
 })
 
-test('scaling a rolling replacement to one replica warns about the outage', async ({ page }) => {
+test('scaling down a rolling replacement warns about the outage', async ({ page }) => {
   const state = await setup(page)
-  const warning = page.getByText('Saving one replica stops the previous revision before this one can take over.')
+  const warning = page.getByText('It stops the previous revision before this one can take over.')
   state.assignments = [{ ...assignment(r2, 2), replicas: 3, replacement: { source_revision_id: r1 } }]
   await page.getByRole('button', { name: 'Refresh assignments' }).click()
-  await page.getByLabel(`Replicas for ${r2}`).fill('2')
-  await expect(warning).toHaveCount(0)
+  await page.getByLabel(`Replicas for ${r2}`).fill('4')
   // The live region is there before the warning, so it is announced.
   await expect(page.locator(`#replicas-outage-${r2}`)).toHaveAttribute('aria-live', 'polite')
-  await page.getByLabel(`Replicas for ${r2}`).fill('1')
+  await expect(warning).toHaveCount(0)
+  await page.getByLabel(`Replicas for ${r2}`).fill('2')
   await expect(warning).toBeVisible()
   await expect(page.getByRole('button', { name: 'Save replicas' })).toHaveAccessibleDescription(/stops the previous revision/)
   // A finished replacement has nothing left to stop.
   state.assignments[0].completed_at = '2026-12-23T00:00:00Z'
   await page.getByRole('button', { name: 'Refresh assignments' }).click()
   await expect(warning).toHaveCount(0)
+})
+
+test('a stuck replacement is scaled down only to what fits', async ({ page }) => {
+  const state = await setup(page, { cpu_millicores: 64000, memory_bytes: 256 * 2 ** 30, ephemeral_storage_bytes: 500 * 2 ** 30, gpus: 1 }, { count: 1, video: false })
+  state.gpus = { usable: true }
+  state.assignments = [{ ...assignment(r2, 2), revision: withGPU(revision(r2, 2), { count: 1, video: false }), replicas: 3, replacement: { source_revision_id: r1 } }]
+  await page.getByRole('button', { name: 'Refresh assignments' }).click()
+  const save = page.getByRole('button', { name: 'Save replicas' })
+  await page.getByLabel(`Replicas for ${r2}`).fill('2')
+  await expect(page.locator(`#replicas-shortage-${r2}`)).toHaveText(/need 2 and the machine has 1 for apps/)
+  await expect(save).toBeDisabled()
+  await page.getByLabel(`Replicas for ${r2}`).fill('1')
+  await expect(page.locator(`#replicas-shortage-${r2}`)).toHaveText('')
+  await expect(save).toBeEnabled()
 })
 
 test('an API without GPU admission decides about GPU apps itself', async ({ page }) => {

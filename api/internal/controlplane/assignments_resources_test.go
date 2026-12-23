@@ -228,6 +228,19 @@ func TestGPUAdmissionNeedsUsableGPUs(t *testing.T) {
 			reportGPUs(t, s, c, 1, listed)
 			execSQL(t, s.db, `UPDATE lpcc.machine_reports SET received_at=now()-interval '3 minutes' WHERE node_id=$1 AND component='runtime'`, c["node_id"])
 		}, "gpu_capacity_unknown", nil, ""},
+		// These arrived just now, but tell of earlier.
+		{"old inventory", func(t *testing.T, s *Server, c map[string]string) {
+			reportGPUs(t, s, c, 1, listed)
+			execSQL(t, s.db, `UPDATE lpcc.machine_reports SET report=jsonb_set(report,'{observed_at}',to_jsonb(now()-interval '3 minutes')),observation=NULL WHERE node_id=$1 AND component='runtime'`, c["node_id"])
+		}, "gpu_capacity_unknown", nil, ""},
+		{"old budget", func(t *testing.T, s *Server, c map[string]string) {
+			reportGPUs(t, s, c, 1, listed)
+			execSQL(t, s.db, `UPDATE lpcc.machine_reports SET report=jsonb_set(report,'{observed_at}',to_jsonb(now()-interval '3 minutes')),observation=NULL WHERE node_id=$1 AND component='runner'`, c["node_id"])
+		}, "gpu_capacity_unknown", nil, ""},
+		{"uncertain clock", func(t *testing.T, s *Server, c map[string]string) {
+			reportGPUs(t, s, c, 1, listed)
+			execSQL(t, s.db, `UPDATE lpcc.machine_reports SET report=jsonb_set(report,'{clock_uncertain}','true') WHERE node_id=$1 AND component='runtime'`, c["node_id"])
+		}, "gpu_capacity_unknown", nil, ""},
 		{"an earlier enrollment's inventory", func(t *testing.T, s *Server, c map[string]string) {
 			reportGPUs(t, s, c, 1, listed)
 			execSQL(t, s.db, `UPDATE lpcc.machine_reports SET credential_version=credential_version-1 WHERE node_id=$1 AND component='runtime'`, c["node_id"])
