@@ -44,7 +44,8 @@ BEGIN
  FROM lpcc.publisher_service_accounts a
  WHERE a.account_id=k.account_id AND a.catalog_id=NEW.catalog_id AND k.revoked_at IS NULL
  AND NOT EXISTS(SELECT FROM lpcc.publisher_memberships m JOIN auth.users u ON u.id=m.user_id
-  WHERE m.catalog_id=NEW.catalog_id AND u.deleted_at IS NULL);
+  WHERE m.catalog_id=NEW.catalog_id AND u.deleted_at IS NULL AND NOT u.is_anonymous
+   AND (u.banned_until IS NULL OR u.banned_until<=now()));
  RETURN NEW;
 END $$;
 CREATE TRIGGER revoke_teamless_publisher_credentials

@@ -13,7 +13,6 @@ import (
 )
 
 const publisherTokenPrefix = "lpcc_pub_"
-const activeServiceSponsor = `NOT u.is_anonymous AND (u.banned_until IS NULL OR u.banned_until<=clock_timestamp())`
 
 const livePublisherCredential = ` FROM lpcc.publisher_service_credentials k
  JOIN lpcc.publisher_service_accounts a USING(account_id)
@@ -81,7 +80,7 @@ func (a registryActor) requireCatalogAccess(ctx context.Context, q rowQuerier, s
 	// Keep a human member live through the write, including against deletion by Auth.
 	var member string
 	err := q.QueryRowContext(ctx, `SELECT m.user_id::text`+livePublisherMembers+`
-	 AND c.slug=$4 AND `+activeServiceSponsor+` AND m.catalog_id=(SELECT a.catalog_id`+livePublisherCredential+`
+	 AND c.slug=$4 AND m.catalog_id=(SELECT a.catalog_id`+livePublisherCredential+`
 	  AND a.account_id=$2 AND (NOT $3::boolean OR a.can_retire))
 	 ORDER BY m.user_id LIMIT 1 FOR SHARE OF u`, a.credentialID, a.id, retire, slug).Scan(&member)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -108,21 +107,14 @@ func (a registryActor) requirePublishingEligibility(ctx context.Context, tx *sql
 	if a.credentialID == "" {
 		return requirePublisherOperator(ctx, tx, a.id)
 	}
-	return requireServiceSponsor(ctx, tx, slug, "")
-}
-
-// Issuance and rotation require the acting member to qualify. Publication may
-// rely on any qualifying member of the team.
-func requireServiceSponsor(ctx context.Context, tx *sql.Tx, slug, userID string) error {
 	var address string
 	err := tx.QueryRowContext(ctx, `SELECT o.address FROM lpcc.publisher_catalogs c
 	 JOIN lpcc.publisher_memberships m USING(catalog_id)
 	 JOIN auth.users u ON u.id=m.user_id
 	 JOIN lpcc.orchestrator_memberships om ON om.user_id=u.id
 	 JOIN lpcc.orchestrators o ON o.address=om.orchestrator_address
-	 WHERE c.slug=lower($1 COLLATE "C") AND u.deleted_at IS NULL AND o.retirement_requested_at IS NULL
-	 AND `+activeServiceSponsor+` AND (NULLIF($2,'') IS NULL OR u.id=NULLIF($2,'')::uuid)
-	 ORDER BY m.user_id,o.address LIMIT 1 FOR SHARE OF u,om,o`, slug, userID).Scan(&address)
+	 WHERE c.slug=$1 AND o.retirement_requested_at IS NULL AND `+activePublisherAccount+`
+	 ORDER BY m.user_id,o.address LIMIT 1 FOR SHARE OF u,om,o`, slug).Scan(&address)
 	if errors.Is(err, sql.ErrNoRows) {
 		return problem(403, "publisher_orchestrator_required", "A catalog member must belong to an active orchestrator to publish.")
 	}

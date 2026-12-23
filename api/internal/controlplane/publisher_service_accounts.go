@@ -93,7 +93,7 @@ func (s *Server) preparePublisherServiceCreation(r *http.Request, user UserIdent
 		if err != nil {
 			return AdminChange{}, err
 		}
-		if err := requireServiceSponsor(ctx, tx, slug, actor.ID); err != nil {
+		if err := requirePublisherOperator(ctx, tx, actor.ID); err != nil {
 			return AdminChange{}, err
 		}
 		account := publisherServiceAccount{Name: strings.ToLower(in.Name), CanRetire: in.CanRetire}
@@ -161,7 +161,7 @@ func (s *Server) preparePublisherServiceRotation(r *http.Request, user UserIdent
 		if account.DisabledAt != nil {
 			return AdminChange{}, problem(409, "publisher_service_account_disabled", "This service account is disabled.")
 		}
-		if err := requireServiceSponsor(ctx, tx, r.PathValue("catalog"), actor.ID); err != nil {
+		if err := requirePublisherOperator(ctx, tx, actor.ID); err != nil {
 			return AdminChange{}, err
 		}
 		var active int

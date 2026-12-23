@@ -115,7 +115,7 @@ func TestPublisherServiceAccountStewardship(t *testing.T) {
 	requireStatus(t, publish("video"), 201)
 	execSQL(t, s.db, `DELETE FROM lpcc.orchestrator_memberships WHERE user_id=$1`, ownerB)
 	requireCode(t, publish("audio"), 403, "publisher_orchestrator_required") // A is no longer on the team.
-	execSQL(t, s.db, `UPDATE auth.users SET deleted_at=now() WHERE id=$1`, ownerB)
+	execSQL(t, s.db, `UPDATE auth.users SET banned_until=now()+interval '1 day' WHERE id=$1`, ownerB)
 	requireStatus(t, request(t, s, "GET", serviceCatalog+"/apps", credential.Token, nil), 403)
 	requireStatus(t, request(t, s, "POST", "/api/admin/publisher/catalogs/acme/recover", "session-a",
 		map[string]string{"email": "a@example.invalid"}), 204)
