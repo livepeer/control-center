@@ -167,7 +167,7 @@ async function setup(page: Page, existing = false, paginated = false) {
       return route.fulfill({ json: { user_id: actor, is_admin: state.admin && actor === id, administrators: [], machines: [] } })
     }
     if (p.endsWith('/machines')) return route.fulfill({ json: { machines: [] } })
-    if (p === '/api/admin/apps/validate') {
+    if (p === '/api/admin/apps/validate' || p === '/api/admin/apps/example/validate') {
       if (state.hold) { state.held = route; return }
       if (state.reject) return route.fulfill({ status: state.reject, json: { error: 'Fix definition', code: 'invalid_definition', fields: [{ path: 'price.amount', code: 'invalid_field', message: 'Positive price required.' }] } })
       return route.fulfill({ json: { definition: { name: 'example' }, digest: 'sha256:validated', payment_mode: 'offchain' } })
@@ -308,12 +308,14 @@ test('creating another app waits for its metadata before another edit', async ({
   await page.getByRole('button', { name: 'Cancel edit' }).click()
   state.createdName = 'beta'; state.head = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
   await page.getByRole('button', { name: 'Create app', exact: true }).click()
+  await page.getByLabel('Catalog slug', { exact: true }).fill('audio')
   await page.getByLabel('New app TOML').fill('name="beta"')
   await page.getByRole('button', { name: 'Validate definition' }).click()
   await expect(page.getByRole('button', { name: 'Publish definition' })).toBeEnabled()
   state.holdHistory = true
   await page.getByRole('button', { name: 'Publish definition' }).click()
   await expect.poll(() => !!state.heldHistory).toBe(true)
+  expect(state.published).toHaveProperty('catalog', 'audio')
   await expect(page.getByRole('button', { name: 'Publish new revision', exact: true })).toBeDisabled()
   await state.heldHistory!.fulfill({ json: { app: { name: 'beta', head: { revision_id: state.head } }, revisions: [], next_before_revision: null, payment_mode: 'offchain' } })
   await page.getByRole('button', { name: 'Publish new revision', exact: true }).click()

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -148,7 +149,7 @@ func TestAssignmentResourceAdmissionKeepsDeniedReservation(t *testing.T) {
 	reportBudget(t, s, c, &contract.Resources{CPU: 1500, Memory: 8 << 30, Storage: 100 << 30})
 	r := publishAssignmentRevision(t, s, registryFixture(t), "")
 	requireStatus(t, putApp(t, s, c, r, 0, 1), 202)
-	requireStatus(t, request(t, s, "PUT", "/api/operator/apps/"+r.Name+"/policy?orchestrator_address="+orchA, "session-a", map[string]any{"denied": true, "expected_generation": 0}), 200)
+	requireStatus(t, request(t, s, "PUT", "/api/operator/apps/"+url.PathEscape(r.CatalogPath)+"/policy?orchestrator_address="+orchA, "session-a", map[string]any{"denied": true, "expected_generation": 0}), 200)
 	other := publishAssignmentRevision(t, s, strings.Replace(registryFixture(t), `name = "whoami"`, `name = "other"`, 1), "")
 	requireShortage(t, putApp(t, s, c, other, 0, 1), "resources.cpu")
 }

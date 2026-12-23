@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"uuid"
 
 	"github.com/livepeer/control-center/api/internal/controlplane/machineapps"
 	"github.com/livepeer/control-center/schema"
@@ -17,7 +18,7 @@ const testPublisherCatalogs = "/api/publisher/catalogs"
 
 func publisherFixture(t *testing.T, workload, publicName string) string {
 	t.Helper()
-	source := strings.Replace(registryFixture(t), `name = "whoami"`, fmt.Sprintf("name = %q", workload), 1)
+	source := strings.Replace(implicitRegistryFixture(t), `name = "whoami"`, fmt.Sprintf("name = %q", workload), 1)
 	return source + fmt.Sprintf("\n[[apps]]\nname = %q\npath = \"/music\"\n[apps.price]\namount = \"0.001\"\n", publicName)
 }
 
@@ -88,7 +89,7 @@ func TestPublisherCatalogOwnership(t *testing.T) {
 		{publisherFixture(t, "Other/Music", "music"), "name"},
 		{badNested, "apps[1].name"},
 		{source + "\n[[apps]]\nname = \"Acme/MUSIC\"\npath = \"/duplicate\"\n", "apps[1].name"},
-		{registryFixture(t), "apps"},
+		{implicitRegistryFixture(t), "apps"},
 	} {
 		for _, path := range []string{acme + "/validate", acme} {
 			w := publish(path, "session-a", bad.source)
@@ -146,7 +147,7 @@ path =`, 1)), 200)
 	if count(t, s, `SELECT count(*) FROM lpcc.admin_audit_events WHERE outcome='failure'`) != failedBefore {
 		t.Fatal("publisher failures and ownership denials generated audit writes")
 	}
-	requireStatus(t, publish("/api/admin/apps", "session-a", publisherFixture(t, "legacy", "OTHER/Music")), 409)
+	requireStatus(t, publish("/api/admin/apps", "session-a", publisherFixture(t, "another", "OTHER/Music")), 400)
 	machine := enroll(t, s, ownerA, strings.Repeat("a", 64))
 	requireStatus(t, putApp(t, s, machine, a, 0, 2), 202)
 	set, _, _ := appBundle(t, s, machine)
@@ -195,45 +196,83 @@ path =`, 1)), 200)
 	}
 }
 
-func TestPublisherMigrationLeavesLegacyAppsEditable(t *testing.T) {
+func TestPublisherMigrationCatalogsExistingWorkloads(t *testing.T) {
 	s := newTestServer(t)
 	adminA(t, s)
 	machine := enroll(t, s, ownerA, strings.Repeat("a", 64))
-	source := publisherFixture(t, "legacy", "Existing/Music")
-	legacy := readPublished(t, request(t, s, "POST", "/api/admin/apps", "session-a", map[string]string{"source_toml": source}), 201)
-	requireStatus(t, putApp(t, s, machine, legacy, 0, 2), 202)
-	legacyPath := "/api/admin/apps/LEGACY/revisions"
-	latestSource := strings.NewReplacer(`app_version = "1"`, `app_version = "2"`, "Existing/Music", "Current/Music").Replace(source)
-	latest := readPublished(t, request(t, s, "POST", legacyPath, "session-a", map[string]string{"source_toml": latestSource, "expected_head_revision_id": legacy.RevisionID}), 201)
-	requireStatus(t, request(t, s, "PUT", "/api/operator/apps/legacy/policy?orchestrator_address="+orchA, "session-a", map[string]any{"expected_generation": 0, "denied": false}), 200)
-
-	// Reapply the migration to a legacy registry and its pinned assignment.
 	requireNoError(t, rollbackMigrationsThrough(t.Context(), s.db, 22))
+	type priorRevision struct {
+		id, source, digest string
+	}
+	seed := func(name, source string, revision int) priorRevision {
+		t.Helper()
+		d, err := schema.ParseTOML([]byte(source))
+		requireNoError(t, err)
+		canonical, err := schema.CanonicalBytes(d)
+		requireNoError(t, err)
+		prior := priorRevision{uuid.New().String(), source, schema.Digest(canonical)}
+		execSQL(t, s.db, `INSERT INTO lpcc.apps(name) VALUES($1) ON CONFLICT DO NOTHING`, name)
+		execSQL(t, s.db, `INSERT INTO lpcc.app_revisions
+		 (revision_id,app_name,revision,app_version,schema_version,canonical_format,canonical,digest,source_toml,published_by)
+		 VALUES($1,$2,$3,$4,1,$5,$6,$7,$8,$9)`, prior.id, name, revision, d.AppVersion, schema.CanonicalFormat, canonical, prior.digest, source, ownerA)
+		execSQL(t, s.db, `INSERT INTO lpcc.app_revision_state(revision_id) VALUES($1)`, prior.id)
+		execSQL(t, s.db, `UPDATE lpcc.apps SET head_revision_id=$2,next_revision=$3 WHERE name=$1`, name, prior.id, revision+1)
+		return prior
+	}
+	old := seed("audio", publisherFixture(t, "audio", "Existing/Music"), 1)
+	current := seed("audio", strings.Replace(publisherFixture(t, "audio", "Current/Music"), `app_version = "1"`, `app_version = "2"`, 1), 2)
+	bare := seed("whoami", implicitRegistryFixture(t), 1)
+	mixed := seed("mixed", publisherFixture(t, "mixed", "Existing/Music")+"\n[[apps]]\nname = \"Current/Video\"\npath = \"/video\"\n", 1)
+	execSQL(t, s.db, `INSERT INTO lpcc.operator_app_policy(orchestrator_address,app_name,denied) VALUES($1,'audio',false)`, orchA)
+
+	pinned := CatalogRevision{ResolvedRevision: schema.ResolvedRevision{RevisionRef: schema.RevisionRef{RevisionID: old.id, Digest: old.digest}}}
+	requireStatus(t, putApp(t, s, machine, pinned, 0, 2), 202)
 	requireNoError(t, Migrate(t.Context(), s.db))
-	if count(t, s, `SELECT count(*) FROM lpcc.apps WHERE name='legacy' AND catalog_id IS NULL`) != 1 || count(t, s, `SELECT count(*) FROM lpcc.publisher_catalogs WHERE slug='existing' AND reserved`) != 1 {
-		t.Fatal("legacy catalog or reservation changed")
+	assignment, err := machineapps.Head(t.Context(), s.db, machine["node_id"], old.id)
+	requireNoError(t, err)
+	if assignment.AppName != "current/audio" || assignment.Digest != old.digest ||
+		assignment.Revision == nil || assignment.Revision.Definition.Apps[0].Name != "Existing/Music" {
+		t.Fatal("migration changed the pinned assignment")
+	}
+	for path, revision := range map[string]priorRevision{
+		"current/audio": old, "control-center/whoami": bare, "control-center/mixed": mixed,
+	} {
+		got := request(t, s, "GET", "/api/admin/apps/"+url.PathEscape(path)+"/revisions/"+revision.id, "session-a", nil)
+		requireStatus(t, got, 200)
+		var actual CatalogRevision
+		requireNoError(t, json.Unmarshal(got.Body.Bytes(), &actual))
+		if actual.CatalogPath != path || actual.Digest != revision.digest || actual.SourceTOML != revision.source {
+			t.Fatalf("migration changed revision %s: %s", path, got.Body.String())
+		}
+	}
+	if count(t, s, `SELECT count(*) FROM lpcc.apps WHERE catalog_id IS NULL`) != 0 ||
+		count(t, s, `SELECT count(*) FROM lpcc.operator_app_policy WHERE app_name='current/audio' AND generation=1 AND NOT denied`) != 1 {
+		t.Fatal("migration lost catalog or policy")
 	}
 	requireStatus(t, request(t, s, "POST", testPublisherCatalogs, "session-b", map[string]string{"slug": "ExIsTiNg"}), 409)
-	if count(t, s, `SELECT count(*) FROM lpcc.operator_app_policy WHERE app_name='legacy' AND generation=1 AND NOT denied`) != 1 {
-		t.Fatal("legacy operator policy changed during migration")
-	}
-	legacyRead := request(t, s, "GET", legacyPath+"/"+legacy.RevisionID, "session-a", nil)
-	requireStatus(t, legacyRead, 200)
-	if body := legacyRead.Body.String(); !strings.Contains(body, legacy.Digest) || !strings.Contains(body, `"retired_by":null`) || !strings.Contains(body, `"published_by":"`+ownerA+`"`) {
-		t.Fatal(legacyRead.Body.String())
-	}
-	head, err := machineapps.Head(t.Context(), s.db, machine["node_id"], legacy.RevisionID)
-	requireNoError(t, err)
-	if head.Digest != legacy.Digest || head.Revision.Definition.Apps[0].Name != "Existing/Music" {
-		t.Fatal("legacy pinned definition changed")
-	}
-	updated := map[string]string{"source_toml": strings.Replace(latestSource, `app_version = "2"`, `app_version = "3"`, 1), "expected_head_revision_id": latest.RevisionID}
-	requireStatus(t, request(t, s, "POST", legacyPath, "session-b", updated), 403)
-	revision := readPublished(t, request(t, s, "POST", legacyPath, "session-a", updated), 201)
+	requireStatus(t, request(t, s, "GET", testPublisherCatalogs+"/current/apps", "session-b", nil), 403)
+	path := "/api/admin/apps/current%2Faudio/revisions"
+	updated := map[string]string{"source_toml": strings.Replace(current.source, `app_version = "2"`, `app_version = "3"`, 1), "expected_head_revision_id": current.id}
+	requireStatus(t, request(t, s, "POST", path, "session-b", updated), 403)
+	revision := readPublished(t, request(t, s, "POST", path, "session-a", updated), 201)
 	if revision.Definition.Apps[0].Name != "Current/Music" {
-		t.Fatal("legacy admin publication rewrote the public name")
+		t.Fatal("admin publication changed the discovery name")
 	}
-	requireStatus(t, request(t, s, "POST", legacyPath+"/"+revision.RevisionID+"/retire", "session-a", map[string]int{"expected_state_version": 1}), 200)
+	bareSource := strings.Replace(bare.source, `app_version = "1"`, `app_version = "2"`, 1)
+	bareRevision := readPublished(t, request(t, s, "POST", "/api/admin/apps/control-center%2Fwhoami/revisions", "session-a",
+		map[string]string{"source_toml": bareSource, "expected_head_revision_id": bare.id}), 201)
+	if len(bareRevision.Definition.Apps) != 0 || bareRevision.Definition.Name != "whoami" {
+		t.Fatal("admin publication changed the implicit discovery name")
+	}
+	updated["source_toml"] = strings.Replace(updated["source_toml"], "Current/Music", "Other/Music", 1)
+	updated["expected_head_revision_id"] = revision.RevisionID
+	requireStatus(t, request(t, s, "POST", path, "session-a", updated), 400)
+	path = "/api/admin/apps/control-center%2Fmixed/revisions"
+	updated = map[string]string{"source_toml": strings.Replace(mixed.source, `app_version = "1"`, `app_version = "2"`, 1), "expected_head_revision_id": mixed.id}
+	mixedRevision := readPublished(t, request(t, s, "POST", path, "session-a", updated), 201)
+	if mixedRevision.Definition.Apps[0].Name != "Existing/Music" || mixedRevision.Definition.Apps[1].Name != "Current/Video" {
+		t.Fatal("admin publication changed mixed public names")
+	}
 }
 
 func TestPublisherRollbackWaitsForCatalogCreation(t *testing.T) {
@@ -241,7 +280,8 @@ func TestPublisherRollbackWaitsForCatalogCreation(t *testing.T) {
 	tx, err := s.policyTx(t.Context())
 	requireNoError(t, err)
 	defer tx.Rollback()
-	_, err = tx.Exec(`INSERT INTO lpcc.publisher_catalogs(slug) VALUES('concurrent')`)
+	_, err = tx.Exec(`WITH created AS (INSERT INTO lpcc.publisher_catalogs(slug) VALUES('concurrent') RETURNING catalog_id)
+     INSERT INTO lpcc.publisher_memberships(catalog_id,user_id) SELECT catalog_id,$1 FROM created`, ownerA)
 	requireNoError(t, err)
 	rolledBack := make(chan error, 1)
 	go func() { rolledBack <- rollbackMigrationsThrough(t.Context(), s.db, 22) }()

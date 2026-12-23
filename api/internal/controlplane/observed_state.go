@@ -439,7 +439,12 @@ func observeDiscovery(v *machineObservation, route tunnel.RoutingState, status f
 func (a observedAssignment) membershipQueries(i contract.InstanceStatus, serviceURL, proxyTemplate string) []fleet.MembershipQuery {
 	names := a.DiscoveryApps
 	if len(names) == 0 {
-		names = []string{a.Name}
+		// An implicit registration uses the local name from the workload definition.
+		name := a.Name
+		if _, local, qualified := strings.Cut(name, "/"); qualified {
+			name = local
+		}
+		names = []string{name}
 	}
 	queries := make([]fleet.MembershipQuery, len(names))
 	for n, name := range names {

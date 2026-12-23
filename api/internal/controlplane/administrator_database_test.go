@@ -81,8 +81,7 @@ func TestAdministratorDatabasePrivileges(t *testing.T) {
 		}
 		var view, execute bool
 		if err := db.QueryRow(`SELECT has_table_privilege($1,'lpcc.machine_app_heads','SELECT,INSERT,UPDATE,DELETE'),
-		 EXISTS(SELECT FROM unnest(ARRAY['lpcc.remove_machine_apps(text,text)','lpcc.legacy_app_prefixes(bytea)','lpcc.reserve_legacy_app_prefixes()']) AS fn
-		        WHERE has_function_privilege($1,fn,'EXECUTE'))`, role).Scan(&view, &execute); err != nil || view || execute {
+		 has_function_privilege($1,'lpcc.remove_machine_apps(text,text)','EXECUTE')`, role).Scan(&view, &execute); err != nil || view || execute {
 			t.Fatal("assignment view/function access", role, view, execute, err)
 		}
 		var truncate, sequence bool
@@ -133,7 +132,7 @@ func TestAdministratorDatabasePrivileges(t *testing.T) {
 		}
 	}
 	// Even accidental table/schema grants must not bypass the no-policy RLS layer.
-	if _, err := db.Exec(`INSERT INTO lpcc.administrator_grants(grant_id,email) VALUES('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','admin@example.invalid'); INSERT INTO lpcc.apps(name) VALUES('private'); GRANT USAGE ON SCHEMA lpcc TO authenticated; GRANT ALL ON lpcc.administrator_grants,lpcc.admin_audit_events,lpcc.apps TO authenticated`); err != nil {
+	if _, err := db.Exec(`INSERT INTO lpcc.administrator_grants(grant_id,email) VALUES('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','admin@example.invalid'); INSERT INTO lpcc.apps(name,catalog_id) SELECT 'control-center/private',catalog_id FROM lpcc.publisher_catalogs WHERE slug='control-center'; GRANT USAGE ON SCHEMA lpcc TO authenticated; GRANT ALL ON lpcc.administrator_grants,lpcc.admin_audit_events,lpcc.apps TO authenticated`); err != nil {
 		t.Fatal(err)
 	}
 	for _, table := range []string{"administrator_grants", "apps"} {

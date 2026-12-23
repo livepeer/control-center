@@ -88,7 +88,7 @@ func (s *Server) addPublisherTools(server *mcp.Server) {
 			if err != nil {
 				return nil, err
 			}
-			return validateRegistryDefinition(in.Source, slug, path)
+			return s.validateRegistryDefinition(ctx, in.Source, slug, path)
 		})
 	addUserTool(s, server, "publish_publisher_app", "Publish a new workload or revision. For an update, supply the workload name and its current head revision ID.", false,
 		func(ctx context.Context, user string, in struct {
@@ -109,7 +109,7 @@ func (s *Server) addPublisherTools(server *mcp.Server) {
 				}
 				action = "app.create"
 			}
-			apply, err := s.prepareRegistryPublication(slug, path, in.Source, in.Expected, create)
+			apply, err := s.prepareRegistryPublication(ctx, slug, path, in.Source, in.Expected, create, false)
 			if err != nil {
 				return nil, err
 			}
@@ -124,7 +124,7 @@ func (s *Server) addPublisherTools(server *mcp.Server) {
 			if err != nil {
 				return nil, err
 			}
-			apply, err := prepareRegistryRetirement(slug, path, in.RevisionID, in.Expected)
+			apply, err := prepareRegistryRetirement(slug, path, in.RevisionID, in.Expected, false)
 			if err != nil {
 				return nil, err
 			}

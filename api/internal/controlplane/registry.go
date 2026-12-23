@@ -6,6 +6,7 @@ import (
 	"errors"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"uuid"
@@ -26,61 +27,107 @@ func definitionProblem(err error) error {
 func registryInput(r *http.Request, out any) error {
 	return boundedInput(r, out, 2<<20)
 }
-func registryDefinition(source, slug string) (schema.DefinitionV1, []byte, error) {
+func registryDefinition(source, slug string, previous *schema.DefinitionV1) (schema.DefinitionV1, []byte, error) {
 	d, err := schema.ParseTOML([]byte(source))
 	if err != nil {
 		return d, nil, definitionProblem(err)
 	}
 	d.Name = strings.ToLower(d.Name)
-	if slug != "" {
-		if len(d.Apps) == 0 {
-			return d, nil, definitionProblem(&schema.ValidationError{Fields: []schema.FieldError{{Path: "apps", Code: "invalid_field", Message: "Include at least one explicit public app."}}})
-		}
-		var fields []schema.FieldError
-		for i := range d.Apps {
-			local := strings.TrimPrefix(strings.ToLower(d.Apps[i].Name), slug+"/")
-			if !schema.ValidName(local) {
-				fields = append(fields, schema.FieldError{Path: "apps[" + strconv.Itoa(i) + "].name", Code: "invalid_field", Message: "Use a local app name or qualify it with this catalog slug."})
+	if len(d.Apps) == 0 && (previous == nil || len(previous.Apps) != 0) {
+		return d, nil, definitionProblem(&schema.ValidationError{Fields: []schema.FieldError{{Path: "apps", Code: "invalid_field", Message: "Include at least one explicit public app."}}})
+	}
+	var fields []schema.FieldError
+	for i := range d.Apps {
+		app := &d.Apps[i]
+		local := strings.TrimPrefix(strings.ToLower(app.Name), slug+"/")
+		// A published app can retain its public names when its catalog changes.
+		if previous != nil {
+			i := slices.IndexFunc(previous.Apps, func(prior schema.App) bool { return strings.EqualFold(prior.Name, app.Name) })
+			if i >= 0 {
+				app.Name = previous.Apps[i].Name
 				continue
 			}
-			d.Apps[i].Name = qualifyCatalogApp(slug, local)
 		}
-		if len(fields) > 0 {
-			return d, nil, definitionProblem(&schema.ValidationError{Fields: fields})
+		if !schema.ValidName(local) {
+			fields = append(fields, schema.FieldError{Path: "apps[" + strconv.Itoa(i) + "].name", Code: "invalid_field", Message: "Use a local app name or qualify it with this catalog slug."})
+			continue
 		}
+		app.Name = qualifyCatalogApp(slug, local)
+	}
+	if len(fields) > 0 {
+		return d, nil, definitionProblem(&schema.ValidationError{Fields: fields})
 	}
 	// Validate again after qualification, including case collisions and length.
 	b, err := schema.CanonicalBytes(d)
 	return d, b, definitionProblem(err)
 }
 
-func (s *Server) validateApp(w http.ResponseWriter, r *http.Request, user UserIdentity) {
-	slug := r.PathValue("catalog")
-	name := r.PathValue("name")
-	if name != "" && !validCatalogApp(name) {
-		s.respondError(w, problem(400, "invalid_app_name", "Use a valid catalog app path."))
-		return
+type registryDraft struct {
+	Source   string `json:"source_toml"`
+	Catalog  string `json:"catalog,omitempty"`
+	Expected string `json:"expected_head_revision_id,omitempty"`
+}
+
+func registryCatalog(r *http.Request, selected string) (slug string, admin bool, err error) {
+	if slug = r.PathValue("catalog"); slug != "" {
+		return slug, false, nil
 	}
-	if slug == "" {
-		var err error
-		if slug, err = s.authorizeCatalogPath(r, user); err != nil {
-			s.respondError(w, err)
-			return
+	if name := r.PathValue("name"); name != "" {
+		if !validCatalogApp(name) {
+			return "", true, problem(400, "invalid_app_name", "Use a valid catalog app path.")
 		}
+		return catalogSlug(name), true, nil
 	}
-	var input struct {
-		Source string `json:"source_toml"`
+	if selected == "" {
+		selected = defaultCatalogSlug
 	}
+	if !catalogSlugPattern.MatchString(selected) {
+		return "", true, problem(400, "invalid_catalog_slug", "Choose a valid catalog slug.")
+	}
+	return strings.ToLower(selected), true, nil
+}
+
+func (s *Server) validateApp(w http.ResponseWriter, r *http.Request, user UserIdentity) {
+	var input registryDraft
 	if err := registryInput(r, &input); err != nil {
 		s.respondError(w, err)
 		return
 	}
-	result, err := validateRegistryDefinition(input.Source, slug, name)
+	slug, admin, err := registryCatalog(r, input.Catalog)
+	if err == nil && admin {
+		err = requireCatalogWriter(r.Context(), s.db, slug, user.ID, true)
+	}
+	if err != nil {
+		s.respondError(w, err)
+		return
+	}
+	result, err := s.validateRegistryDefinition(r.Context(), input.Source, slug, r.PathValue("name"))
 	s.respondRegistry(w, result, err)
 }
 
-func validateRegistryDefinition(source, slug, name string) (map[string]any, error) {
-	d, b, err := registryDefinition(source, slug)
+func (s *Server) priorDefinition(ctx context.Context, name, revision string) (*schema.DefinitionV1, error) {
+	if name == "" {
+		return nil, nil
+	}
+	var canonical []byte
+	err := s.db.QueryRowContext(ctx, `SELECT r.canonical FROM lpcc.app_revisions r JOIN lpcc.apps a ON a.name=r.app_name
+	 WHERE a.name=lower($1 COLLATE "C") AND r.revision_id=COALESCE(NULLIF($2,'')::uuid,a.head_revision_id)`, name, revision).Scan(&canonical)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	d, err := schema.DecodeCanonical(canonical)
+	return &d, err
+}
+
+func (s *Server) validateRegistryDefinition(ctx context.Context, source, slug, name string) (map[string]any, error) {
+	previous, err := s.priorDefinition(ctx, name, "")
+	if err != nil {
+		return nil, err
+	}
+	d, b, err := registryDefinition(source, slug, previous)
 	if err != nil {
 		return nil, err
 	}
@@ -105,68 +152,87 @@ func (s *Server) preparePublishApp(r *http.Request, u UserIdentity) (AdminApply,
 	return s.preparePublication(r, u, false)
 }
 func (s *Server) preparePublication(r *http.Request, user UserIdentity, create bool) (AdminApply, error) {
-	slug, err := s.authorizeCatalogPath(r, user)
-	if err != nil {
-		return nil, err
-	}
-	name := r.PathValue("name")
-	if !create && !validCatalogApp(name) {
-		return nil, problem(400, "app_name_mismatch", "Definition name must match the app path.")
-	}
-	var input struct {
-		Source   string `json:"source_toml"`
-		Expected string `json:"expected_head_revision_id"`
-	}
+	var input registryDraft
 	if err := registryInput(r, &input); err != nil {
 		return nil, err
 	}
-	return s.prepareRegistryPublication(slug, name, input.Source, input.Expected, create)
-}
-
-func (s *Server) prepareRegistryPublication(slug, name, source, expected string, create bool) (AdminApply, error) {
-	d, b, err := registryDefinition(source, slug)
+	if r.PathValue("catalog") != "" {
+		if _, err := s.authorizeCatalogPath(r, user); err != nil {
+			return nil, err
+		}
+	}
+	slug, admin, err := registryCatalog(r, input.Catalog)
 	if err != nil {
 		return nil, err
 	}
-	appPath := qualifyCatalogApp(slug, d.Name)
+	if admin {
+		if err := requireCatalogWriter(r.Context(), s.db, slug, user.ID, true); err != nil {
+			return nil, err
+		}
+	}
+	return s.prepareRegistryPublication(r.Context(), slug, r.PathValue("name"), input.Source, input.Expected, create, admin)
+}
+
+func (s *Server) prepareRegistryPublication(ctx context.Context, slug, name, source, expected string, create, admin bool) (AdminApply, error) {
 	if !create {
 		parsed, err := uuid.Parse(expected)
 		if err != nil || parsed == (uuid.UUID{}) {
 			return nil, problem(400, "invalid_precondition", "Provide expected_head_revision_id as a UUID.")
 		}
 		expected = parsed.String()
-		if appPath != strings.ToLower(name) {
-			return nil, problem(400, "app_name_mismatch", "Definition name must match the app path.")
-		}
 	}
+	previous, err := s.priorDefinition(ctx, name, expected)
+	if err != nil {
+		return nil, err
+	}
+	d, b, err := registryDefinition(source, slug, previous)
+	if err != nil {
+		return nil, err
+	}
+	appPath := qualifyCatalogApp(slug, d.Name)
+	if !create && appPath != strings.ToLower(name) {
+		return nil, problem(400, "app_name_mismatch", "Definition name must match the app path.")
+	}
+
 	return func(ctx context.Context, tx *sql.Tx, u UserIdentity) (AdminChange, error) {
-		if err := requirePublisher(ctx, tx, slug, u.ID); err != nil {
+		if err := requireCatalogWriter(ctx, tx, slug, u.ID, admin); err != nil {
 			return AdminChange{}, err
 		}
 		return s.publishRevision(ctx, tx, u, appPath, slug, d, source, expected, create, b)
 	}, nil
 }
 func (s *Server) prepareRetireApp(r *http.Request, user UserIdentity) (AdminApply, error) {
-	slug, err := s.authorizeCatalogPath(r, user)
+	if r.PathValue("catalog") != "" {
+		if _, err := s.authorizeCatalogPath(r, user); err != nil {
+			return nil, err
+		}
+	}
+	slug, admin, err := registryCatalog(r, "")
 	if err != nil {
 		return nil, err
 	}
+	if admin {
+		if err := requireCatalogWriter(r.Context(), s.db, slug, user.ID, true); err != nil {
+			return nil, err
+		}
+	}
+
 	var input struct {
 		Expected int64 `json:"expected_state_version"`
 	}
 	if err := registryInput(r, &input); err != nil {
 		return nil, err
 	}
-	return prepareRegistryRetirement(slug, r.PathValue("name"), r.PathValue("revision_id"), input.Expected)
+	return prepareRegistryRetirement(slug, r.PathValue("name"), r.PathValue("revision_id"), input.Expected, admin)
 }
 
-func prepareRegistryRetirement(slug, name, revisionID string, expected int64) (AdminApply, error) {
+func prepareRegistryRetirement(slug, name, revisionID string, expected int64, admin bool) (AdminApply, error) {
 	id, err := uuid.Parse(revisionID)
 	if err != nil || expected < 1 {
 		return nil, problem(400, "invalid_precondition", "Provide a revision UUID and positive expected_state_version.")
 	}
 	return func(ctx context.Context, tx *sql.Tx, u UserIdentity) (AdminChange, error) {
-		if err := requirePublisher(ctx, tx, slug, u.ID); err != nil {
+		if err := requireCatalogWriter(ctx, tx, slug, u.ID, admin); err != nil {
 			return AdminChange{}, err
 		}
 		rev, err := loadRevision(ctx, tx, name, id.String())

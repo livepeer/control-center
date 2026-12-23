@@ -11,7 +11,6 @@ import (
 	"time"
 	"uuid"
 
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/livepeer/control-center/schema"
 )
 
@@ -155,7 +154,7 @@ func (s *Server) publishRevision(ctx context.Context, tx *sql.Tx, user UserIdent
 			return AdminChange{}, problem(404, "app_not_found", "App not found.")
 		}
 		if _, err = tx.ExecContext(ctx, `INSERT INTO lpcc.apps(name,catalog_id) VALUES($1,
-		 (SELECT catalog_id FROM lpcc.publisher_catalogs WHERE slug=$2 AND NOT reserved))`, appPath, slug); err != nil {
+		 (SELECT catalog_id FROM lpcc.publisher_catalogs WHERE slug=$2))`, appPath, slug); err != nil {
 			return AdminChange{}, err
 		}
 		next = 1
@@ -169,10 +168,6 @@ func (s *Server) publishRevision(ctx context.Context, tx *sql.Tx, user UserIdent
 
 	id := uuid.New().String()
 	_, err = tx.ExecContext(ctx, `INSERT INTO lpcc.app_revisions(revision_id,app_name,revision,app_version,schema_version,canonical_format,canonical,digest,source_toml,published_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, id, appPath, next, d.AppVersion, d.SchemaVersion, schema.CanonicalFormat, b, digest, source, user.ID)
-	var pg *pgconn.PgError
-	if errors.As(err, &pg) && pg.ConstraintName == "legacy_app_catalog_slug" {
-		return AdminChange{}, problem(409, "catalog_slug_owned", "A public app name uses a publisher catalog slug.")
-	}
 	if err == nil {
 		_, err = tx.ExecContext(ctx, `INSERT INTO lpcc.app_revision_state(revision_id) VALUES($1)`, id)
 	}

@@ -11,20 +11,16 @@ import (
 	"github.com/livepeer/control-center/schema"
 )
 
+const defaultCatalogSlug = "control-center"
+
 var catalogSlugPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`)
 
 func validCatalogApp(name string) bool {
 	slug, local, qualified := strings.Cut(name, "/")
-	if !qualified {
-		return schema.ValidName(name)
-	}
-	return catalogSlugPattern.MatchString(slug) && schema.ValidName(local)
+	return qualified && catalogSlugPattern.MatchString(slug) && schema.ValidName(local)
 }
 
 func qualifyCatalogApp(slug, name string) string {
-	if slug == "" {
-		return name
-	}
 	return slug + "/" + name
 }
 
@@ -117,10 +113,6 @@ func (s *Server) publisherCatalogList(ctx context.Context, userID, after string,
 
 func (s *Server) authorizeCatalogPath(r *http.Request, user UserIdentity) (string, error) {
 	slug, name := r.PathValue("catalog"), r.PathValue("name")
-	if slug == "" {
-		slug = catalogSlug(name)
-		return slug, requirePublisher(r.Context(), s.db, slug, user.ID)
-	}
 	slug, path, err := s.publisherPath(r.Context(), user.ID, slug, name)
 	if err != nil {
 		return "", err
@@ -141,12 +133,20 @@ func (s *Server) publisherPath(ctx context.Context, userID, slug, name string) (
 		}
 		name = qualifyCatalogApp(slug, strings.ToLower(name))
 	}
-	return slug, name, requirePublisher(ctx, s.db, slug, userID)
+	return slug, name, requireCatalogWriter(ctx, s.db, slug, userID, false)
 }
 
-func requirePublisher(ctx context.Context, q rowQuerier, slug, userID string) error {
-	if slug == "" {
-		return nil
+func requireCatalogWriter(ctx context.Context, q rowQuerier, slug, userID string, admin bool) error {
+	if admin {
+		var teamless bool
+		err := q.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1`+livePublisherMembers+` AND m.catalog_id=catalog.catalog_id)
+		 FROM lpcc.publisher_catalogs catalog WHERE slug=$1`, slug).Scan(&teamless)
+		if errors.Is(err, sql.ErrNoRows) {
+			return problem(404, "catalog_not_found", "Catalog not found.")
+		}
+		if err != nil || teamless {
+			return err
+		}
 	}
 	_, err := publisherMembership(ctx, q, slug, userID)
 	return err
@@ -155,7 +155,7 @@ func requirePublisher(ctx context.Context, q rowQuerier, slug, userID string) er
 const livePublisherMembers = ` FROM lpcc.publisher_memberships m
  JOIN lpcc.publisher_catalogs c USING(catalog_id)
  JOIN auth.users u ON u.id=m.user_id
- WHERE NOT c.reserved AND u.deleted_at IS NULL`
+ WHERE u.deleted_at IS NULL`
 
 func publisherMembership(ctx context.Context, q rowQuerier, slug, userID string) (publisherCatalog, error) {
 	var catalog publisherCatalog
@@ -179,7 +179,7 @@ func lockPublisherAccount(ctx context.Context, tx *sql.Tx, userID string) error 
 func (s *Server) publisherRead(next func(http.ResponseWriter, *http.Request, UserIdentity)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		user, err := s.user(r.Context(), bearer(r))
-		if err == nil {
+		if err == nil && r.PathValue("catalog") != "" {
 			_, err = s.authorizeCatalogPath(r, user)
 		}
 		if err != nil {

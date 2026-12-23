@@ -215,7 +215,7 @@ func (s *Server) preparePublisherRecovery(r *http.Request, _ UserIdentity) (Admi
 		}
 		var catalogID string
 		err := tx.QueryRowContext(ctx, `SELECT catalog_id::text FROM lpcc.publisher_catalogs
-		 WHERE slug=$1 AND NOT reserved`, strings.ToLower(slug)).Scan(&catalogID)
+		 WHERE slug=$1`, strings.ToLower(slug)).Scan(&catalogID)
 		if errors.Is(err, sql.ErrNoRows) {
 			err = problem(404, "catalog_not_found", "Catalog not found.")
 		}

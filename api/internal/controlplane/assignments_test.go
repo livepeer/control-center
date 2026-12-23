@@ -329,7 +329,7 @@ func TestAssignmentAuthorizationPolicyAndInvalidChanges(t *testing.T) {
 	bad.Digest = "sha256:" + strings.Repeat("0", 64)
 	requireStatus(t, putApp(t, s, c, bad, 0, 1), 409)
 	requireStatus(t, putApp(t, s, c, r, 0, 1), 202)
-	requireStatus(t, request(t, s, "POST", "/api/admin/apps/whoami/revisions/"+r.RevisionID+"/retire", "session-a", map[string]int{"expected_state_version": 1}), 200)
+	requireStatus(t, request(t, s, "POST", "/api/admin/apps/control-center%2Fwhoami/revisions/"+r.RevisionID+"/retire", "session-a", map[string]int{"expected_state_version": 1}), 200)
 	requireStatus(t, putApp(t, s, c, r, 1, 2), 202)
 	set, _, _ := appBundle(t, s, c)
 	findApp(t, set, r.RevisionID)
@@ -410,7 +410,7 @@ func TestMachineRemovalWaitsForAppsAndRetainsTerminalCleanup(t *testing.T) {
 				execSQL(t, s.db, `UPDATE lpcc.machine_states SET rollout=jsonb_set(rollout,'{drain_started_at}',to_jsonb($1::text))`, time.Now().Add(-time.Hour).Format(time.RFC3339Nano))
 				execSQL(t, s.db, `UPDATE lpcc.machine_reports SET received_at=now()-interval '1 hour'`)
 				head, err := machineapps.Head(t.Context(), s.db, c["node_id"], r.RevisionID)
-				if err != nil || head.Revision != nil || head.AppName != "whoami" || head.RevisionNumber != 1 {
+				if err != nil || head.Revision != nil || head.AppName != "control-center/whoami" || head.RevisionNumber != 1 {
 					t.Fatal("compact removal lost administrative identity", head, err)
 				}
 				requireStatus(t, appReport(t, s, c, set.Entries[0], digest, "removed"), 200)

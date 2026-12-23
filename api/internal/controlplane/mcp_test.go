@@ -453,7 +453,7 @@ func TestMCPTools(t *testing.T) {
 		{"list_members", ownScope, ownerA},
 		{"list_machines", ownScope, own},
 		{"get_machine_status", map[string]any{"node_id": own}, own},
-		{"list_apps", ownScope, app.Name},
+		{"list_apps", ownScope, app.CatalogPath},
 		{"list_members", foreignScope, "orchestrator_access_required"},
 		{"list_machines", foreignScope, "orchestrator_access_required"},
 		{"list_apps", foreignScope, "orchestrator_access_required"},
@@ -470,9 +470,9 @@ func TestMCPTools(t *testing.T) {
 	requireContent(call("get_machine_status", map[string]any{"node_id": own}), "machine_not_found")
 	token = adminToken
 	requireContent(call("set_app_policy", map[string]any{
-		"orchestrator_address": orchA, "name": app.Name, "denied": true,
+		"orchestrator_address": orchA, "name": app.CatalogPath, "denied": true,
 	}), "expected_generation")
-	change := map[string]any{"orchestrator_address": orchB, "name": app.Name, "denied": true, "expected_generation": 0}
+	change := map[string]any{"orchestrator_address": orchB, "name": app.CatalogPath, "denied": true, "expected_generation": 0}
 	requireContent(call("set_app_policy", change), "orchestrator_access_required")
 	change["orchestrator_address"] = orchA
 	policyBody := mcpRPCBody(t, "tools/call", map[string]any{"name": "set_app_policy", "arguments": change})
@@ -537,7 +537,7 @@ func TestMCPTools(t *testing.T) {
 	var audited int
 	requireNoError(t, s.db.QueryRow(`SELECT count(*) FROM lpcc.admin_audit_events
  WHERE actor_id=$1 AND target_id=$2 AND action IN ('orchestrator.policy.deny','orchestrator.policy.allow')`,
-		ownerA, orchA+"/"+app.Name).Scan(&audited))
+		ownerA, orchA+"/"+app.CatalogPath).Scan(&audited))
 	if audited != 2 {
 		t.Fatalf("policy audit events for the signed-in actor = %d", audited)
 	}

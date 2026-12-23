@@ -69,25 +69,25 @@ Catalog prices stay generic and immutable. Assignment and registration check com
 
 ## Publish and retire revisions
 
-1. Sign in as admin, open **Administration → App catalog**, and select **Create app**.
+1. Sign in as admin, open **Administration → App catalog**, and select **Create app**. Choose a catalog slug. The default is `control-center`.
 2. Paste TOML, select **Validate definition**, fix field errors, review normalized output, and select **Publish definition**.
 3. For updates, select the app and choose **Publish new revision** (refresh base and revalidate on conflicts).
 
 Open an app to inspect history, original TOML, normalized settings, and publication details. **Retire revision** permanently retires a revision while keeping history.
 
-The catalog stores app paths in lowercase and matches them case-insensitively. Different workloads in one catalog can expose the same public `[[apps]]` name.
+Every workload belongs to one catalog. Administrators can publish and retire revisions for catalogs with no active members. In catalogs with active members, only members can publish and retire revisions. Catalog paths are lowercase and match case-insensitively. Different workloads in one catalog can expose the same public `[[apps]]` name.
 
 Publishing a definition that matches an active revision returns that revision, including after formatting-only edits. A match to a retired revision returns `409 revision_retired`. Change the definition to publish a new revision. The latest revision can be retired.
 
 ### Publish from a publisher catalog
 
 1. Sign in, open **Publisher catalogs**, and create a catalog with an available slug. The slug is lowercased and your account becomes the first member.
-2. Select **Create app** in your catalog and provide TOML with one or more `[[apps]]`. Use a local workload key for the top-level `name`. For example, `music` in catalog `acme` has the catalog path `acme/music`, and a public entry named `visualizer` or `Acme/Visualizer` becomes `acme/visualizer`. Another catalog's prefix or names that collide after normalization invalidate the definition.
+2. Select **Create app** in your catalog and provide TOML with one or more `[[apps]]`. Use a local workload key for the top-level `name`. For example, `music` in catalog `acme` has the catalog path `acme/music`, and a public entry named `visualizer` or `Acme/Visualizer` becomes `acme/visualizer`. New public names use the catalog prefix. An update can retain public names from its publication base. Names that collide after normalization invalidate the definition.
 3. Validate and publish the definition. Every member can publish or retire any revision in the catalog. Revisions are attributed to the publisher. An administrator assigns a revision and replica count to serve it. Discovery matches public app names case-insensitively and can return multiple registered endpoints with the same name.
 
 Open **Members** in the catalog to invite a teammate, remove a member, or leave. An invitation link expires after 24 hours and one signed-in account can accept it while the inviter still has access. The last active member must wait until someone else joins before leaving.
 
-If all member accounts are deleted, open **Administration → Recover publisher membership**. An administrator can restore access to a verified existing account using the catalog slug. The catalog keeps its revisions and assignments.
+For a catalog with no active members, open **Administration → Recover publisher membership**. An administrator can restore access to a verified existing account using the catalog slug. The catalog keeps its revisions and assignments.
 
 ### Catalog API
 
@@ -95,14 +95,16 @@ Routes under `/api/admin/apps` require administrator authorization.
 
 | Route | Purpose | Body |
 | --- | --- | --- |
-| `POST /api/admin/apps/validate` | Validate only | `source_toml` |
+| `POST /api/admin/apps/validate` | Validate a new app | `source_toml`, optional `catalog` |
 | `POST /api/admin/apps/{name}/validate` | Validate an update within the app's catalog | `source_toml` |
 | `GET /api/admin/apps` | List apps | — |
 | `GET /api/admin/apps/{name}` | View app and revisions | — |
 | `GET /api/admin/apps/{name}/revisions/{id}` | View revision and TOML | — |
-| `POST /api/admin/apps` | Publish new app | `source_toml` |
+| `POST /api/admin/apps` | Publish a new app | `source_toml`, optional `catalog` |
 | `POST /api/admin/apps/{name}/revisions` | Publish revision | `source_toml`, `expected_head_revision_id` |
 | `POST /api/admin/apps/{name}/revisions/{id}/retire` | Retire revision | `expected_state_version` |
+
+For new administrator submissions, `catalog` defaults to `control-center`. New definitions include at least one explicit `[[apps]]` entry.
 
 List routes accept `limit` (default `50`, max `100`) and exclusive cursors `after_name` and `before_revision`. Mutations return the revision and `changed`, stale preconditions return `409`, and validation errors report fields.
 
