@@ -163,7 +163,7 @@ func TestReportBudgetPreservesProofAndOmissionCounts(t *testing.T) {
 
 func TestReportCarriesTheBudgetReadFromTheNode(t *testing.T) {
 	c, input, k, _, r, now := fixtureController(t)
-	k.view.Budget, k.view.BudgetKnown = Resources{2000, 4 << 30, -1}, true
+	k.view.Budget, k.view.BudgetKnown = Resources{2000, 4 << 30, -1, 2}, true
 	// An API that does not advertise the field refuses reports carrying it.
 	tick(t, c)
 	if b := r.reports[len(r.reports)-1].Apps.Budget; b != nil {
@@ -173,6 +173,17 @@ func TestReportCarriesTheBudgetReadFromTheNode(t *testing.T) {
 	tick(t, c)
 	if b := r.reports[len(r.reports)-1].Apps.Budget; b == nil || *b != (contract.Resources{CPU: 2000, Memory: 4 << 30, Storage: 0}) {
 		t.Fatal("budget not reported, or a reservation larger than the node was reported", b)
+	}
+	// GPUs have their own flag, for an API that accepts only the older budget.
+	input.value.Metadata.AppGPUs = true
+	tick(t, c)
+	if b := r.reports[len(r.reports)-1].Apps.Budget; b == nil || b.GPUs == nil || *b.GPUs != 2 {
+		t.Fatal("GPU budget not reported", b)
+	}
+	k.view.Budget.GPUs = 0
+	tick(t, c)
+	if b := r.reports[len(r.reports)-1].Apps.Budget; b == nil || b.GPUs == nil || *b.GPUs != 0 {
+		t.Fatal("a machine without GPUs must report zero, not leave GPUs out", b)
 	}
 	k.view.BudgetKnown = false
 	tick(t, c)
@@ -206,8 +217,8 @@ func TestAssignmentRefusalIsSpecificBeforeInstanceCreation(t *testing.T) {
 	set.Entries = append(set.Entries, second)
 	input.set(t, set)
 	// Enough for only the first assignment's requested replicas.
-	limit := resources(set.Entries[0].Revision.Definition.Resources.Limits)
-	k.view.Budget = Resources{limit.CPU * int64(set.Entries[0].Replicas), limit.Memory * int64(set.Entries[0].Replicas), limit.Storage * int64(set.Entries[0].Replicas)}
+	limit := resources(set.Entries[0].Revision.Definition.Resources)
+	k.view.Budget = Resources{limit.CPU * int64(set.Entries[0].Replicas), limit.Memory * int64(set.Entries[0].Replicas), limit.Storage * int64(set.Entries[0].Replicas), 0}
 	tick(t, c)
 	last := r.reports[len(r.reports)-1]
 	if len(last.Apps.Assignments) != 2 {

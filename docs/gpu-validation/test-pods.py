@@ -6,8 +6,8 @@
   python3 test-pods.py pods probe vectoradd-void | kubectl apply -f -
 
 `namespace` copies Runtime's livepeer-app-pods policy to a gpu207 namespace that
-also enforces Pod Security restricted. The copy differs in two ways: it also
-admits the gvisor-gpu runtime class, and it drops the update rule so an
+also enforces Pod Security restricted. The copy differs in two ways: it drops
+the GPU rule, since some tests break it on purpose, and the update rule, so an
 administrator can remove test Pods' finalizers. Test Pods meet every other rule:
 an lp-app incarnation name and label, the finalizer, restartPolicy Never, the
 livepeer-app service account without a token, one container that runs as a
@@ -115,18 +115,12 @@ def pod(test, namespace="gpu207"):
 def namespace(policy):
     spec = policy["spec"]
     spec["matchConstraints"]["namespaceSelector"] = {"matchLabels": {"livepeer.io/gpu207": "true"}}
-    shipped = "object.spec.runtimeClassName == 'gvisor'"
-    changed = 0
-    for rule in spec["validations"]:
-        if shipped in rule["expression"]:
-            rule["expression"] = rule["expression"].replace(shipped, "object.spec.runtimeClassName in ['gvisor', 'gvisor-gpu']")
-            changed += 1
-    if changed != 1:
-        sys.exit("expected one runtime class rule in livepeer-app-pods, found %d" % changed)
-    kept = [r for r in spec["validations"] if not r["expression"].startswith("request.operation != 'UPDATE'")]
-    if len(kept) != len(spec["validations"]) - 1:
-        sys.exit("expected one update rule in livepeer-app-pods, found %d" % (len(spec["validations"]) - len(kept)))
-    spec["validations"] = kept
+    for name, dropped in (("GPU", lambda r: "nvidia.com/gpu" in r["expression"]),
+                          ("update", lambda r: r["expression"].startswith("request.operation != 'UPDATE'"))):
+        kept = [r for r in spec["validations"] if not dropped(r)]
+        if len(kept) != len(spec["validations"]) - 1:
+            sys.exit("expected one %s rule in livepeer-app-pods, found %d" % (name, len(spec["validations"]) - len(kept)))
+        spec["validations"] = kept
     return [
         {"apiVersion": "admissionregistration.k8s.io/v1", "kind": "ValidatingAdmissionPolicy",
          "metadata": {"name": "gpu207-app-pods"}, "spec": spec},

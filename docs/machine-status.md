@@ -84,10 +84,9 @@ libraries no longer match the module, while the status still says usable.
 combines the inventory with the GPU support that bootstrap records on the host
 and the GPUs that the device plugin registered with Kubernetes (`allocatable`).
 It follows what Control Center delivers: while the host reports the `gpu`
-feature, the device plugin and runtime classes are delivered, unless the driver
-is unsupported, and the host's record only says why GPUs are not offered.
-CPU apps keep running whatever it says. Control Center does not assign GPU
-apps yet (#211).
+feature, the device plugin is delivered, unless the driver is unsupported, and
+the host's record only says why GPUs are not offered. CPU apps keep running
+whatever it says. Control Center does not assign GPU apps yet (#211).
 
 | Shown | Meaning |
 | --- | --- |
@@ -100,7 +99,7 @@ apps yet (#211).
 | No GPU uses the NVIDIA driver | The kernel module is not loaded, or the GPUs are bound to another driver such as `vfio-pci`. The GPU workloads stay delivered, because on some hosts the device plugin is what loads the module. |
 | The host offers GPUs, but its report lists none | Such as after a GPU fell off the bus; the GPU workloads stay delivered. |
 | The GPU inventory could not be read | The host offers GPUs, but this report's inventory failed, so the status is unverified; the GPU workloads stay delivered. |
-| gVisor does not support this NVIDIA driver | The machine runs the gVisor release this Control Center installs, which does not support its driver. Control Center stops delivering the GPU device plugin and runtime classes until the machine reports a supported driver, as after a driver update and reboot. |
+| gVisor does not support this NVIDIA driver | The machine runs the gVisor release this Control Center installs, which does not support its driver. Control Center stops delivering the GPU device plugin until the machine reports a supported driver, as after a driver update and reboot. |
 | No GPU is allocatable | GPU support is on, but the device plugin has not registered any GPU yet, such as right after it is delivered, or has marked them all unhealthy. |
 
 Machines being removed show no GPU status. Like the inventory, the line says

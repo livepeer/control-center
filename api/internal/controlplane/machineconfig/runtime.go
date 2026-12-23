@@ -123,6 +123,7 @@ func DesiredRuntime(m Desired) Runtime {
 	}
 	d.RunnerServiceURL = PrivateOrchestrator
 	d.AppBudget = true
+	d.AppGPUs = true
 	d.MachineGPUs = true
 	d.MachineGPUSupport = true
 	d.Generation = max(m.State.Generation, 1)

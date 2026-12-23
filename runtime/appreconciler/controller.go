@@ -407,14 +407,18 @@ func (c *Controller) Tick(ctx context.Context) error {
 						}
 						next := s.SecretSuccessors[i.ID]
 						if !centralSecretTransition(*s, a) && (s.SecretRotationSlots[a.RevisionID] == "" || s.SecretRotationSlots[a.RevisionID] == i.Group.Key) && next != nil && next.Phase == "starting" && next.Generation == a.Generation && next.SecretPrepared && next.SecretVersion == target.Digest {
-							desired = false
-							s.SecretRotationSlots[a.RevisionID] = i.Group.Key
+							if c.keepsGPU(s, i, next.Definition, view, now) {
+								s.AssignmentReasons[a.RevisionID] = "gpu_unavailable"
+							} else {
+								desired = false
+								s.SecretRotationSlots[a.RevisionID] = i.Group.Key
+							}
 						}
 					}
 				}
 			}
 
-			if !maintenance && retainRolling(s, i, c, now) {
+			if !maintenance && retainRolling(s, i, c, now, view) {
 				desired = true
 			}
 			if (!desired || maintenance || i.Reason == "process_lost" || i.Reason == "unexpected_pod_replacement") && i.WithdrawalID == "" {
@@ -477,7 +481,10 @@ func (c *Controller) Tick(ctx context.Context) error {
 					}
 				}
 				if blocked {
-					s.AssignmentReasons[a.RevisionID] = "cleanup_pending"
+					// A rolling replacement can wait for a GPU before any cleanup.
+					if s.AssignmentReasons[a.RevisionID] != "gpu_unavailable" {
+						s.AssignmentReasons[a.RevisionID] = "cleanup_pending"
+					}
 					continue
 				}
 				count := 0
@@ -497,9 +504,18 @@ func (c *Controller) Tick(ctx context.Context) error {
 						}
 					}
 				}
-				if !archiveRoom || bytes > appbundle.MaxRenderedBytes || count >= appbundle.MaxInstances || retainedRegistrations(s.Instances)+appCount(a.Revision.Definition) > schema.MaxRegistrations || !fits(s.Instances, a.Revision.Definition, view.Budget) {
-					s.SchedulingReason = "resource_refused"
-					s.AssignmentReasons[a.RevisionID] = "resource_refused"
+				refused := refusal(s.Instances, a.Revision.Definition, view.Budget)
+				if !archiveRoom || bytes > appbundle.MaxRenderedBytes || count >= appbundle.MaxInstances || retainedRegistrations(s.Instances)+appCount(a.Revision.Definition) > schema.MaxRegistrations {
+					refused = "resource_refused"
+				}
+				if refused != "" {
+					// A missing GPU concerns only the apps that use GPUs, and can
+					// last. The machine-wide reason would fail the runner's report
+					// and hold up other apps' secret rollouts.
+					if refused != "gpu_unavailable" {
+						s.SchedulingReason = refused
+					}
+					s.AssignmentReasons[a.RevisionID] = refused
 					continue
 				}
 				id := randomID()

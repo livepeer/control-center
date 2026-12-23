@@ -182,8 +182,8 @@ func addSystemWorkloads(files map[string][]byte, m Desired) error {
 			}{"livepeer-telemetry", "system/telemetry", "livepeer", "Delete", false})
 		}
 		// GPU workloads, like telemetry, never come with terminal cleanup.
-		// Losing the host feature removes the device plugin and the GPU
-		// runtime classes; Pods already running keep their GPUs.
+		// Losing the host feature removes the device plugin, so no new Pod gets
+		// a GPU; Pods already running keep theirs.
 		if prefix == "" && gpuActive(m) {
 			components = append(components, struct {
 				name, path, dependency, deletion string

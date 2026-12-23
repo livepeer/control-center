@@ -44,6 +44,7 @@ Run images as a non-root user. If the image defaults to root, set `container.use
 | `resources.limits.cpu` | `1` CPU (integer cores or quoted `"0.5"`, `"500m"`) |
 | `resources.limits.ephemeral_storage` | `"100MB"` |
 | `resources.requests` | Defaults to limits (`<=` limits) |
+| `resources.gpu` | None. Whole NVIDIA GPUs for each instance: `count` is `1`–`64`, and `video = true` adds the video encoder and decoder (NVENC, NVDEC). See [GPU apps](#gpu-apps). |
 | `health.readiness` | Omitted -> TCP on `http.port`. Table defaults to HTTP (`path` required) or `type = "tcp"`. Defaults `interval = "10s"`, `timeout = "2s"`, `failure_threshold = 3` (Runtime enforces `>= 10s` interval). |
 | `filesystem.read_only_root` | `true` (required) |
 | `filesystem.shm_size` | `"64MiB"` memory-backed |
@@ -66,6 +67,20 @@ Working dir and scratch paths start with `/` without repeated/trailing slashes o
 Shared deployments allow up to `1024` public `[[apps]]` entries with `name`, private `path`, `capacity`, and `price` (unique, nonnested paths).
 
 Catalog prices stay generic and immutable. Assignment and registration check compatibility against the machine's desired and observed Node onchain settings. Publishing a price leaves Node onchain activation unchanged ([onchain payments](operations.md#operate-onchain-payments)).
+
+### GPU apps
+
+```toml
+[resources.gpu]
+count = 1
+video = true # only for apps that use NVENC or NVDEC
+```
+
+Each instance gets its own GPUs, which no other app uses. The app runs in gVisor and can use CUDA and `nvidia-smi`, and with `video` also NVENC and NVDEC. Graphics is not available. The machine provides the driver's libraries, so the image needs only its CUDA libraries.
+
+Runtime sets `NVIDIA_VISIBLE_DEVICES`, so a GPU app cannot set it, and ignores `NVIDIA_DRIVER_CAPABILITIES`. The definition cannot ask for a GPU model or an amount of GPU memory. An app that needs more memory than the GPU has fails when it runs.
+
+GPU revisions can be published, but not assigned to machines yet: assigning one is refused with `409` `gpu_assignment_unavailable` (#211).
 
 ## Publish and retire revisions
 

@@ -9,8 +9,8 @@ import (
 	"github.com/livepeer/control-center/schema"
 )
 
-// Resources are integer millicores and bytes. Budgets include retained incarnations.
-type Resources struct{ CPU, Memory, Storage int64 }
+// Resources are integer millicores, bytes and whole GPUs. Budgets include retained incarnations.
+type Resources struct{ CPU, Memory, Storage, GPUs int64 }
 
 func quantity(value string, cpu bool) (int64, error) {
 	suffixes := []struct {
@@ -43,25 +43,44 @@ func quantity(value string, cpu bool) (int64, error) {
 	}
 	return result.Int64(), nil
 }
-func resources(q schema.Quantities) Resources {
+
+// resources returns what one instance reserves: its limits.
+func resources(r schema.Resources) Resources {
+	q := r.Limits
 	cpu, _ := quantity(q.CPU, true)
 	mem, _ := quantity(strings.TrimSuffix(q.Memory, "B"), false)
 	storage, _ := quantity(strings.TrimSuffix(q.EphemeralStorage, "B"), false)
-	return Resources{cpu, mem, storage}
+	var gpus int64
+	if r.GPU != nil {
+		gpus = int64(r.GPU.Count)
+	}
+	return Resources{cpu, mem, storage, gpus}
 }
-func fits(instances map[string]*Instance, definition schema.DefinitionV1, budget Resources) bool {
-	wanted := resources(definition.Resources.Limits)
+
+// refusal says why the budget cannot hold one more instance of the definition,
+// or is empty when it can. GPUs are the reason only when all else fits.
+func refusal(instances map[string]*Instance, definition schema.DefinitionV1, budget Resources) string {
+	wanted := resources(definition.Resources)
 	for _, i := range instances {
 		if i.Phase == "removed" && i.RegistrationGone {
 			continue
 		}
-		cost := resources(i.Definition.Resources.Limits)
+		cost := resources(i.Definition.Resources)
 		if wanted.CPU > math.MaxInt64-cost.CPU || wanted.Memory > math.MaxInt64-cost.Memory || wanted.Storage > math.MaxInt64-cost.Storage {
-			return false
+			return "resource_refused"
 		}
 		wanted.CPU += cost.CPU
 		wanted.Memory += cost.Memory
 		wanted.Storage += cost.Storage
+		wanted.GPUs += cost.GPUs
 	}
-	return wanted.CPU <= budget.CPU && wanted.Memory <= budget.Memory && wanted.Storage <= budget.Storage
+	if wanted.CPU > budget.CPU || wanted.Memory > budget.Memory || wanted.Storage > budget.Storage {
+		return "resource_refused"
+	}
+	// An app without GPUs never waits for one, also when the machine lost GPUs
+	// that running instances still hold.
+	if definition.Resources.GPU != nil && wanted.GPUs > budget.GPUs {
+		return "gpu_unavailable"
+	}
+	return ""
 }

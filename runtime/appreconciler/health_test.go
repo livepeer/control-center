@@ -215,15 +215,15 @@ func TestProbesHonorThresholdAndOneSuccessRecovery(t *testing.T) {
 func TestBudgetIncludesRetainedInstancesAndRejectsMalformedCapacity(t *testing.T) {
 	set := testutil.Assignment(t)
 	d := set.Entries[0].Revision.Definition
-	one := resources(d.Resources.Limits)
-	budget := Resources{one.CPU, one.Memory, one.Storage}
+	one := resources(d.Resources)
+	budget := Resources{one.CPU, one.Memory, one.Storage, 0}
 	instances := map[string]*Instance{"old": {Definition: d, Phase: "retired"}}
-	if fits(instances, d, budget) {
+	if refusal(instances, d, budget) != "resource_refused" {
 		t.Fatal("retained resources treated as free")
 	}
 	instances["old"].Phase = "removed"
 	instances["old"].RegistrationGone = true
-	if !fits(instances, d, budget) {
+	if refusal(instances, d, budget) != "" {
 		t.Fatal("absent resources not reusable")
 	}
 	for raw, want := range map[string]int64{"8": 8000, "750m": 750, "1000000000n": 1000} {

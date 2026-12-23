@@ -80,6 +80,15 @@ func (p *Probes) Ready(id, uid string) bool {
 	h := p.values[id]
 	return h != nil && h.uid == uid && h.ready
 }
+
+// Failing reports whether the Pod's probes show that it is not ready. It is
+// false while that is unknown, such as right after App Reconciler starts.
+func (p *Probes) Failing(id, uid string, threshold int) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	h := p.values[id]
+	return h != nil && h.uid == uid && !h.ready && h.failures >= max(1, threshold)
+}
 func (p *Probes) Started(id, uid string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()

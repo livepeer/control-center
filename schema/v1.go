@@ -65,7 +65,21 @@ type Quantities struct {
 type Resources struct {
 	Limits   Quantities `json:"limits"`
 	Requests Quantities `json:"requests"`
+	// GPU is omitted for apps without GPUs, whose digests predate it.
+	GPU *GPU `json:"gpu,omitempty"`
 }
+
+// GPU gives each instance whole NVIDIA GPUs that no other instance uses.
+type GPU struct {
+	Count int `json:"count" min:"1" max:"64"`
+	// Video adds the GPU's video encoder and decoder (NVENC and NVDEC).
+	Video bool `json:"video"`
+}
+
+// GPUVisibleDevices is the variable that NVIDIA's container tools read to pick
+// a container's GPUs. Runtime sets it on apps that use GPUs.
+const GPUVisibleDevices = "NVIDIA_VISIBLE_DEVICES"
+
 type HTTP struct {
 	Port int `json:"port" min:"1" max:"65535"`
 }

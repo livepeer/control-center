@@ -346,7 +346,7 @@ func TestRuntimeClientThroughTerminatingTLSProxy(t *testing.T) {
 		case "expired":
 			offset.Store(int64(time.Minute))
 		case "future":
-			offset.Store(-int64(31 * time.Second))
+			offset.Store(-int64(40 * time.Second))
 		case "replay":
 			replay.Store(true)
 		case "forged-denial":

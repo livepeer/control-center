@@ -34,6 +34,7 @@ npm --prefix ui run test:worker
 - **Database tests** — need `TEST_DATABASE_URL` for a disposable PostgreSQL with DB and test-role creation privileges (skipped when unset).
 - **Browser tests** — run Chrome with mocks against a test build served by `vite preview` on port `4173` with its generated `_headers`. Any Content-Security-Policy violation fails the test.
 - **Real-process tests** — set `NODE_BINARY` and `LIVEPEER_NODE_TEST_BINARY` to the compatible Node binary (Flux/gVisor cluster tests are opt-in).
+- **App Pod policy test** — only Kubernetes evaluates the policy. Set `LIVEPEER_KUBE_TEST_API` to a disposable cluster's API without authentication, such as `kubectl proxy`, and run `go test ./api/internal/controlplane/machineconfig -run TestAppPodPolicyConfinesGPUs`.
 
 [CI](../.github/workflows/ci.yml) runs on PRs, `main` pushes, and manual dispatch. Hidden-file checks allow `.github/`, `.gitignore`, and `.dockerignore` and reject other dot-prefixed tracked paths, including inside `.github/`.
 
