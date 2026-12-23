@@ -261,6 +261,9 @@ func (s *Server) prepareRegistryPublication(ctx context.Context, slug, name, sou
 		if err := actor.requirePublishingEligibility(ctx, tx, slug); err != nil {
 			return AdminChange{}, err
 		}
+		if err := actor.requireLiveCredential(ctx, tx); err != nil {
+			return AdminChange{}, err
+		}
 		return s.publishRevision(ctx, tx, actor, appPath, slug, d, source, expected, create, b)
 	}, nil
 }
@@ -301,6 +304,9 @@ func prepareRegistryRetirement(slug, name, revisionID string, expected int64, ad
 		if changed {
 			if rev.Lifecycle.Version != expected {
 				return AdminChange{}, problem(409, "stale_revision_state", "Revision state changed. Refresh before retiring.")
+			}
+			if err := actor.requireLiveCredential(ctx, tx); err != nil {
+				return AdminChange{}, err
 			}
 			if _, err = tx.ExecContext(ctx, `UPDATE lpcc.app_revision_state SET version=2,retired_at=now(),retired_by=$2,retired_by_kind=$3 WHERE revision_id=$1`, id.String(), actor.id, actor.kind()); err != nil {
 				return AdminChange{}, err

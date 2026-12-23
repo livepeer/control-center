@@ -153,10 +153,11 @@ app="$CONTROL_CENTER_URL/api/publisher/catalogs/acme/apps/music"
 auth="Authorization: Bearer $PUBLISHER_TOKEN"
 
 head=$(curl -fsS -H "$auth" "$app" | jq -er '.app.head.revision_id')
-draft=$(jq -n --rawfile source app.toml '{source_toml: $source}')
-curl -fsS -H "$auth" -H 'Content-Type: application/json' -d "$draft" "$app/validate"
-publish=$(jq --arg head "$head" '. + {expected_head_revision_id: $head}' <<< "$draft")
-curl -fsS -H "$auth" -H 'Content-Type: application/json' -d "$publish" "$app/revisions"
+jq -n --rawfile source app.toml '{source_toml: $source}' |
+  curl -fsS -H "$auth" -H 'Content-Type: application/json' --data-binary @- "$app/validate"
+jq -n --rawfile source app.toml --arg head "$head" \
+  '{source_toml: $source, expected_head_revision_id: $head}' |
+  curl -fsS -H "$auth" -H 'Content-Type: application/json' --data-binary @- "$app/revisions"
 ```
 
 For a new workload, validate at the catalog's `/apps/validate` route and submit the same draft to `/apps`.

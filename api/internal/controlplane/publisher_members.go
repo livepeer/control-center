@@ -228,9 +228,6 @@ func (s *Server) preparePublisherRecovery(r *http.Request, _ UserIdentity) (Admi
 		if err = addPublisherMember(ctx, tx, catalogID, userID); err != nil {
 			return AdminChange{}, err
 		}
-		if err := revokeRecoveredPublisherCredentials(ctx, tx, catalogID, actor.ID); err != nil {
-			return AdminChange{}, err
-		}
 		return AdminChange{AdminTarget{"publisher_member", catalogID + "/" + userID, "1"}, true, http.StatusNoContent, nil}, nil
 	}, nil
 }

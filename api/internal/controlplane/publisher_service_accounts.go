@@ -202,16 +202,3 @@ func (s *Server) preparePublisherCredentialRevocation(r *http.Request, _ UserIde
 		return change, err
 	})
 }
-
-func revokeRecoveredPublisherCredentials(ctx context.Context, tx *sql.Tx, catalogID, actorID string) error {
-	result, err := tx.ExecContext(ctx, `UPDATE lpcc.publisher_service_credentials k SET revoked_at=clock_timestamp()
-	 FROM lpcc.publisher_service_accounts a WHERE k.account_id=a.account_id AND a.catalog_id=$1 AND k.revoked_at IS NULL`, catalogID)
-	if err != nil {
-		return err
-	}
-	changed, err := result.RowsAffected()
-	if err != nil || changed == 0 {
-		return err
-	}
-	return writeAudit(ctx, tx, "user", actorID, "publisher.credential.recovery_revoke", AdminTarget{"publisher_catalog", catalogID, "1"}, "success", "changed")
-}

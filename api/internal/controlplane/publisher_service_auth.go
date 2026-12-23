@@ -89,6 +89,20 @@ func (a registryActor) requireCatalogAccess(ctx context.Context, q rowQuerier, s
 	return err
 }
 
+// Time can advance while acquiring publisher eligibility and revision locks.
+func (a registryActor) requireLiveCredential(ctx context.Context, tx *sql.Tx) error {
+	if a.credentialID == "" {
+		return nil
+	}
+	var account string
+	err := tx.QueryRowContext(ctx, `SELECT a.account_id::text`+livePublisherCredential+
+		` AND a.account_id=$2`, a.credentialID, a.id).Scan(&account)
+	if errors.Is(err, sql.ErrNoRows) {
+		return problem(403, "publisher_access_required", "This credential cannot perform that action in the catalog.")
+	}
+	return err
+}
+
 func (a registryActor) requirePublishingEligibility(ctx context.Context, tx *sql.Tx, slug string) error {
 	if a.credentialID == "" {
 		return requirePublisherOperator(ctx, tx, a.id)

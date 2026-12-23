@@ -95,9 +95,17 @@ func TestPublisherServiceAccountStewardship(t *testing.T) {
 	requireStatus(t, request(t, s, "POST", testPublisherCatalogs, "session-a", map[string]string{"slug": "acme"}), 201)
 	_, credential := addPublisherService(t, s, "session-a", "release", false)
 	requireStatus(t, request(t, s, "POST", publisherInviteAccept, "session-b", publisherInvite(t, s, serviceCatalog, "session-a")), 200)
+	publish := func(name string) *httptest.ResponseRecorder {
+		return request(t, s, "POST", serviceCatalog+"/apps", credential.Token,
+			map[string]string{"source_toml": publisherFixture(t, name, name)})
+	}
+	execSQL(t, s.db, `DELETE FROM lpcc.orchestrator_memberships WHERE user_id=$1`, ownerA)
+	requireStatus(t, publish("music"), 201) // B still qualifies while A remains on the team.
+	execSQL(t, s.db, `INSERT INTO lpcc.orchestrator_memberships(user_id,orchestrator_address) VALUES($1,$2)`, ownerA, orchA)
 	requireStatus(t, request(t, s, "DELETE", serviceCatalog+"/members/"+ownerA, "session-a", nil), 204)
-	requireStatus(t, request(t, s, "POST", serviceCatalog+"/apps", credential.Token,
-		map[string]string{"source_toml": publisherFixture(t, "music", "play")}), 201)
+	requireStatus(t, publish("video"), 201)
+	execSQL(t, s.db, `DELETE FROM lpcc.orchestrator_memberships WHERE user_id=$1`, ownerB)
+	requireCode(t, publish("audio"), 403, "publisher_orchestrator_required") // A is no longer on the team.
 	execSQL(t, s.db, `UPDATE auth.users SET deleted_at=now() WHERE id=$1`, ownerB)
 	requireStatus(t, request(t, s, "GET", serviceCatalog+"/apps", credential.Token, nil), 403)
 	requireStatus(t, request(t, s, "POST", "/api/admin/publisher/catalogs/acme/recover", "session-a",
@@ -136,5 +144,27 @@ func TestPublisherServiceAccountRechecksQueuedPublication(t *testing.T) {
 				t.Fatal("queued publication wrote a revision")
 			}
 		})
+	}
+}
+
+func TestPublisherServiceCredentialExpiresDuringEligibilityCheck(t *testing.T) {
+	s := newTestServer(t)
+	requireStatus(t, request(t, s, "POST", testPublisherCatalogs, "session-a", map[string]string{"slug": "acme"}), 201)
+	_, credential := addPublisherService(t, s, "session-a", "release", false)
+	blocker, err := s.db.BeginTx(t.Context(), nil)
+	requireNoError(t, err)
+	defer blocker.Rollback()
+	_, err = blocker.Exec(`SELECT address FROM lpcc.orchestrators WHERE address=$1 FOR UPDATE`, orchA)
+	requireNoError(t, err)
+	body := map[string]string{"source_toml": publisherFixture(t, "music", "play")}
+	written := make(chan *httptest.ResponseRecorder, 1)
+	go func() { written <- request(t, s, "POST", serviceCatalog+"/apps", credential.Token, body) }()
+	waitForStateLock(t, s, "%SELECT o.address FROM lpcc.publisher_catalogs%", 1)
+	_, err = blocker.Exec(`UPDATE lpcc.publisher_service_credentials SET expires_at=clock_timestamp() WHERE credential_id=$1`, credential.ID)
+	requireNoError(t, err)
+	requireNoError(t, blocker.Commit())
+	requireCode(t, <-written, 403, "publisher_access_required")
+	if count(t, s, `SELECT count(*) FROM lpcc.app_revisions`) != 0 {
+		t.Fatal("an expired credential wrote a revision after authorization waited")
 	}
 }
