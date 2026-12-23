@@ -171,7 +171,7 @@ func (s *Server) preparePublisherAcceptance(r *http.Request, _ UserIdentity) (Ad
 		if err != nil {
 			return AdminChange{}, err
 		}
-		if err = lockPublisherAccount(ctx, tx, actor.ID); err != nil {
+		if err = requirePublisherOperator(ctx, tx, actor.ID); err != nil {
 			return AdminChange{}, err
 		}
 		if !s.currentTime().Before(claims.ExpiresAt.Time) {
@@ -182,9 +182,7 @@ func (s *Server) preparePublisherAcceptance(r *http.Request, _ UserIdentity) (Ad
 		if err != nil {
 			return AdminChange{}, err
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO lpcc.publisher_memberships(catalog_id,user_id) VALUES($1,$2)
-		 ON CONFLICT DO NOTHING`, catalog.ID, actor.ID)
-		if err != nil {
+		if err = addPublisherMember(ctx, tx, catalog.ID, actor.ID); err != nil {
 			return AdminChange{}, err
 		}
 		return AdminChange{publisherInvitationTarget(claims), true, http.StatusOK, catalog}, nil
@@ -234,7 +232,10 @@ func (s *Server) preparePublisherRecovery(r *http.Request, _ UserIdentity) (Admi
 		if err != nil {
 			return AdminChange{}, err
 		}
-		if _, err = tx.ExecContext(ctx, `INSERT INTO lpcc.publisher_memberships(catalog_id,user_id) VALUES($1,$2)`, catalogID, userID); err != nil {
+		if err = requirePublisherOperator(ctx, tx, userID); err != nil {
+			return AdminChange{}, err
+		}
+		if err = addPublisherMember(ctx, tx, catalogID, userID); err != nil {
 			return AdminChange{}, err
 		}
 		return AdminChange{AdminTarget{"publisher_member", catalogID + "/" + userID, "1"}, true, http.StatusNoContent, nil}, nil

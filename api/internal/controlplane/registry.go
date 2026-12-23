@@ -198,6 +198,9 @@ func (s *Server) prepareRegistryPublication(ctx context.Context, slug, name, sou
 		if err := requireCatalogWriter(ctx, tx, slug, u.ID, admin); err != nil {
 			return AdminChange{}, err
 		}
+		if err := requirePublisherOperator(ctx, tx, u.ID); err != nil {
+			return AdminChange{}, err
+		}
 		return s.publishRevision(ctx, tx, u, appPath, slug, d, source, expected, create, b)
 	}, nil
 }

@@ -12,6 +12,7 @@ import (
 )
 
 const defaultCatalogSlug = "control-center"
+const maxCatalogsPerPublisher = 3
 
 var catalogSlugPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`)
 
@@ -53,7 +54,7 @@ func prepareCatalogCreation(slug string) (AdminApply, error) {
 		return nil, problem(400, "invalid_catalog_slug", "Use 1 to 63 letters, digits, periods, underscores, or hyphens, starting with a letter or digit.")
 	}
 	return func(ctx context.Context, tx *sql.Tx, user UserIdentity) (AdminChange, error) {
-		if err := lockPublisherAccount(ctx, tx, user.ID); err != nil {
+		if err := requirePublisherOperator(ctx, tx, user.ID); err != nil {
 			return AdminChange{}, err
 		}
 		catalog := publisherCatalog{Slug: strings.ToLower(slug)}
@@ -65,7 +66,7 @@ func prepareCatalogCreation(slug string) (AdminApply, error) {
 		if err != nil {
 			return AdminChange{}, err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO lpcc.publisher_memberships(catalog_id,user_id) VALUES($1,$2)`, catalog.ID, user.ID); err != nil {
+		if err := addPublisherMember(ctx, tx, catalog.ID, user.ID); err != nil {
 			return AdminChange{}, err
 		}
 		return AdminChange{AdminTarget{"publisher_catalog", catalog.ID, "1"}, true, 201, catalog}, nil
@@ -174,6 +175,42 @@ func lockPublisherAccount(ctx context.Context, tx *sql.Tx, userID string) error 
 		return problem(403, "publisher_account_unavailable", "This account cannot manage a publisher catalog.")
 	}
 	return err
+}
+
+func requirePublisherOperator(ctx context.Context, tx *sql.Tx, userID string) error {
+	if err := lockPublisherAccount(ctx, tx, userID); err != nil {
+		return err
+	}
+	var address string
+	err := tx.QueryRowContext(ctx, `SELECT o.address FROM lpcc.orchestrator_memberships m
+	 JOIN lpcc.orchestrators o ON o.address=m.orchestrator_address
+	 WHERE m.user_id=$1 AND o.retirement_requested_at IS NULL
+	 ORDER BY o.address LIMIT 1 FOR SHARE OF m,o`, userID).Scan(&address)
+	if errors.Is(err, sql.ErrNoRows) {
+		return problem(403, "publisher_orchestrator_required", "The account must belong to an active orchestrator to publish or join a publisher catalog.")
+	}
+	return err
+}
+
+// Publisher writes share the policy transaction lock, including when two
+// invitations for different catalogs are accepted concurrently.
+func addPublisherMember(ctx context.Context, tx *sql.Tx, catalogID, userID string) error {
+	result, err := tx.ExecContext(ctx, `INSERT INTO lpcc.publisher_memberships(catalog_id,user_id) VALUES($1,$2)
+	 ON CONFLICT DO NOTHING`, catalogID, userID)
+	if err != nil {
+		return err
+	}
+	if added, err := result.RowsAffected(); err != nil || added == 0 {
+		return err
+	}
+	var memberships int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM lpcc.publisher_memberships WHERE user_id=$1`, userID).Scan(&memberships); err != nil {
+		return err
+	}
+	if memberships > maxCatalogsPerPublisher {
+		return problem(409, "publisher_catalog_limit", "The account already belongs to three publisher catalogs.")
+	}
+	return nil
 }
 
 func (s *Server) publisherRead(next func(http.ResponseWriter, *http.Request, UserIdentity)) http.HandlerFunc {

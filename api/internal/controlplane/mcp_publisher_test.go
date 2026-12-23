@@ -54,6 +54,8 @@ func TestMCPPublisherLifecycle(t *testing.T) {
 			t.Fatalf("missing %s in %s", want, body)
 		}
 	}
+	call(publisher, "create_publisher_catalog", map[string]any{"slug": "Acme"}, "publisher_orchestrator_required")
+	execSQL(t, s.db, `INSERT INTO lpcc.orchestrator_memberships(user_id,orchestrator_address) VALUES($1,$2)`, ownerB, orchB)
 	call(publisher, "create_publisher_catalog", map[string]any{"slug": "Acme"}, "")
 	call(admin, "create_publisher_catalog", map[string]any{"slug": "ACME"}, "catalog_slug_unavailable")
 	check(call(publisher, "list_publisher_catalogs", map[string]any{}, ""), `"slug":"acme"`)

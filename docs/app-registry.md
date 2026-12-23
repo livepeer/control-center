@@ -87,7 +87,9 @@ Publishing a definition that matches an active revision returns that revision, i
 
 Open **Members** in the catalog to invite a teammate, remove a member, or leave. An invitation link expires after 24 hours and one signed-in account can accept it while the inviter still has access. The last active member must wait until someone else joins before leaving.
 
-For a catalog with no active members, open **Administration → Recover publisher membership**. An administrator can restore access to a verified existing account using the catalog slug. The catalog keeps its revisions and assignments.
+You must belong to an active orchestrator to publish, create a catalog, or join one. Each account can belong to three catalogs, including those it creates. Each catalog can contain 20 named workloads. A workload is one top-level TOML definition and can expose up to 1024 public `[[apps]]` entries. For example, one FFmpeg workload can expose several apps while using one workload slot. New revisions and public entries do not use additional slots. Retiring a revision retains the workload and its history.
+
+For a catalog with no active members, open **Administration → Recover publisher membership**. An administrator can restore access to a verified account that belongs to an active orchestrator and has a free catalog slot. The catalog keeps its revisions and assignments.
 
 ### Catalog API
 

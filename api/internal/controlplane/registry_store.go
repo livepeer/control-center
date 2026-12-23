@@ -134,6 +134,9 @@ func revisionForBinding(ctx context.Context, tx *sql.Tx, current *schema.Revisio
 	}
 	return r, nil
 }
+
+const maxWorkloadsPerCatalog = 20
+
 func (s *Server) publishRevision(ctx context.Context, tx *sql.Tx, user UserIdentity, appPath, slug string, d schema.DefinitionV1, source, expected string, create bool, b []byte) (AdminChange, error) {
 	digest := schema.Digest(b)
 	old, err := readRevision(tx.QueryRowContext(ctx, `SELECT `+revisionColumns+revisionFrom+`WHERE r.app_name=$1 AND r.digest=$2`, appPath, digest))
@@ -152,6 +155,14 @@ func (s *Server) publishRevision(ctx context.Context, tx *sql.Tx, user UserIdent
 	if errors.Is(err, sql.ErrNoRows) {
 		if !create {
 			return AdminChange{}, problem(404, "app_not_found", "App not found.")
+		}
+		var workloads int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM lpcc.apps
+		 WHERE catalog_id=(SELECT catalog_id FROM lpcc.publisher_catalogs WHERE slug=$1)`, slug).Scan(&workloads); err != nil {
+			return AdminChange{}, err
+		}
+		if workloads >= maxWorkloadsPerCatalog {
+			return AdminChange{}, problem(409, "catalog_workload_limit", "This catalog can contain up to 20 workloads.")
 		}
 		if _, err = tx.ExecContext(ctx, `INSERT INTO lpcc.apps(name,catalog_id) VALUES($1,
 		 (SELECT catalog_id FROM lpcc.publisher_catalogs WHERE slug=$2))`, appPath, slug); err != nil {

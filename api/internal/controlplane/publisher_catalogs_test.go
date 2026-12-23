@@ -16,6 +16,76 @@ import (
 
 const testPublisherCatalogs = "/api/publisher/catalogs"
 
+func TestPublisherCatalogLimitIncludesJoinedCatalogs(t *testing.T) {
+	s := newTestServer(t)
+	create := func(session, slug string) *httptest.ResponseRecorder {
+		return request(t, s, "POST", testPublisherCatalogs, session, map[string]string{"slug": slug})
+	}
+	requireStatus(t, create("session-a", "alpha"), 201)
+	requireStatus(t, create("session-a", "beta"), 201)
+	requireStatus(t, create("session-b", "gamma"), 201)
+	requireStatus(t, create("session-b", "delta"), 201)
+	gamma := testPublisherCatalogs + "/gamma"
+	delta := testPublisherCatalogs + "/delta"
+	gammaInvite := publisherInvite(t, s, gamma, "session-b")
+	deltaInvite := publisherInvite(t, s, delta, "session-b")
+	accept := func(invite map[string]string) *httptest.ResponseRecorder {
+		return request(t, s, "POST", publisherInviteAccept, "session-a", invite)
+	}
+
+	start := make(chan struct{})
+	results := make(chan *httptest.ResponseRecorder, 2)
+	for _, invite := range []map[string]string{gammaInvite, deltaInvite} {
+		go func() { <-start; results <- accept(invite) }()
+	}
+	close(start)
+	accepted, denied := <-results, <-results
+	if accepted.Code != 200 {
+		accepted, denied = denied, accepted
+	}
+	requireStatus(t, accepted, 200)
+	for _, w := range []*httptest.ResponseRecorder{denied, create("session-a", "extra")} {
+		requireStatus(t, w, 409)
+		if !strings.Contains(w.Body.String(), "publisher_catalog_limit") {
+			t.Fatal(w.Body.String())
+		}
+	}
+	if n := count(t, s, `SELECT count(*) FROM lpcc.publisher_catalogs WHERE slug='extra'`); n != 0 {
+		t.Fatal("a denied creation reserved the slug")
+	}
+	joined, waiting := gamma, deltaInvite
+	if strings.Contains(accepted.Body.String(), `"slug":"delta"`) {
+		joined, waiting = delta, gammaInvite
+	}
+	requireStatus(t, request(t, s, "DELETE", joined+"/members/"+ownerA, "session-a", nil), 204)
+	requireStatus(t, accept(waiting), 200)
+}
+
+func TestPublisherWorkloadLimitAllowsRevisionsAndPublicEntries(t *testing.T) {
+	s := newTestServer(t)
+	requireStatus(t, request(t, s, "POST", testPublisherCatalogs, "session-a", map[string]string{"slug": "acme"}), 201)
+	execSQL(t, s.db, `INSERT INTO lpcc.apps(name,catalog_id)
+	 SELECT 'acme/fixture-'||n,catalog_id FROM lpcc.publisher_catalogs CROSS JOIN generate_series(1,19) n WHERE slug='acme'`)
+	apps := testPublisherCatalogs + "/acme/apps"
+	source := publisherFixture(t, "music", "play") + "\n[[apps]]\nname = \"stop\"\npath = \"/stop\"\n"
+	create := func(source string) *httptest.ResponseRecorder {
+		return request(t, s, "POST", apps, "session-a", map[string]string{"source_toml": source})
+	}
+	first := readPublished(t, create(source), 201)
+	if got := readPublished(t, create(source), 200); got.RevisionID != first.RevisionID {
+		t.Fatal("a retry at the limit changed the revision")
+	}
+	full := create(publisherFixture(t, "another", "show"))
+	requireStatus(t, full, 409)
+	if !strings.Contains(full.Body.String(), "catalog_workload_limit") {
+		t.Fatal(full.Body.String())
+	}
+	updated := strings.Replace(source, `app_version = "1"`, `app_version = "2"`, 1)
+	requireStatus(t, request(t, s, "POST", apps+"/music/revisions", "session-a", map[string]string{
+		"source_toml": updated, "expected_head_revision_id": first.RevisionID,
+	}), 201)
+}
+
 func publisherFixture(t *testing.T, workload, publicName string) string {
 	t.Helper()
 	source := strings.Replace(implicitRegistryFixture(t), `name = "whoami"`, fmt.Sprintf("name = %q", workload), 1)

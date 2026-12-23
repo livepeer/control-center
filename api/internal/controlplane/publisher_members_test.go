@@ -39,6 +39,14 @@ func TestPublisherMembershipLifecycle(t *testing.T) {
 	orchToken := invitation(t, s, "session-a", orchA)
 	requireStatus(t, request(t, s, "POST", publisherInviteAccept, "session-b", map[string]string{"token": orchToken}), 400)
 
+	execSQL(t, s.db, `DELETE FROM lpcc.orchestrator_memberships WHERE user_id=$1`, ownerB)
+	denied := request(t, s, "POST", publisherInviteAccept, "session-b", token)
+	requireStatus(t, denied, 403)
+	if !strings.Contains(denied.Body.String(), "publisher_orchestrator_required") {
+		t.Fatal(denied.Body.String())
+	}
+	execSQL(t, s.db, `INSERT INTO lpcc.orchestrator_memberships(user_id,orchestrator_address) VALUES($1,$2)`, ownerB, orchB)
+
 	accepted := make(chan int, 2)
 	for range 2 {
 		go func() { accepted <- request(t, s, "POST", publisherInviteAccept, "session-b", token).Code }()
@@ -65,8 +73,15 @@ func TestPublisherMembershipLifecycle(t *testing.T) {
 	_ = publisherInvite(t, s, catalog, "session-b")
 
 	apps := catalog + "/apps"
-	published := readPublished(t, request(t, s, "POST", apps, "session-b",
-		map[string]string{"source_toml": publisherFixture(t, "Music", "Music")}), 201)
+	source := map[string]string{"source_toml": publisherFixture(t, "Music", "Music")}
+	execSQL(t, s.db, `DELETE FROM lpcc.orchestrator_memberships WHERE user_id=$1`, ownerB)
+	denied = request(t, s, "POST", apps, "session-b", source)
+	requireStatus(t, denied, 403)
+	if !strings.Contains(denied.Body.String(), "publisher_orchestrator_required") {
+		t.Fatal(denied.Body.String())
+	}
+	execSQL(t, s.db, `INSERT INTO lpcc.orchestrator_memberships(user_id,orchestrator_address) VALUES($1,$2)`, ownerB, orchB)
+	published := readPublished(t, request(t, s, "POST", apps, "session-b", source), 201)
 	revisionPath := apps + "/music/revisions/" + published.RevisionID
 	retired := request(t, s, "POST", revisionPath+"/retire", "session-a", map[string]int{"expected_state_version": 1})
 	requireStatus(t, retired, 200)
@@ -197,6 +212,9 @@ func TestPublisherRecoveryPreservesCatalog(t *testing.T) {
 	requireStatus(t, request(t, s, "POST", publisherInviteAccept, "session-a", unused), 403)
 	requireStatus(t, request(t, s, "POST", testPublisherCatalogs, "session-a", map[string]string{"slug": "Acme"}), 409)
 	requireStatus(t, request(t, s, "POST", "/api/admin/publisher/catalogs/missing/recover", "session-a", email), 404)
+	execSQL(t, s.db, `DELETE FROM lpcc.orchestrator_memberships WHERE user_id=$1`, ownerA)
+	requireStatus(t, request(t, s, "POST", recover, "session-a", email), 403)
+	execSQL(t, s.db, `INSERT INTO lpcc.orchestrator_memberships(user_id,orchestrator_address) VALUES($1,$2)`, ownerA, orchA)
 	requireStatus(t, request(t, s, "POST", recover, "session-a", email), 204)
 	requireStatus(t, request(t, s, "POST", recover, "session-a", email), 409)
 	got := request(t, s, "GET", catalog+"/apps/music/revisions/"+rev.RevisionID, "session-a", nil)
