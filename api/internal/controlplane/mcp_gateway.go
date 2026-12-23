@@ -63,7 +63,6 @@ const (
 	// Budgets are kept for this many people at once. Only a person with a
 	// good token gets one, so this is far more than ever ask together.
 	mcpPeople   = 4096
-	mcpMaxBody  = 1 << 20
 	mcpKeysTTL  = 10 * time.Minute
 	mcpKeysWait = 30 * time.Second
 )

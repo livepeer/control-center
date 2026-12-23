@@ -177,9 +177,12 @@ func (s *Server) preparePublisherAcceptance(r *http.Request, _ UserIdentity) (Ad
 }
 
 func (s *Server) preparePublisherRecovery(r *http.Request, _ UserIdentity) (AdminApply, error) {
-	slug := r.PathValue("catalog")
+	slug := strings.ToLower(r.PathValue("catalog"))
 	if !catalogSlugPattern.MatchString(slug) {
 		return nil, problem(404, "catalog_not_found", "Catalog not found.")
+	}
+	if slug == defaultCatalogSlug {
+		return nil, problem(409, "catalog_not_recoverable", "Administrators manage this catalog.")
 	}
 	var in struct {
 		Email string `json:"email"`
@@ -200,7 +203,7 @@ func (s *Server) preparePublisherRecovery(r *http.Request, _ UserIdentity) (Admi
 		}
 		var catalogID string
 		err := tx.QueryRowContext(ctx, `SELECT catalog_id::text FROM lpcc.publisher_catalogs
-		 WHERE slug=$1`, strings.ToLower(slug)).Scan(&catalogID)
+		 WHERE slug=$1`, slug).Scan(&catalogID)
 		if errors.Is(err, sql.ErrNoRows) {
 			err = problem(404, "catalog_not_found", "Catalog not found.")
 		}

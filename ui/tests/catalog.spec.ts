@@ -290,6 +290,19 @@ test('stale validation cannot restore a preview after another edit', async ({ pa
   await expect(page.getByRole('button', { name: 'Publish definition' })).toBeDisabled()
   await expect(page.getByText('obsolete-preview')).toHaveCount(0)
 })
+test('changing the catalog slug discards its pending validation error', async ({ page }) => {
+  const state = await setup(page); state.hold = true
+  await page.getByLabel('Catalog slug').fill('missing')
+  await page.getByRole('button', { name: 'Validate definition' }).click()
+  await expect.poll(() => !!state.held).toBe(true)
+  await page.getByLabel('Catalog slug').fill('control-center')
+  const oldResponse = page.waitForResponse(response => response.url().endsWith('/api/admin/apps/validate'))
+  await state.held!.fulfill({ status: 404, json: { code: 'catalog_not_found', error: 'Catalog not found.' } })
+  await (await oldResponse).finished()
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  await expect(page.getByRole('alert')).toHaveCount(0)
+})
+
 test('field errors render and a validated draft publishes immutable content', async ({ page }) => {
   const state = await setup(page); state.reject = 400
   await page.getByRole('button', { name: 'Validate definition' }).click()

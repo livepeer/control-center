@@ -3,6 +3,7 @@ package controlplane
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"math"
 	"net/http"
@@ -26,7 +27,7 @@ func definitionProblem(err error) error {
 func registryInput(r *http.Request, out any) error {
 	return boundedInput(r, out, 2<<20)
 }
-func registryDefinition(source, slug string, previous *schema.DefinitionV1) (schema.DefinitionV1, []byte, error) {
+func registryDefinition(source, slug string, previous *schema.DefinitionV1, reserved map[string]bool) (schema.DefinitionV1, []byte, error) {
 	d, err := schema.ParseTOML([]byte(source))
 	if err != nil {
 		return d, nil, definitionProblem(err)
@@ -71,6 +72,9 @@ func registryDefinition(source, slug string, previous *schema.DefinitionV1) (sch
 					continue
 				}
 				app.Name = retained
+			} else if reserved[key] {
+				fields = append(fields, schema.FieldError{Path: field, Code: "invalid_field", Message: "This public app name is reserved by an existing workload."})
+				continue
 			}
 		}
 		if seen[key] {
@@ -84,6 +88,18 @@ func registryDefinition(source, slug string, previous *schema.DefinitionV1) (sch
 	// Validate again after qualification to enforce the canonical size and name limits.
 	b, err := schema.CanonicalBytes(d)
 	return d, b, definitionProblem(err)
+}
+
+func (s *Server) registryDefinition(ctx context.Context, source, slug string, previous *schema.DefinitionV1) (schema.DefinitionV1, []byte, error) {
+	var data []byte
+	if err := s.db.QueryRowContext(ctx, `SELECT reserved_app_names FROM lpcc.publisher_catalogs WHERE slug=$1`, slug).Scan(&data); err != nil {
+		return schema.DefinitionV1{}, nil, err
+	}
+	var reserved map[string]bool
+	if err := json.Unmarshal(data, &reserved); err != nil {
+		return schema.DefinitionV1{}, nil, err
+	}
+	return registryDefinition(source, slug, previous, reserved)
 }
 
 type registryDraft struct {
@@ -162,7 +178,7 @@ func (s *Server) validateRegistryDefinition(ctx context.Context, source, slug, n
 	if err != nil {
 		return nil, err
 	}
-	d, b, err := registryDefinition(source, slug, previous)
+	d, b, err := s.registryDefinition(ctx, source, slug, previous)
 	if err != nil {
 		return nil, err
 	}
@@ -224,7 +240,7 @@ func (s *Server) prepareRegistryPublication(ctx context.Context, slug, name, sou
 	if err != nil {
 		return nil, err
 	}
-	d, b, err := registryDefinition(source, slug, previous)
+	d, b, err := s.registryDefinition(ctx, source, slug, previous)
 	if err != nil {
 		return nil, err
 	}

@@ -88,14 +88,14 @@ Publishing a definition that matches an active revision returns that revision, i
 ### Publish from a publisher catalog
 
 1. Sign in, open **Publisher catalogs**, and create a catalog with an available slug. The slug is lowercased and your account becomes the first member.
-2. Select **Create app** in your catalog and provide TOML with one or more `[[apps]]`. Use a local workload key for the top-level `name`. For example, `music` in catalog `acme` has the catalog path `acme/music`, and a public entry named `visualizer` or `Acme/Visualizer` becomes `acme/visualizer`. New public names use the catalog prefix. An update can retain public names from its publication base. Names within a definition that collide case-insensitively after normalization invalidate the definition.
+2. Select **Create app** in your catalog and provide TOML with one or more `[[apps]]`. Use a local workload key for the top-level `name`. For example, `music` in catalog `acme` has the catalog path `acme/music`, and a public entry named `visualizer` or `Acme/Visualizer` becomes `acme/visualizer`. New public names use the catalog prefix. An update can retain public names from its publication base. Names within a definition that collide case-insensitively after normalization invalidate the definition. Public names already reserved by another catalog remain with the workloads that use them.
 3. Validate and publish the definition. All catalog members have equal rights to publish or retire any revision in the catalog. Revisions are attributed to the publisher. An administrator assigns a revision and replica count to serve it. Discovery matches public app names case-insensitively and can return multiple registered endpoints with the same name.
 
 Open **Members** in the catalog to invite a teammate, remove a member, or leave. An invitation link expires after 24 hours and one signed-in account can accept it while the inviter still has access. The last active member must wait until someone else joins before leaving.
 
 You must belong to an active orchestrator to create or join a catalog. Each account can belong to three catalogs, including those it creates. You can add named workloads until a catalog has 20, including in `control-center` and migrated catalogs. You can publish new revisions of existing workloads at the limit. Retiring a revision keeps the workload slot and its history. One TOML workload can expose up to 1,024 public `[[apps]]` entries, such as separate FFmpeg endpoints.
 
-For a catalog with no active members, open **Administration → Recover publisher membership**. An administrator can restore access to a verified account that belongs to an active orchestrator and has a free catalog slot. The catalog keeps its revisions and assignments.
+For a publisher catalog with no active members, open **Administration → Recover publisher membership**. The `control-center` catalog is managed by administrators. An administrator can restore access to a verified account that belongs to an active orchestrator and has a free catalog slot. The catalog keeps its revisions and assignments.
 
 ### Catalog API
 

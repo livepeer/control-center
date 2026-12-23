@@ -4,6 +4,7 @@ SELECT pg_advisory_xact_lock(1129073483,2);
 CREATE TABLE lpcc.publisher_catalogs (
  catalog_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
  slug TEXT COLLATE "C" NOT NULL UNIQUE CHECK(slug ~ '^[a-z0-9][a-z0-9._-]{0,62}$'),
+ reserved_app_names JSONB NOT NULL DEFAULT '{}',
  UNIQUE(catalog_id,slug)
 );
 ALTER TABLE lpcc.publisher_catalogs ENABLE ROW LEVEL SECURITY;
@@ -77,6 +78,20 @@ SELECT a.name AS old_name,c.catalog_id,c.slug || '/' || lower(a.name COLLATE "C"
 FROM lpcc.apps a
 LEFT JOIN lpcc.app_revisions r ON r.revision_id=a.head_revision_id
 JOIN lpcc.publisher_catalogs c ON c.slug=lpcc.publisher_catalog_slug(r.canonical);
+
+-- A preserved public name can have a prefix outside its workload's catalog.
+-- Reserve those names against new claims, including names in pinned revisions.
+UPDATE lpcc.publisher_catalogs c SET reserved_app_names=aliases.names
+FROM (
+ SELECT prefix,jsonb_object_agg(name,true) AS names
+ FROM lpcc.app_revisions r
+ JOIN app_catalog_backfill b ON b.old_name=r.app_name
+ CROSS JOIN LATERAL jsonb_array_elements(NULLIF(convert_from(r.canonical,'UTF8')::jsonb->'apps','null'::jsonb)) AS a(app)
+ CROSS JOIN LATERAL (SELECT lower(app->>'name' COLLATE "C") AS name) normalized
+ CROSS JOIN LATERAL (SELECT split_part(name,'/',1) AS prefix) qualified
+ WHERE strpos(name,'/')>0 AND prefix<>split_part(b.catalog_path,'/',1)
+ GROUP BY prefix
+) aliases WHERE c.slug=aliases.prefix;
 
 ALTER TABLE lpcc.apps DROP CONSTRAINT apps_name_check,DROP CONSTRAINT app_head_same_app,ADD COLUMN catalog_id UUID;
 ALTER TABLE lpcc.app_revisions DROP CONSTRAINT app_revisions_app_name_fkey,DISABLE TRIGGER immutable_revision;

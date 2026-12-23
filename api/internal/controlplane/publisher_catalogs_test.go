@@ -56,8 +56,10 @@ func TestPublisherCatalogLimitIncludesJoinedCatalogs(t *testing.T) {
 	}
 	requireStatus(t, request(t, s, "DELETE", joined+"/members/"+ownerA, "session-a", nil), 204)
 	requireStatus(t, create("session-b", "epsilon"), 201)
-	recovery := request(t, s, "POST", "/api/admin/publisher/catalogs/control-center/recover", "session-a", map[string]string{"email": "b@example.invalid"})
-	requireCode(t, recovery, 409, "publisher_catalog_limit")
+	execSQL(t, s.db, `INSERT INTO lpcc.publisher_catalogs(slug) VALUES('empty')`)
+	email := map[string]string{"email": "b@example.invalid"}
+	requireCode(t, request(t, s, "POST", "/api/admin/publisher/catalogs/CONTROL-CENTER/recover", "session-a", email), 409, "catalog_not_recoverable")
+	requireCode(t, request(t, s, "POST", "/api/admin/publisher/catalogs/empty/recover", "session-a", email), 409, "publisher_catalog_limit")
 	requireStatus(t, accept(waiting), 200)
 }
 
@@ -288,11 +290,22 @@ func TestPublisherMigrationCatalogsExistingWorkloads(t *testing.T) {
 	old := seed("audio", publisherFixture(t, "audio", "Existing/Music"), 1)
 	current := seed("audio", strings.Replace(publisherFixture(t, "audio", "Current/Music"), `app_version = "1"`, `app_version = "2"`, 1), 2)
 	bare := seed("whoami", implicitRegistryFixture(t), 1)
-	mixed := seed("mixed", publisherFixture(t, "mixed", "Existing/Music")+"\n[[apps]]\nname = \"Current/Video\"\npath = \"/video\"\n", 1)
+	mixed := seed("mixed", publisherFixture(t, "mixed", "Existing/Mix")+"\n[[apps]]\nname = \"Current/Video\"\npath = \"/video\"\n", 1)
 	execSQL(t, s.db, `INSERT INTO lpcc.operator_app_policy(orchestrator_address,app_name,denied) VALUES($1,'audio',false)`, orchA)
 
 	pinned := CatalogRevision{ResolvedRevision: schema.ResolvedRevision{RevisionRef: schema.RevisionRef{RevisionID: old.id, Digest: old.digest}}}
 	requireStatus(t, putApp(t, s, machine, pinned, 0, 2), 202)
+	requireNoError(t, Migrate(t.Context(), s.db))
+	requireNoError(t, rollbackMigrationsThrough(t.Context(), s.db, 23))
+	if count(t, s, `SELECT count(*) FROM lpcc.apps WHERE name IN ('audio','whoami','mixed')`) != 3 ||
+		count(t, s, `SELECT count(*) FROM lpcc.operator_app_policy WHERE app_name='audio' AND generation=1 AND NOT denied`) != 1 {
+		t.Fatal("migration rollback did not restore workload and policy keys")
+	}
+	restored, err := machineapps.Head(t.Context(), s.db, machine["node_id"], old.id)
+	requireNoError(t, err)
+	if restored.AppName != "audio" || restored.Digest != old.digest || restored.Revision == nil {
+		t.Fatal("migration rollback changed the pinned assignment")
+	}
 	requireNoError(t, Migrate(t.Context(), s.db))
 	assignment, err := machineapps.Head(t.Context(), s.db, machine["node_id"], old.id)
 	requireNoError(t, err)
@@ -354,10 +367,10 @@ func TestPublisherMigrationCatalogsExistingWorkloads(t *testing.T) {
 	path = "/api/admin/apps/control-center%2Fmixed/revisions"
 	updated = map[string]string{"source_toml": strings.Replace(mixed.source, `app_version = "1"`, `app_version = "2"`, 1), "expected_head_revision_id": mixed.id}
 	mixedRevision := readPublished(t, request(t, s, "POST", path, "session-a", updated), 201)
-	if mixedRevision.Definition.Apps[0].Name != "Existing/Music" || mixedRevision.Definition.Apps[1].Name != "Current/Video" {
+	if mixedRevision.Definition.Apps[0].Name != "Existing/Mix" || mixedRevision.Definition.Apps[1].Name != "Current/Video" {
 		t.Fatal("admin publication changed mixed public names")
 	}
-	singlePrefix := strings.Replace(publisherFixture(t, "mixed", "Existing/Music"), `app_version = "1"`, `app_version = "3"`, 1)
+	singlePrefix := strings.Replace(publisherFixture(t, "mixed", "Existing/Mix"), `app_version = "1"`, `app_version = "3"`, 1)
 	readPublished(t, request(t, s, "POST", path, "session-a", map[string]string{
 		"source_toml": singlePrefix, "expected_head_revision_id": mixedRevision.RevisionID,
 	}), 201)
@@ -365,6 +378,21 @@ func TestPublisherMigrationCatalogsExistingWorkloads(t *testing.T) {
 		t.Fatalf("catalog-changing rollback returned %v", err)
 	}
 	requireStatus(t, request(t, s, "GET", "/api/admin/apps/control-center%2Fmixed", "session-a", nil), 200)
+	requireStatus(t, request(t, s, "POST", "/api/admin/publisher/catalogs/existing/recover", "session-a",
+		map[string]string{"email": "b@example.invalid"}), 204)
+	existing := testPublisherCatalogs + "/existing/apps"
+	for _, name := range []string{"music", "EXISTING/Mix"} {
+		input := map[string]string{"source_toml": publisherFixture(t, "audio", name)}
+		for _, endpoint := range []string{existing + "/validate", existing} {
+			denied := request(t, s, "POST", endpoint, "session-b", input)
+			requireCode(t, denied, 400, "invalid_definition")
+			if !strings.Contains(denied.Body.String(), "reserved by an existing workload") {
+				t.Fatal(denied.Body.String())
+			}
+		}
+	}
+	readPublished(t, request(t, s, "POST", existing, "session-b",
+		map[string]string{"source_toml": publisherFixture(t, "audio", "video")}), 201)
 }
 
 func TestRegistryBoundsCatalogValidationErrors(t *testing.T) {
@@ -373,7 +401,7 @@ func TestRegistryBoundsCatalogValidationErrors(t *testing.T) {
 	for i := range schema.MaxValidationFields + 2 {
 		fmt.Fprintf(&source, "\n[[apps]]\nname = \"other/music-%d\"\npath = \"/other-%d\"\n", i, i)
 	}
-	_, _, err := registryDefinition(source.String(), "acme", nil)
+	_, _, err := registryDefinition(source.String(), "acme", nil, nil)
 	if got := errorDetails(err); got.reason != "invalid_definition" || len(got.fields) != schema.MaxValidationFields {
 		t.Fatalf("catalog validation returned %s with %d fields", got.reason, len(got.fields))
 	}
@@ -383,20 +411,20 @@ func TestRegistryRetainsExactPublicAppSpelling(t *testing.T) {
 	current := publisherFixture(t, "music", "Acme/Music")
 	prior, err := schema.ParseTOML([]byte(current + "\n[[apps]]\nname = \"acme/music\"\npath = \"/another\"\n"))
 	requireNoError(t, err)
-	d, _, err := registryDefinition(strings.Replace(current, "Acme/Music", "acme/music", 1), "acme", &prior)
+	d, _, err := registryDefinition(strings.Replace(current, "Acme/Music", "acme/music", 1), "acme", &prior, nil)
 	requireNoError(t, err)
 	if d.Apps[0].Name != "acme/music" {
 		t.Fatal(d.Apps[0].Name)
 	}
 	for _, alias := range []string{"ACME/music", "music"} {
-		_, _, err := registryDefinition(strings.Replace(current, "Acme/Music", alias, 1), "acme", &prior)
+		_, _, err := registryDefinition(strings.Replace(current, "Acme/Music", alias, 1), "acme", &prior, nil)
 		if errorDetails(err).reason != "invalid_definition" {
 			t.Fatalf("ambiguous spelling %q returned %v", alias, err)
 		}
 	}
 	prior, err = schema.ParseTOML([]byte(current))
 	requireNoError(t, err)
-	d, _, err = registryDefinition(strings.Replace(current, "Acme/Music", "music", 1), "acme", &prior)
+	d, _, err = registryDefinition(strings.Replace(current, "Acme/Music", "music", 1), "acme", &prior, nil)
 	requireNoError(t, err)
 	if d.Apps[0].Name != "Acme/Music" {
 		t.Fatal(d.Apps[0].Name)

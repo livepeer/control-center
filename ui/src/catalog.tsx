@@ -36,7 +36,6 @@ export function Catalog({ session, authorityFailure, publisherSlug }: { session:
   const requestGeneration = useRef(0)
   const serial = useRef<Record<string, number>>({})
   const controllers = useRef(new Set<AbortController>())
-  const draft = useRef(0)
   const changing = useRef(false)
   const failure = useRef(authorityFailure)
   failure.current = authorityFailure
@@ -64,6 +63,12 @@ export function Catalog({ session, authorityFailure, publisherSlug }: { session:
       if (current() && key === 'mutation') { changing.current = false; setBusy(false) }
     }
   }
+  function invalidateValidation() {
+    serial.current.validation = (serial.current.validation || 0) + 1
+    setPreview(null)
+    setFields([])
+  }
+
   function loadApps(after?: string) {
     void run('list', signal => api<{ apps: App[]; next_after_name: string | null }>(session, base + (after ? `?after_name=${encodeURIComponent(after)}` : ''), { signal }), data => {
       setApps(old => after ? [...old, ...data.apps.filter(a => !old.some(b => b.name === a.name))] : data.apps)
@@ -73,12 +78,13 @@ export function Catalog({ session, authorityFailure, publisherSlug }: { session:
   function loadHistory(name: string, before?: number, rebase = false) {
     void run('history', signal => api<{ app: App; revisions: Summary[]; next_before_revision: number | null }>(session, appURL(name) + (before ? `?before_revision=${before}` : ''), { signal }), data => {
       setSelectedApp(data.app); setHistory(old => before ? [...old, ...data.revisions] : data.revisions); setNextRevision(data.next_before_revision)
-      if (rebase) { setExpectedHead(data.app.head.revision_id); setPreview(null); setConflict(false); setMessage('Publication base refreshed. Validate the draft again.') }
+      if (rebase) { setExpectedHead(data.app.head.revision_id); invalidateValidation(); setConflict(false); setMessage('Publication base refreshed. Validate the draft again.') }
     })
   }
   function inspect(name: string, id: string) {
-    serial.current.validation = (serial.current.validation || 0) + 1; serial.current.detail = (serial.current.detail || 0) + 1; serial.current.history = (serial.current.history || 0) + 1
-    setSelected(null); setSelectedApp(null); setHistory([]); setEditing(false); setExpectedHead(null); setSource(''); setPreview(null); setFields([]); setProblem(''); setConflict(false); draft.current++
+    invalidateValidation()
+    serial.current.detail = (serial.current.detail || 0) + 1; serial.current.history = (serial.current.history || 0) + 1
+    setSelected(null); setSelectedApp(null); setHistory([]); setEditing(false); setExpectedHead(null); setSource(''); setProblem(''); setConflict(false)
     loadHistory(name)
     void run('detail', signal => api<Revision>(session, `${appURL(name)}/revisions/${id}`, { signal }), setSelected)
   }
@@ -91,16 +97,17 @@ export function Catalog({ session, authorityFailure, publisherSlug }: { session:
 
   function edit(create: boolean) {
     if (!create && (!selected || !selectedApp)) return
-    serial.current.detail = (serial.current.detail || 0) + 1; serial.current.validation = (serial.current.validation || 0) + 1; serial.current.history = (serial.current.history || 0) + 1
+    invalidateValidation()
+    serial.current.detail = (serial.current.detail || 0) + 1; serial.current.history = (serial.current.history || 0) + 1
     const template = starter + '\n[[apps]]\nname = "my-app"\npath = "/my-app"\n'
     setCreating(create); setEditing(true); setSource(create ? template : selected?.source_toml || '')
     setExpectedHead(create ? null : selectedApp!.head.revision_id)
-    setPreview(null); setFields([]); setProblem(''); setMessage(''); setConflict(false); draft.current++
+    setProblem(''); setMessage(''); setConflict(false)
   }
   function validate() {
-    const version = draft.current; setMessage(''); setProblem(''); setFields([]); setPreview(null)
+    setMessage(''); setProblem(''); setFields([]); setPreview(null)
     const path = !creating && selectedApp ? appURL(selectedApp.name) : base
-    void run('validation', signal => api<Preview>(session, `${path}/validate`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal, body: JSON.stringify({ source_toml: source, ...(creating ? (!publisherSlug ? { catalog } : {}) : { expected_head_revision_id: expectedHead }) }) }), data => { if (version === draft.current) { setPreview(data) } })
+    void run('validation', signal => api<Preview>(session, `${path}/validate`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal, body: JSON.stringify({ source_toml: source, ...(creating ? (!publisherSlug ? { catalog } : {}) : { expected_head_revision_id: expectedHead }) }) }), setPreview)
   }
   function publish() {
     if (changing.current || !preview || (!creating && (!selectedApp || !expectedHead))) return
@@ -130,6 +137,6 @@ export function Catalog({ session, authorityFailure, publisherSlug }: { session:
     {selectedApp && <div className="catalog-history"><h4>{selectedApp.name}: revision history</h4>{history.map(r => <button className="button" key={r.revision_id} disabled={busy} onClick={() => inspect(selectedApp.name, r.revision_id)}>Revision {r.revision}{r.lifecycle.retired_at ? ' (retired)' : ''}</button>)}{nextRevision && <button className="button" onClick={() => loadHistory(selectedApp.name, nextRevision)}>Older revisions</button>}</div>}
     {selected && !editing && <div className="catalog-detail"><h4>{selected.catalog_path ?? selected.name} / revision {selected.revision}{selected.lifecycle.retired_at ? ' (retired)' : ''}</h4><code className="catalog-digest">{selected.digest}</code><p className="muted">Published {new Date(selected.published_at).toLocaleString()} by {selected.publisher ?? publisherSlug ?? selected.published_by}</p><div className="catalog-actions"><button className="button" disabled={busy || !selectedApp} onClick={() => edit(false)}>Publish new revision</button><button className="button" disabled={busy || !!selected.lifecycle.retired_at} onClick={retire}>Retire revision</button></div><h4>Original TOML</h4><pre>{selected.source_toml}</pre><h4>Normalized definition</h4><pre>{JSON.stringify(selected.definition, null, 2)}</pre></div>}
     {editing && conflict && selectedApp && <button className="button" onClick={() => loadHistory(selectedApp.name, undefined, true)}>Refresh publication base</button>}
-    {editing && <div className="catalog-editor">{creating && !publisherSlug && <><label>Catalog slug <input aria-describedby="admin-catalog-slug-hint" value={catalog} required disabled={busy} onChange={event => { setCatalog(event.target.value); draft.current++; setPreview(null); setFields([]) }} /></label><p id="admin-catalog-slug-hint" className="muted">Use an existing catalog you can publish to.</p></>}<label htmlFor="app-source">{creating ? 'New app TOML' : 'New revision TOML'}</label><textarea id="app-source" spellCheck={false} value={source} disabled={busy} onChange={event => { setSource(event.target.value); draft.current++; serial.current.validation = (serial.current.validation || 0) + 1; setPreview(null); setFields([]) }} /><p className="muted">Image settings may be inherited; execution must be non-root. Replicas default to one. Multiple replicas mainly serve capacity-one instances, depending on reuse speed.</p><div className="catalog-actions"><button className="button" disabled={busy} onClick={validate}>Validate definition</button><button className="button lime" disabled={busy || !preview || (!creating && !expectedHead)} onClick={publish}>Publish definition</button><button className="button" disabled={busy} onClick={() => { draft.current++; serial.current.validation = (serial.current.validation || 0) + 1; setSource(''); setPreview(null); setFields([]); setEditing(false) }}>Cancel edit</button></div>{preview && <div><h4>Validated definition</h4><code className="catalog-digest">{preview.digest}</code><pre>{JSON.stringify(preview.definition, null, 2)}</pre></div>}</div>}
+    {editing && <div className="catalog-editor">{creating && !publisherSlug && <><label>Catalog slug <input aria-describedby="admin-catalog-slug-hint" value={catalog} required disabled={busy} onChange={event => { setCatalog(event.target.value); invalidateValidation(); setProblem('') }} /></label><p id="admin-catalog-slug-hint" className="muted">Use an existing catalog you can publish to.</p></>}<label htmlFor="app-source">{creating ? 'New app TOML' : 'New revision TOML'}</label><textarea id="app-source" spellCheck={false} value={source} disabled={busy} onChange={event => { setSource(event.target.value); invalidateValidation() }} /><p className="muted">Image settings may be inherited; execution must be non-root. Replicas default to one. Multiple replicas mainly serve capacity-one instances, depending on reuse speed.</p><div className="catalog-actions"><button className="button" disabled={busy} onClick={validate}>Validate definition</button><button className="button lime" disabled={busy || !preview || (!creating && !expectedHead)} onClick={publish}>Publish definition</button><button className="button" disabled={busy} onClick={() => { invalidateValidation(); setSource(''); setEditing(false) }}>Cancel edit</button></div>{preview && <div><h4>Validated definition</h4><code className="catalog-digest">{preview.digest}</code><pre>{JSON.stringify(preview.definition, null, 2)}</pre></div>}</div>}
   </div>
 }
