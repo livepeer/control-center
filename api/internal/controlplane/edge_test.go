@@ -80,6 +80,9 @@ func TestCORSResponses(t *testing.T) {
 		if got := w.Header().Get("Access-Control-Allow-Origin"); got != want {
 			t.Fatalf("origin %q: Access-Control-Allow-Origin = %q, want %q", origin, got, want)
 		}
+		if got := w.Header().Get("Access-Control-Expose-Headers"); (want == uiOrigin && got != "Retry-After") || (want == "" && got != "") {
+			t.Fatalf("origin %q: Access-Control-Expose-Headers = %q", origin, got)
+		}
 		if w.Header().Get("Vary") != "Origin" || w.Header().Get("Cache-Control") != "no-store" {
 			t.Fatalf("origin %q: headers %v", origin, w.Header())
 		}

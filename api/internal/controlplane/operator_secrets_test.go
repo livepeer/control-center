@@ -507,6 +507,8 @@ func TestReallowDoesNotReactivateDrainingMachine(t *testing.T) {
 
 func TestDeniedAssignmentRetriesReserveRequestedBudget(t *testing.T) {
 	s := newTestServer(t)
+	now := time.Now()
+	s.now = func() time.Time { return now }
 	adminA(t, s)
 	c := enroll(t, s, ownerA, strings.Repeat("c", 64))
 	r := publishAssignmentRevision(t, s, registryFixture(t), "")
@@ -516,6 +518,7 @@ func TestDeniedAssignmentRetriesReserveRequestedBudget(t *testing.T) {
 	requireStatus(t, putApp(t, s, c, r, 0, schema.MaxReplicas), 200)
 	remaining := schema.MaxRegistrations/schema.MaxReplicas - 1
 	for n := 0; n <= remaining; n++ {
+		now = now.Add(6 * time.Second)
 		second := publishAssignmentRevision(t, s, strings.Replace(registryFixture(t), `name = "whoami"`, fmt.Sprintf(`name = "other%d"`, n), 1), "")
 		requireStatus(t, request(t, s, "PUT", "/api/operator/apps/"+url.PathEscape(second.CatalogPath)+"/policy?orchestrator_address="+orchA, "session-a", map[string]any{"denied": true, "expected_generation": 0}), 200)
 		want := 202

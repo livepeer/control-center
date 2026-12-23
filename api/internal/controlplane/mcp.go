@@ -8,7 +8,6 @@ import (
 	"net"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 	"uuid"
@@ -171,6 +170,13 @@ func (s *Server) mcpHandler() http.Handler {
 			s.respondError(w, err)
 			return
 		}
+		// A revoked session can use its own budget but cannot spend the
+		// account's budget before the live-session check.
+		if allowed, wait := s.mcp.sessionBudget.allow(identity.session, now); !allowed {
+			count("rate_limited")
+			s.respondError(w, rateLimitProblem("mcp_rate_limited", wait))
+			return
+		}
 		var live bool
 		if err := s.db.QueryRowContext(r.Context(), `SELECT EXISTS(
  SELECT FROM auth.users u JOIN auth.sessions o ON o.user_id=u.id
@@ -190,8 +196,7 @@ func (s *Server) mcpHandler() http.Handler {
 		}
 		if allowed, wait := s.mcp.allow(identity.user, now); !allowed {
 			count("rate_limited")
-			w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())))
-			s.respondError(w, problem(http.StatusTooManyRequests, "mcp_rate_limited", "Too many requests. Try again shortly."))
+			s.respondError(w, rateLimitProblem("mcp_rate_limited", wait))
 			return
 		}
 		// Older MCP versions allowed batches. Keep one request per budget charge.

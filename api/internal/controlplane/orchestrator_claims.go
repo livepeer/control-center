@@ -160,12 +160,18 @@ func (s *Server) orchestratorChallenge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var exists bool
-	if err = s.db.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT FROM lpcc.orchestrators WHERE address=$1)`, address).Scan(&exists); err != nil {
+	var used int
+	if err = s.db.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT FROM lpcc.orchestrators WHERE address=$1),
+ (SELECT count(*) FROM lpcc.orchestrators WHERE retirement_requested_at IS NULL)`, address).Scan(&exists, &used); err != nil {
 		s.databaseError(w, err)
 		return
 	}
 	if exists {
 		s.respondError(w, problem(409, "orchestrator_claimed", "This orchestrator has already been claimed."))
+		return
+	}
+	if used >= activeOrchestratorLimit {
+		s.respondError(w, errOrchestratorLimit)
 		return
 	}
 	active, err := s.checkActive(r.Context(), address)
@@ -194,6 +200,10 @@ func (s *Server) orchestratorChallenge(w http.ResponseWriter, r *http.Request) {
 	}
 	respond(w, 200, map[string]any{"challenge": challenge, "expires_at": expires})
 }
+
+const activeOrchestratorLimit = 100
+
+var errOrchestratorLimit = problem(http.StatusConflict, "orchestrator_limit", "Control Center is at its active orchestrator limit.")
 
 func (s *Server) createOrchestrator(w http.ResponseWriter, r *http.Request) {
 	user, err := s.user(r.Context(), bearer(r))
@@ -264,6 +274,21 @@ func (s *Server) createOrchestrator(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		s.databaseError(w, err)
+		return
+	}
+	// Serialize new claims across addresses. The count includes this claim and
+	// sees other claims committed while this transaction was waiting.
+	if _, err = tx.ExecContext(r.Context(), `SELECT pg_advisory_xact_lock(1129073483, 3)`); err != nil {
+		s.databaseError(w, err)
+		return
+	}
+	var active int
+	if err = tx.QueryRowContext(r.Context(), `SELECT count(*) FROM lpcc.orchestrators WHERE retirement_requested_at IS NULL`).Scan(&active); err != nil {
+		s.databaseError(w, err)
+		return
+	}
+	if active > activeOrchestratorLimit {
+		s.respondError(w, errOrchestratorLimit)
 		return
 	}
 	if _, err = tx.ExecContext(r.Context(), `INSERT INTO lpcc.orchestrator_memberships(user_id,orchestrator_address) VALUES($1,$2)`, user.ID, address); err != nil {

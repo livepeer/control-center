@@ -38,6 +38,10 @@ Protect Kubernetes Secrets and backups, and exclude private keys and provisionin
 
 Active registration retries and credential refresh preserve node ID, while re-enrollment assigns a new node ID and tunnel UUID. Production enrolls over HTTPS via Cloudflare Tunnel, and dev HTTP uses a fresh separate DB ([development](development.md), [Runtime enrollment](../runtime/README.md#protected-machine-ingress)).
 
+Each orchestrator has five machine enrollment slots. Provisioning, offline, and draining machines occupy slots. A retired machine releases its slot when provider cleanup completes (immediately in dev HTTP). New enrollments at capacity return `409 orchestrator_machine_limit`. Registration retries reuse their slot and credential refreshes use the existing enrollment.
+
+Enrollment grant requests can burst to five per account, refilling one every 12 seconds. Registration requests can burst to ten per grant and per live orchestrator, refilling one every 30 seconds. The API keeps these limits in memory and resets them on restart. Throttled requests return `429` with `Retry-After`.
+
 Machine endpoints are origin-bound and reject redirects. Retired credentials fetch terminal bundles and post scoped diagnostics, expiring per `TunnelStatusTTL` ([machine status](machine-status.md)).
 
 Reconciliation provisions the tunnel and private ingress, waits for ingress digest, Runtime/connector readiness, and certs, then publishes three proxied CNAMEs to the tunnel UUID (`api.<node>.<domain>`, `discovery.<node>.<domain>`, `*.<node>.<domain>`).

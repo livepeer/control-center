@@ -87,7 +87,12 @@ curl() {
     fi
     previous=$arg
   done
-  [[ "$FAIL_AT" != request ]] || return 1
+  case "$FAIL_AT" in
+    request) return 1 ;;
+    machine-limit) printf '{"code":"orchestrator_machine_limit"}\n409'; return 0 ;;
+    conflict) printf '{}\n409'; return 0 ;;
+    register-throttled) printf '{}\n429'; return 0 ;;
+  esac
   printf '{"node_id":"%s","token":"%s","credential_version":1,"config_url":"%s/v1/nodes/%s/config"}\n200' \
     "$TEST_NODE" cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc "${TEST_API:-https://controlcenter-api.livepeer.live}" "$TEST_NODE"
 }
@@ -97,6 +102,23 @@ transition_credentials
                               env={**os.environ, 'LIVEPEER_ENROLLMENT_TOKEN': 'header.payload.signature',
                                    'FAIL_AT': fail, 'TEST_MODE': mode, 'TEST_NODE': ('a' * 26 if mode == 'refresh' else node), 'TEST_NODES': nodes, 'TEST_API': api or ''},
                               text=True, capture_output=True)
+
+    def test_reenroll_limits_preserve_suspended_transition(self):
+        marker = self.root / 'state/credential-transition.json'
+        for failure, expected in [
+            ('machine-limit', 'resume re-enrollment when a slot is available'),
+            ('conflict', 'credential transition did not return HTTP 200; resume with the same operation'),
+            ('register-throttled', 'wait before resuming re-enrollment'),
+        ]:
+            with self.subTest(failure=failure):
+                result = self.transition(failure, mode='reenroll')
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(expected, result.stderr)
+                self.assertEqual(json.loads(marker.read_text())['mode'], 'reenroll')
+                self.assertEqual((self.root / 'credentials/service-token').read_text(), 'b' * 64)
+        result = self.transition(mode='reenroll')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(marker.exists())
 
     def test_custom_origin_omission_fails_before_state_or_consumers_change(self):
         result = self.transition(api=None)

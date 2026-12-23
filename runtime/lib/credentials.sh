@@ -200,8 +200,15 @@ transition_credentials() {
       --data-binary @<(printf '%s' "$request") "$api/v1/nodes/register") || die 'HTTPS re-enrollment failed; transition remains suspended'
   fi
   ENROLLMENT_TOKEN=''
-  status=${response##*$'\n'}; [[ "$status" == 200 ]] || die 'credential transition did not return HTTP 200; resume with the same operation'
+  status=${response##*$'\n'}
   response=${response%$'\n'*}
+  if [[ "$CREDENTIAL_TRANSITION" == reenroll && "$status" == 429 ]]; then
+    die 'registration rate limit exceeded; wait before resuming re-enrollment'
+  fi
+  if [[ "$CREDENTIAL_TRANSITION" == reenroll && "$status" == 409 ]] && jq -e '.code == "orchestrator_machine_limit"' >/dev/null 2>&1 <<< "$response"; then
+    die 'this orchestrator is at its machine enrollment limit; resume re-enrollment when a slot is available'
+  fi
+  [[ "$status" == 200 ]] || die 'credential transition did not return HTTP 200; resume with the same operation'
   if [[ "$CREDENTIAL_TRANSITION" == refresh ]]; then
     [[ $(jq -r '.node_id' <<< "$response") == "$NODE_ID" ]] || die 'credential refresh returned a different node'
   else

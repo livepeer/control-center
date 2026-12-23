@@ -42,6 +42,8 @@ An orchestrator's canonical owner is its lowercase recipient Ethereum address, i
 
 Claiming adds membership, selects the orchestrator, and displays its enrollment command. One claim enrolls multiple machines, and each address is claimable once.
 
+Control Center supports up to 100 active orchestrators. New claims and onchain challenges at capacity return `409 orchestrator_limit`. Requesting retirement closes the workspace to new enrollment and frees its place in the active orchestrator count.
+
 In offchain mode, **Add orchestrator** creates the zero-address workspace by default, or enter a distinct Ethereum address for another workspace. The shared [Vault policy](operator-secrets.md#deploy-the-secrets-service-and-vault) covers new orchestrators.
 
 ### Retire an orchestrator

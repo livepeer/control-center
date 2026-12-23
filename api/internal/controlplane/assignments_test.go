@@ -179,6 +179,8 @@ func TestMachineAssignmentsDeliveryAndSequentialReplacement(t *testing.T) {
 }
 func TestListAssignmentsCleanupPrerequisitesAndPagination(t *testing.T) {
 	s := newTestServer(t)
+	now := time.Now()
+	s.now = func() time.Time { return now }
 	adminA(t, s)
 	machine := enroll(t, s, ownerA, strings.Repeat("1", 64))
 	other := enroll(t, s, ownerB, strings.Repeat("2", 64))
@@ -213,6 +215,7 @@ func TestListAssignmentsCleanupPrerequisitesAndPagination(t *testing.T) {
 	revision := 0
 	publish := func() CatalogRevision {
 		t.Helper()
+		now = now.Add(6 * time.Second)
 		revision++
 		r := publishAssignmentRevision(t, s, strings.Replace(registryFixture(t), `app_version = "1"`, fmt.Sprintf(`app_version = "%d"`, revision), 1), parent)
 		parent = r.RevisionID

@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"math/big"
 	"net/http"
 	"regexp"
@@ -58,13 +57,10 @@ func (p Params) tokenIssuer() string { return strings.TrimRight(p.SupabaseURL, "
 
 const (
 	// One budget covers all MCP requests from the same user.
-	mcpRate  = 2.0
-	mcpBurst = 60.0
-	// Budgets are kept for this many people at once. Only a person with a
-	// good token gets one, so this is far more than ever ask together.
-	mcpPeople   = 4096
-	mcpKeysTTL  = 10 * time.Minute
-	mcpKeysWait = 30 * time.Second
+	mcpRefillEvery = 500 * time.Millisecond
+	mcpBurst       = 60
+	mcpKeysTTL     = 10 * time.Minute
+	mcpKeysWait    = 30 * time.Second
 )
 
 // errMCPKeys means a token could not be checked because Auth's keys
@@ -92,63 +88,22 @@ type mcpState struct {
 	// It is nil while none is.
 	reading chan struct{}
 
-	mcpBudget
-	results map[string]*atomic.Uint64
-}
-
-type mcpBudget struct {
-	budgetMu sync.Mutex
-	budgets  map[string]*telemetryBucket
+	requestBudget
+	sessionBudget requestBudget
+	results       map[string]*atomic.Uint64
 }
 
 func newMCPState() *mcpState {
-	a := &mcpState{clock: time.Now, mcpBudget: mcpBudget{budgets: map[string]*telemetryBucket{}}, results: map[string]*atomic.Uint64{}}
+	a := &mcpState{
+		clock:         time.Now,
+		requestBudget: requestBudget{refillEvery: mcpRefillEvery, burst: mcpBurst},
+		sessionBudget: requestBudget{refillEvery: mcpRefillEvery, burst: mcpBurst},
+		results:       map[string]*atomic.Uint64{},
+	}
 	for _, result := range mcpResults {
 		a.results[result] = new(atomic.Uint64)
 	}
 	return a
-}
-
-// allow charges one request to the person's budget.
-func (a *mcpBudget) allow(person string, now time.Time) (bool, time.Duration) {
-	a.budgetMu.Lock()
-	defer a.budgetMu.Unlock()
-	if a.budgets == nil {
-		a.budgets = make(map[string]*telemetryBucket)
-	}
-	// A request's time is taken when it arrives, and it is charged after its
-	// token is checked, so requests can come here out of order. Time never
-	// goes back for a budget: it would be credited twice for the same seconds.
-	refill := func(b *telemetryBucket) {
-		if elapsed := now.Sub(b.last).Seconds(); elapsed > 0 {
-			b.tokens = math.Min(mcpBurst, b.tokens+elapsed*mcpRate)
-			b.last = now
-		}
-	}
-	b := a.budgets[person]
-	if b == nil {
-		// The budgets are looked through only to make room for somebody new.
-		// A full budget is the same as none, so idle people cost nothing to forget.
-		if len(a.budgets) >= mcpPeople {
-			for key, idle := range a.budgets {
-				if refill(idle); idle.tokens >= mcpBurst {
-					delete(a.budgets, key)
-				}
-			}
-		}
-		// Everybody kept is still asking. The newcomer waits, and nobody's budget starts over.
-		if len(a.budgets) >= mcpPeople {
-			return false, time.Duration(math.Ceil(1/mcpRate)) * time.Second
-		}
-		b = &telemetryBucket{tokens: mcpBurst, last: now}
-		a.budgets[person] = b
-	}
-	refill(b)
-	if b.tokens < 1 {
-		return false, time.Duration(math.Ceil((1-b.tokens)/mcpRate)) * time.Second
-	}
-	b.tokens--
-	return true, 0
 }
 
 // mcpKey returns the key Auth signs with under kid. Auth's keys are

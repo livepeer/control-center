@@ -77,6 +77,8 @@ func TestRegistrySourceSizeLimit(t *testing.T) {
 
 func TestRegistryLifecycleAndRoundTrip(t *testing.T) {
 	s := newTestServer(t)
+	now := time.Now()
+	s.now = func() time.Time { return now }
 	adminA(t, s)
 	source := registryFixture(t)
 	validate := request(t, s, "POST", "/api/admin/apps/validate", "session-a", map[string]string{"source_toml": source})
@@ -150,6 +152,7 @@ func TestRegistryLifecycleAndRoundTrip(t *testing.T) {
 			t.Fatal("database allowed immutable mutation")
 		}
 	}
+	now = now.Add(time.Minute)
 	for _, name := range []string{"zeta", "alpha", "BETA"} {
 		if _, status := revisionResponse(t, s, strings.Replace(source, `name = "whoami"`, `name = "`+name+`"`, 1), "", true); status != 201 {
 			t.Fatal(status)

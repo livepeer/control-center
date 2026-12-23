@@ -442,7 +442,7 @@ func TestMCPBudgetTimeNeverGoesBack(t *testing.T) {
 func TestMCPBudgetsAreBounded(t *testing.T) {
 	state, now := newMCPState(), time.Now()
 	name := func(i int) string { return fmt.Sprintf("person-%d", i) }
-	for i := 0; i < mcpPeople; i++ {
+	for i := 0; i < maxRequestBudgets; i++ {
 		if ok, _ := state.allow(name(i), now); !ok {
 			t.Fatalf("person %d was refused while there was room", i)
 		}
@@ -450,7 +450,7 @@ func TestMCPBudgetsAreBounded(t *testing.T) {
 	// With everybody still asking, there is no budget to forget. A newcomer
 	// waits, and is not added to the list.
 	for _, at := range []time.Time{now, now.Add(100 * time.Millisecond)} {
-		if ok, wait := state.allow("newcomer", at); ok || wait != time.Second || len(state.budgets) != mcpPeople {
+		if ok, wait := state.allow("newcomer", at); ok || wait != time.Second || len(state.budgets) != maxRequestBudgets {
 			t.Fatal("a newcomer past the limit was let in, told a wrong wait or kept:", ok, wait, len(state.budgets))
 		}
 	}
@@ -464,7 +464,7 @@ func TestMCPBudgetsAreBounded(t *testing.T) {
 		t.Fatal("a full list gave a person a new budget")
 	}
 	// Ten people keep asking. The rest go quiet for as long as a budget takes to fill.
-	quiet := now.Add(time.Duration(mcpBurst/mcpRate) * time.Second)
+	quiet := now.Add(mcpBurst * mcpRefillEvery)
 	for i := 0; i < 10; i++ {
 		for range 10 {
 			state.allow(name(i), quiet.Add(-time.Second))

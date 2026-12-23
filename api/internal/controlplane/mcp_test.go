@@ -547,9 +547,16 @@ func TestMCPTools(t *testing.T) {
 	requireContent(call("list_machines", ownScope), "orchestrator_access_required")
 	execSQL(t, s.db, `DELETE FROM auth.sessions WHERE id=$1`, session)
 	listBody := `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`
+	now := operator.mcp.clock()
+	operator.mcp.clock = func() time.Time { return now }
 	for range int(mcpBurst) {
-		requireStatus(t, operatorRequest(handler, "POST", mcpPath, token, listBody), 401)
+		w := operatorRequest(handler, "POST", mcpPath, token, listBody)
+		if w.Code == http.StatusTooManyRequests {
+			break
+		}
+		requireStatus(t, w, 401)
 	}
+	requireStatus(t, operatorRequest(handler, "POST", mcpPath, token, listBody), 429)
 	renewed := auth.token(t, "key-1", auth.key("key-1"), jwt.MapClaims{
 		"sub": ownerA, "aud": operator.mcpURL(), "client_id": operatorTestClient,
 		"session_id": mcpTestSession(t, s, ownerA, operatorTestClient),
