@@ -472,6 +472,8 @@ GPU_DELIVERY_WAIT=600
 # A host update finds the device plugin running, but a K3s upgrade just before
 # it makes the plugin register its GPUs again.
 GPU_UPDATE_WAIT=120
+# The exit status of a failed test whose host update may have been superseded.
+GPU_UNCONFIRMED=75
 # Longer than list_host_gpus lets nvidia-smi run.
 GPU_LIST_WAIT=40
 GPU_CLASSES=(gvisor-gpu gvisor-gpu-video)
@@ -532,12 +534,15 @@ gpu_smoke_test() {
 
 # update_gpu_smoke_test repeats the GPU smoke test during a host update, which
 # can replace gVisor. Apps have stopped by then, so the GPUs are free. A failed
-# test withdraws the GPUs, and never stops the update.
+# test withdraws the GPUs and lets the update finish. Only if the update cannot
+# confirm then that it is still current does it stop, so that its Job runs again.
 update_gpu_smoke_test() {
-  local status
+  local status GPU_HOST_UPDATE=1
   gpu_enabled && gpu_handlers_present && gpu_feature_recorded || return 0
   record_gpu_model
   run_checked status repeat_gpu_smoke_test
+  (( status != GPU_UNCONFIRMED )) ||
+    die 'the GPU smoke test failed, but this host upgrade could not confirm that it is still current'
   (( status == 0 )) || log "warning: the GPU smoke test stopped before it could record its outcome"
 }
 
@@ -777,8 +782,11 @@ gpu_smoke_skipped() {
 
 # gpu_smoke_failed withdraws the gpu host feature, so Control Center removes
 # the GPU workloads, and CPU apps keep running. A run that checks GPUs strictly
-# stops; others warn.
+# stops; others warn. A host update that may have been superseded during the
+# test records nothing and stops (update_gpu_smoke_test): the update that
+# replaces it could not offer the GPUs again.
 gpu_smoke_failed() {
+  if (( ${GPU_HOST_UPDATE:-0} )) && ! (require_current_host_plan); then exit "$GPU_UNCONFIRMED"; fi
   gpu_smoke_record failed "$1" "${2:-}"
   withdraw_gpu_feature smoke_failed
   (( ! GPU_STRICT )) ||

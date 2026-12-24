@@ -1986,7 +1986,8 @@ kube() {
             (self.root / 'stage' / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(PROJECT / name, self.root / 'stage' / name)
 
-        def run(offered=True, handlers=True, saved=True, host=None, script='', **changes):
+        def run(offered=True, handlers=True, saved=True, host=None, script='require_current_host_plan() { :; }',
+                stops=False, **changes):
             self.env.update({**self.SMOKE_PASSES, 'HOST': str(self.host(**(host or {}))), **changes})
             features.write_text(json.dumps({'recorded_at': '2026-12-22T00:00:00Z',
                                             'features': {'telemetry': 1, **({'gpu': 1} if offered else {})}}))
@@ -1998,8 +1999,8 @@ kube() {
             # As the update runs it, in a shell that stops on errors.
             result = self.shell('set -euo pipefail; INSTALL_DIR="$1" SCRIPT_DIR="$2"\n' + self.SMOKE_CLUSTER + script +
                                 '\nupdate_gpu_smoke_test; echo continued $SECONDS\n', str(install), str(self.root / 'stage'))
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertRegex(result.stdout, r'^continued \d+\n$')
+            self.assertEqual(result.returncode, 1 if stops else 0, result.stderr)
+            self.assertRegex(result.stdout, r'^$' if stops else r'^continued \d+\n$')
             self.assertNotIn('unexpected:', result.stderr)
             return result, (install / 'logs/gpu-smoke.log').read_text(), json.loads(features.read_text())['features']
 
@@ -2016,6 +2017,13 @@ kube() {
             self.assertEqual(offered, {'telemetry': 1})
             record = json.loads(support.read_text())
             self.assertEqual((record['state'], record['reason']), ('withdrawn', 'smoke_failed'))
+        # An update that was superseded during the test does not withdraw it, and
+        # neither does one that cannot tell. It stops, so its Job tests again.
+        result, log, offered = run(LOGS='No devices were found', stops=True,
+                                   script='require_current_host_plan() { die "host upgrade was superseded"; }')
+        self.assertIn('this host upgrade could not confirm that it is still current', result.stderr)
+        self.assertEqual((log, offered), (earlier, {'telemetry': 1, 'gpu': 1}))
+        self.assertFalse(support.exists())
         # The new gVisor release does not support the driver, or Kubernetes has
         # no GPU: Control Center notices both, and an operator can fix them
         # without another run, so the host keeps offering GPUs.
