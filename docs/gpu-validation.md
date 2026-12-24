@@ -254,5 +254,5 @@ allowed `video`. Start Pods named together at once, except where it says so:
 | Two GPUs | `memory-write probe`, then `memory-read memory-read` | Different UUIDs in the first two; no `0xA5` or nonzero byte in the last two |
 | Two GPUs | `two-gpus` | Two CUDA devices |
 | GeForce | `probe`, `vectoradd-void`, `memory-write`, `memory-read`, `transcode`, one at a time | As on the L4 |
-| GPU with a video encoder | `transcode`; once it passed, `nvenc-on-compute-class` | NVENC works on the video class. On the other, CUDA works and NVENC does not |
+| Datacenter GPU with a video encoder | `transcode`; once it passed, `nvenc-on-compute-class` | NVENC works on the video class. On the other, CUDA works and NVENC does not |
 | GeForce | `nvenc-limit` | Exactly 12 of 16 sessions succeed; on a datacenter card, all 16 |

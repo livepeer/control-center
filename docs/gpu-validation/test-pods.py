@@ -55,7 +55,7 @@ case "$gpu" in *GeForce*) [ $n -le 12 ] || expected=12 ;; esac
 while [ $i -lt $n ]; do
   (date +%s.%N > start.$i
    ffmpeg -hide_banner -loglevel error -re -f lavfi -i testsrc2=size=1280x720:rate=30 -t 20 -c:v h264_nvenc -f null - 2>err.$i
-   status=$?; if [ $status -eq 0 ]; then date +%s.%N > end.$i; else rm start.$i; fi; exit $status) & pids="$pids $!"
+   status=$?; if [ $status -eq 0 ]; then date +%s.%N > end.$i; else mv start.$i failed.$i; fi; exit $status) & pids="$pids $!"
   i=$((i+1))
 done
 ok=0; for p in $pids; do wait $p && ok=$((ok+1)); done
@@ -63,19 +63,24 @@ overlap=$(awk 'FILENAME ~ /start/ {if ($1 > s) s = $1} FILENAME ~ /end/ {if (e =
 echo "NVENC sessions succeeded: $ok of $n; the last started ${overlap} s before the first ended"
 cat err.* | sort | uniq -c | head -5
 echo "expected $expected"
+other=$(for i in start.*; do [ -e "end.${i#start.}" ] || echo "$i"; done; for i in failed.*; do
+  [ -e "$i" ] && ! grep -q "OpenEncodeSessionEx failed" "err.${i#failed.}" && echo "$i"; done)
+if [ -n "$other" ]; then echo "INCONCLUSIVE: encodes failed for another reason than a refused session"; exit 2; fi
 [ "$ok" -eq $expected ] && awk -v o="$overlap" 'BEGIN {exit !(o > 10)}'
 """
 SHORT_ENCODE = "cd /tmp && ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc2=size=1280x720:rate=30 -t 2 -c:v h264_nvenc out.mp4 && echo encode ok"
 
 # The GPU and ffmpeg must work in the same Pod, and NVENC on the video class (see
-# transcode), or a failed encode says nothing about the runtime class.
+# transcode), or a failed encode says nothing about the runtime class. Nor does it
+# on a GeForce card, whose session limit other apps can have used up.
 NO_NVENC = r"""cd /tmp
 encode() { ffmpeg -hide_banner -loglevel error "$@"; }
 input="-f lavfi -i testsrc2=size=1280x720:rate=30 -t 2"
-if ! nvidia-smi -L || ! encode -init_hw_device cuda $input -c:v mpeg4 cpu.mp4; then
-  echo "INCONCLUSIVE: the GPU or ffmpeg does not work here"; exit 2
+if ! gpu=$(nvidia-smi -L) || [ "${gpu#*GeForce}" != "$gpu" ] || ! encode -init_hw_device cuda $input -c:v mpeg4 cpu.mp4; then
+  echo "INCONCLUSIVE: this needs a working GPU other than a GeForce, and ffmpeg"; exit 2
 fi
-if encode $input -c:v h264_nvenc nvenc.mp4; then echo "FAILED: NVENC works"; exit 1; fi
+if encode $input -c:v h264_nvenc nvenc.mp4 2>err; then echo "FAILED: NVENC works"; exit 1; fi
+cat err
 echo "ok if transcode passed on this machine: CUDA works and NVENC does not"
 """
 
