@@ -1,0 +1,15 @@
+# The GPU metrics to collect: DCGM field, Prometheus type, help text.
+DCGM_FI_DEV_GPU_UTIL_RATIO, gauge, GPU utilization as a ratio.
+DCGM_FI_DEV_MEMORY_UTIL_RATIO, gauge, Memory utilization as a ratio.
+DCGM_FI_DEV_ENC_UTIL_RATIO, gauge, Encoder utilization as a ratio.
+DCGM_FI_DEV_DEC_UTIL_RATIO, gauge, Decoder utilization as a ratio.
+DCGM_FI_DEV_FB_CAPACITY_BYTES, gauge, Total GPU memory in bytes.
+DCGM_FI_DEV_FB_USED_BYTES, gauge, Used GPU memory in bytes.
+DCGM_FI_DEV_GPU_TEMP_CELSIUS, gauge, GPU temperature in degrees Celsius.
+DCGM_FI_DEV_BOARD_POWER_WATTS, gauge, Power draw in watts.
+DCGM_FI_DEV_BOARD_POWER_LIMIT_ENFORCED_WATTS, gauge, Power limit in watts.
+DCGM_FI_DEV_GPU_THERMAL_THROTTLE_SECONDS_TOTAL, counter, Seconds slowed down by temperature.
+DCGM_FI_DEV_GPU_POWER_THROTTLE_SECONDS_TOTAL, counter, Seconds slowed down by the power limit.
+DCGM_FI_DEV_ECC_DBE_VOL_TOTAL, counter, Uncorrectable memory errors since the driver loaded.
+DCGM_FI_DEV_ROW_REMAP_FAILED, gauge, Whether replacing faulty GPU memory failed.
+DCGM_EXP_XID_ERRORS_TOTAL, counter, Errors the NVIDIA driver reported (XID).

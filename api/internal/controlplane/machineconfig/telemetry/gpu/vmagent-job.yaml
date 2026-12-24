@@ -1,0 +1,17 @@
+- job_name: gpu
+  kubernetes_sd_configs:
+  - role: pod
+    namespaces: {names: [livepeer-telemetry]}
+    selectors: [{role: pod, label: app=livepeer-telemetry-gpu-exporter, field: 'spec.nodeName=%{NODE_NAME}'}]
+  relabel_configs:
+  - source_labels: [__meta_kubernetes_pod_container_port_name, __meta_kubernetes_pod_phase]
+    regex: 'metrics(-encoder)?;Running'
+    action: keep
+  - {source_labels: [__meta_kubernetes_pod_node_name], target_label: instance}
+  - {source_labels: [__meta_kubernetes_pod_container_name], target_label: component}
+  metric_relabel_configs:
+  - source_labels: [__name__]
+    regex: 'DCGM_(FI|EXP)_.+|livepeer_gpu_encoder_.+'
+    action: keep
+  - regex: 'pci_bus_id|device'
+    action: labeldrop

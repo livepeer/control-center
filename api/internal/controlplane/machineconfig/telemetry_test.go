@@ -5,6 +5,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -19,12 +21,26 @@ func telemetryDesired() Desired {
 		TelemetryEnabled: true, TelemetryCapable: true, TelemetryAppLogs: true}
 }
 
+type telemetryProbe struct {
+	HTTPGet          struct{ Path, Port string } `yaml:"httpGet"`
+	PeriodSeconds    int                         `yaml:"periodSeconds"`
+	FailureThreshold int                         `yaml:"failureThreshold"`
+}
+
 type telemetryContainer struct {
-	Name            string
-	Image           string
-	Args            []string
-	Ports           []map[string]any
+	Name         string
+	Image        string
+	Command      []string
+	Args         []string
+	Ports        []map[string]any
+	VolumeMounts []struct {
+		Name     string
+		ReadOnly bool `yaml:"readOnly"`
+	} `yaml:"volumeMounts"`
+	StartupProbe    telemetryProbe `yaml:"startupProbe"`
+	LivenessProbe   telemetryProbe `yaml:"livenessProbe"`
 	SecurityContext struct {
+		Privileged               bool  `yaml:"privileged"`
 		RunAsUser                *int  `yaml:"runAsUser"`
 		AllowPrivilegeEscalation *bool `yaml:"allowPrivilegeEscalation"`
 		ReadOnlyRootFilesystem   bool  `yaml:"readOnlyRootFilesystem"`
@@ -37,12 +53,14 @@ type telemetryPod struct {
 	HostPID                      bool  `yaml:"hostPID"`
 	AutomountServiceAccountToken *bool `yaml:"automountServiceAccountToken"`
 	SecurityContext              struct {
+		RunAsNonRoot       *bool `yaml:"runAsNonRoot"`
 		RunAsUser          *int  `yaml:"runAsUser"`
 		FSGroup            *int  `yaml:"fsGroup"`
 		SupplementalGroups []int `yaml:"supplementalGroups"`
 	} `yaml:"securityContext"`
-	Containers []telemetryContainer
-	Volumes    []struct {
+	InitContainers []telemetryContainer `yaml:"initContainers"`
+	Containers     []telemetryContainer
+	Volumes        []struct {
 		Name     string
 		HostPath *struct{ Path string } `yaml:"hostPath"`
 	}
@@ -232,14 +250,142 @@ func TestTelemetryBundleIsGatedAndNeverDrainsNode(t *testing.T) {
 	}
 }
 
+func TestGPUMetricsOnlyOnGPUMachines(t *testing.T) {
+	m := telemetryDesired()
+	m.GPUCapable = true
+	files := bundleFiles(t, m)
+	spec := telemetryPodSpec(t, files["system/telemetry/gpu-exporter.yaml"])
+	s := spec.SecurityContext
+	if spec.HostNetwork || spec.HostPID || spec.AutomountServiceAccountToken == nil || *spec.AutomountServiceAccountToken ||
+		s.RunAsNonRoot == nil || !*s.RunAsNonRoot || s.RunAsUser == nil || *s.RunAsUser != 65531 || s.FSGroup != nil || len(s.SupplementalGroups) != 0 ||
+		len(spec.InitContainers) != 1 || len(spec.Containers) != 2 {
+		t.Fatal("GPU exporter Pod not isolated", spec)
+	}
+	hostPaths := map[string]string{}
+	for _, v := range spec.Volumes {
+		if v.HostPath != nil {
+			hostPaths[v.Name] = v.HostPath.Path
+		}
+	}
+	for path, data := range files {
+		if path != "system/telemetry/gpu-exporter.yaml" && strings.Contains(string(data), "65531") {
+			t.Fatal("shares the GPU exporter's UID", path)
+		}
+	}
+	// The init container sees the host's files but is not privileged.
+	driver := spec.InitContainers[0]
+	if driver.Image != m.RuntimeImage || driver.SecurityContext.Privileged {
+		t.Fatal("init container", driver)
+	}
+	restricted(t, driver)
+	for _, mount := range driver.VolumeMounts {
+		if hostPaths[mount.Name] != "" && !mount.ReadOnly {
+			t.Fatal("init container can write to the host", mount.Name)
+		}
+	}
+	// The privileged containers do not run as root and see none of its files.
+	for _, c := range spec.Containers {
+		sc := c.SecurityContext
+		if !sc.Privileged || sc.RunAsUser != nil || !sc.ReadOnlyRootFilesystem || len(sc.Capabilities.Add) != 0 || !strings.Contains(c.Image, "@sha256:") {
+			t.Fatal("GPU metrics container", c)
+		}
+		for _, mount := range c.VolumeMounts {
+			if hostPaths[mount.Name] != "" {
+				t.Fatal("privileged container mounts the host's", hostPaths[mount.Name])
+			}
+		}
+	}
+	// dcgm-exporter serves /healthz only on the port its configuration names; a
+	// probe that it does not answer would have the kubelet restart it forever.
+	var config struct {
+		Metrics []struct{ File string }
+		Outputs struct{ Prometheus struct{ Listen string } }
+		Server  struct {
+			ListenHealth string `yaml:"listen_health"`
+		}
+	}
+	if err := yaml.Unmarshal(files["system/telemetry/gpu-exporter-config.yaml"], &config); err != nil {
+		t.Fatal(err)
+	}
+	ports := map[any]string{}
+	for _, p := range spec.Containers[0].Ports {
+		ports[p["name"]] = fmt.Sprintf(":%v", p["containerPort"])
+	}
+	if p := spec.Containers[0].StartupProbe; p.HTTPGet != spec.Containers[0].LivenessProbe.HTTPGet || p.PeriodSeconds*p.FailureThreshold < 300 {
+		t.Fatal("dcgm-exporter gets too little time to start", p)
+	}
+	if p := spec.Containers[0].LivenessProbe.HTTPGet; p.Path != "/healthz" || p.Port != "health" || ports["health"] != config.Server.ListenHealth ||
+		ports["metrics"] != config.Outputs.Prometheus.Listen || len(config.Metrics) != 1 || config.Metrics[0].File != "/etc/telemetry/gpu-counters.csv" ||
+		!slices.Contains(spec.Containers[0].Args, "/etc/telemetry/gpu-exporter-config.yaml") {
+		t.Fatal("dcgm-exporter configuration", p, ports, config)
+	}
+	if spec.Containers[0].Image != spec.Containers[1].Image || !slices.Equal(driver.Args, []string{"gpu-driver-files", "/cdi", "/host", "/driver"}) ||
+		len(spec.Containers[1].Command) == 0 || spec.Containers[1].Command[0] != "/driver/livepeer-runtime" {
+		t.Fatal("encoder statistics need the exporter's image and Runtime's binary")
+	}
+	if n := strings.Count(string(files["system/telemetry/vmagent.yaml"]), "job_name: gpu\n"); n != 1 {
+		t.Fatal("GPU scrape jobs", n)
+	}
+	var scrape struct {
+		ScrapeConfigs []struct {
+			JobName string `yaml:"job_name"`
+		} `yaml:"scrape_configs"`
+	}
+	if err := yaml.Unmarshal(files["system/telemetry/vmagent.yaml"], &scrape); err != nil {
+		t.Fatal(err)
+	}
+	// Every metric that the counters file requests passes the scrape job's filter.
+	keep := regexp.MustCompile(`^(?:DCGM_(FI|EXP)_.+|livepeer_gpu_encoder_.+)$`)
+	if !strings.Contains(string(files["system/telemetry/vmagent.yaml"]), "regex: 'DCGM_(FI|EXP)_.+|livepeer_gpu_encoder_.+'") {
+		t.Fatal("GPU metric filter changed; update this test")
+	}
+	counters := 0
+	for line := range strings.Lines(string(files["system/telemetry/gpu-counters.csv"])) {
+		if strings.HasPrefix(line, "#") {
+			continue
+		}
+		fields := strings.Split(strings.TrimSpace(line), ", ")
+		if len(fields) != 3 || !keep.MatchString(fields[0]) || (fields[1] != "gauge" && fields[1] != "counter") {
+			t.Fatal("GPU counter", line)
+		}
+		counters++
+	}
+	if counters < 10 {
+		t.Fatal("GPU counters", counters)
+	}
+
+	without := telemetryDesired()
+	if Digest(m) != Digest(without) {
+		t.Fatal("GPU metrics changed the Node drain digest")
+	}
+	disabled := m
+	disabled.TelemetryEnabled = false
+	for name, d := range map[string]Desired{"no GPU": without, "no telemetry": disabled} {
+		files := bundleFiles(t, d)
+		for path, data := range files {
+			if strings.HasPrefix(path, "system/telemetry/gpu") || (strings.HasPrefix(path, "system/telemetry/") && (strings.Contains(string(data), "gpu-exporter") || strings.Contains(string(data), "dcgm"))) {
+				t.Fatal("GPU metrics delivered with", name, path)
+			}
+		}
+	}
+}
+
 // kubectl's embedded Kustomize validates generator and resource structure.
 func TestTelemetryKustomizationBuilds(t *testing.T) {
+	for _, gpu := range []bool{false, true} {
+		t.Run(fmt.Sprintf("gpu=%v", gpu), func(t *testing.T) { testTelemetryKustomizationBuilds(t, gpu) })
+	}
+}
+
+func testTelemetryKustomizationBuilds(t *testing.T, gpu bool) {
 	kubectl, err := exec.LookPath("kubectl")
 	if err != nil {
 		t.Skip("kubectl is unavailable")
 	}
 	dir := t.TempDir()
-	for path, data := range bundleFiles(t, telemetryDesired()) {
+	m := telemetryDesired()
+	m.GPUCapable = gpu
+	for path, data := range bundleFiles(t, m) {
 		if !strings.HasPrefix(path, "system/telemetry/") {
 			continue
 		}
@@ -257,6 +403,9 @@ func TestTelemetryKustomizationBuilds(t *testing.T) {
 		if !strings.Contains(rendered, want) {
 			t.Fatal("rendered telemetry missing", want)
 		}
+	}
+	if got := strings.Contains(rendered, "name: livepeer-telemetry-gpu-exporter-"); got != gpu {
+		t.Fatal("rendered GPU exporter configuration", got)
 	}
 }
 

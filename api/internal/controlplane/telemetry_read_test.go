@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -534,6 +535,26 @@ func TestMachineTelemetryReadsRealStorage(t *testing.T) {
 	}
 	sample("container_memory_working_set_bytes", "job=\"kubelet-cadvisor\",container=\"c\",namespace=\"ns\",pod=\"pod-\x1b[31mred\u202e\","+a, func(int) float64 { return 100 })
 	sample("container_memory_working_set_bytes", `job="kubelet-cadvisor",container="c",namespace="ns",pod="other-tenant",`+b, func(int) float64 { return 1000 })
+	// As dcgm-exporter and gpu-encoder-metrics label them. GPU 1 has no video
+	// encoder, and a ninth GPU is not charted.
+	gpu := func(index int, more string) string {
+		return fmt.Sprintf(`job="gpu",gpu="%d",UUID="GPU-%d",modelName="NVIDIA L4",%s`, index, index, more)
+	}
+	for index, use := range map[int]float64{0: 0.25, 1: 0.5, 8: 1} {
+		constant := func(v float64) func(int) float64 { return func(int) float64 { return v } }
+		sample("DCGM_FI_DEV_GPU_UTIL_RATIO", gpu(index, a), constant(use))
+		sample("DCGM_FI_DEV_FB_USED_BYTES", gpu(index, a), constant(6e9))
+		sample("DCGM_FI_DEV_FB_CAPACITY_BYTES", gpu(index, a), constant(24e9))
+		sample("DCGM_FI_DEV_GPU_TEMP_CELSIUS", gpu(index, a), constant(60))
+		sample("DCGM_FI_DEV_BOARD_POWER_WATTS", gpu(index, a), constant(31.5))
+	}
+	sample("DCGM_FI_DEV_ENC_UTIL_RATIO", gpu(0, a), func(int) float64 { return 0.1 })
+	sample("livepeer_gpu_encoder_sessions", gpu(0, a), func(int) float64 { return 3 })
+	sample("DCGM_FI_DEV_GPU_UTIL_RATIO", gpu(0, b), func(int) float64 { return 0.99 })
+	// The exporter lists an XID only once it has occurred.
+	for i := range 20 {
+		fmt.Fprintf(&text, "DCGM_EXP_XID_ERRORS_TOTAL{xid=\"31\",%s} 2 %d\n", gpu(0, a), now.Add(-20*time.Minute+time.Duration(i)*30*time.Second).UnixMilli())
+	}
 	resp, err := http.Post(metricsURL+"/api/v1/import/prometheus", "text/plain", strings.NewReader(text.String()))
 	if err != nil {
 		t.Fatal(err)
@@ -618,6 +639,32 @@ func TestMachineTelemetryReadsRealStorage(t *testing.T) {
 	}
 	if len(panels["network"].Series) != 0 {
 		t.Fatal("network has series without samples", panels["network"])
+	}
+	gpus := map[string][]float64{}
+	for _, series := range panels["gpu"].Series {
+		if len(series.Labels) != 2 {
+			t.Fatal("GPU labels", series.Labels)
+		}
+		key := series.Labels["measure"] + " " + series.Labels["gpu"]
+		gpus[key] = defined(telemetryPanel{Series: []telemetrySeries{series}})
+	}
+	for key, want := range map[string]float64{"use 0": 0.25, "use 1": 0.5, "memory 0": 0.25, "memory 1": 0.25, "temperature 0": 60, "temperature 1": 60,
+		"power 0": 31.5, "power 1": 31.5, "encoder 0": 0.1, "encoder_sessions 0": 3, "errors 1": 0} {
+		if len(gpus[key]) < 60 {
+			t.Fatal("GPU measure", key, gpus[key])
+		}
+		for _, v := range gpus[key] {
+			if v != want {
+				t.Fatal("GPU measure", key, v, "want", want)
+			}
+		}
+	}
+	// A new XID counts from zero, for one chart window.
+	if e := gpus["errors 0"]; len(e) < 60 || slices.Max(e) != 2 || slices.Min(e) != 0 {
+		t.Fatal("GPU errors", e)
+	}
+	if len(gpus) != 12 {
+		t.Fatal("GPU measures", len(gpus), gpus)
 	}
 
 	// The fleet view keeps only machines the orchestrator enrolled, even when

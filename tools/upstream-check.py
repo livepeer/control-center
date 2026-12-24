@@ -5,7 +5,8 @@ Dependabot updates Go modules, npm packages, GitHub Actions and Dockerfile base
 images. It does not see the K3s, Flux and gVisor releases that
 runtime/bootstrap-livepeer.sh installs on machines, the K3s upgrade image that
 machines upgrade to, the cloudflared release the tunnels run, the System
-Upgrade Controller and NVIDIA device plugin images in the machine bundle, the
+Upgrade Controller, NVIDIA device plugin and dcgm-exporter images in the machine
+bundle, the
 Flux controllers that the bootstrap installs (FLUX_COMPONENTS), or the services
 that K3s bundles, such as Traefik (BUNDLED lists which). This tool reads those
 pins from the working tree and asks upstream two questions:
@@ -83,6 +84,7 @@ BOOTSTRAP = 'runtime/bootstrap-livepeer.sh'
 K3S_UPGRADE_IMAGE = 'runtime/config/k3s-upgrade-image'
 SUC = 'api/internal/controlplane/machineconfig/templates/system/upgrade-controller/suc.yaml'
 GPU_DEVICE_PLUGIN = 'api/internal/controlplane/machineconfig/gpu/device-plugin.yaml'
+GPU_EXPORTER = 'api/internal/controlplane/machineconfig/telemetry/gpu/gpu-exporter.yaml'
 MAX_PAGES = 20
 
 # Advisories checked by hand that do not apply to a pin, by GHSA ID, component
@@ -393,6 +395,12 @@ COMPONENTS = (
               (Location(GPU_DEVICE_PLUGIN, r'^\s+image: nvcr\.io/nvidia/k8s-device-plugin:([^\s@]+)(?:@(\S+))?\s*$',
                         image='nvcr.io/nvidia/k8s-device-plugin'),),
               note='Check its settings against docs/gpu-validation.md before updating it.'),
+    # Privileged on GPU machines too, as a normal user, from their telemetry.
+    Component('NVIDIA dcgm-exporter', 'NVIDIA/dcgm-exporter', ('github.com/NVIDIA/dcgm-exporter',),
+              (Location(GPU_EXPORTER, r'^\s+image: &dcgm-exporter nvcr\.io/nvidia/k8s/dcgm-exporter:([^\s@]+)(?:@(\S+))?\s*$',
+                        image='nvcr.io/nvidia/k8s/dcgm-exporter'),),
+              note='Releases have renamed metrics: check gpu-counters.csv, telemetry_read.go and the Machine detail '
+                   'dashboard against its default-counters.csv.'),
     Component('cloudflared', 'cloudflare/cloudflared', ('github.com/cloudflare/cloudflared',),
               (Location('runtime/services/Dockerfile.tunnel',
                         r'/cloudflare/cloudflared/releases/download/([^/\s]+)/cloudflared-linux-amd64'),

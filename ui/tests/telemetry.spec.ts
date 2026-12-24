@@ -36,6 +36,7 @@ function metrics(range: string) {
     { id: 'restarts', series: [{ labels: { namespace: 'apps', pod: 'web', container: 'app' }, values: Array.from({ length: g.points }, (_, i) => i > g.points - 10 ? 2 : null) }] },
     { id: 'app_calls', series: [], error: 'unavailable' },
     { id: 'ingress', series: [series({ entrypoint: 'web', code: '200' }, 5)] },
+    { id: 'gpu', series: [] },
   ] }
 }
 
@@ -136,6 +137,39 @@ test('machine telemetry loads on demand and shows machine text only as text', as
   await expect(lines.last()).toContainText('second line … (shortened)')
   await expect(section.locator('img')).toHaveCount(0)
   expect(await page.evaluate(() => (window as unknown as { __xss?: number }).__xss)).toBeUndefined()
+})
+
+test('GPU charts show each GPU, and only on machines that report one', async ({ page }) => {
+  const state = await setup(page)
+  await page.getByRole('link', { name: 'View status for worker-telemetry' }).click()
+  const section = page.getByRole('region', { name: 'Metrics and logs for worker-telemetry' })
+  const chart = (title: string) => section.locator('figure').filter({ has: page.getByRole('heading', { name: title, exact: true }) })
+  await expect(chart('Host usage').locator('canvas')).toHaveCount(1)
+  await expect(section.getByRole('heading', { name: /^(GPU|Video)/ })).toHaveCount(0)
+  await expect(section).not.toContainText('GPU metrics are unavailable')
+
+  // Two GPUs, of which the second has no video encoder or decoder.
+  const body = metrics('6h')
+  const flat = (gpu: string, measure: string, value: number) => ({ labels: { gpu, measure }, values: wave(grid('6h').points, 0, value) })
+  body.panels.find(p => p.id === 'gpu')!.series = [
+    ...['0', '1'].flatMap(gpu => [flat(gpu, 'use', 0.25), flat(gpu, 'memory', 0.5), flat(gpu, 'temperature', 61), flat(gpu, 'power', 31.5), flat(gpu, 'errors', 0)]),
+    flat('0', 'encoder', 0.1), flat('0', 'encoder_sessions', 3),
+  ]
+  state.metricsBody = body
+  await section.getByRole('button', { name: 'Refresh' }).first().click()
+  await expect(section.getByRole('heading', { name: /^(GPU|Video)/ })).toHaveText(['GPU use', 'GPU memory', 'Video encoder', 'Video encoder sessions', 'GPU temperature', 'GPU power', 'GPU errors'])
+  await expect(chart('GPU use').getByRole('list', { name: 'GPU use series' }).getByRole('listitem')).toHaveText(['GPU 0', 'GPU 1'])
+  await expect(chart('Video encoder sessions').getByRole('listitem')).toHaveText(['GPU 0'])
+  for (const [title, value] of [['GPU use', '25%'], ['Video encoder sessions', '3'], ['GPU temperature', '61 °C'], ['GPU power', '31.5 W'], ['GPU errors', '0']]) {
+    await chart(title).getByText('Table', { exact: true }).click()
+    await expect(chart(title).getByRole('row', { name: /^GPU 0/ }).getByRole('cell').nth(1)).toHaveText(value)
+  }
+
+  // A failed query says so instead of hiding the charts silently.
+  state.metricsBody = { ...body, panels: body.panels.map(p => p.id === 'gpu' ? { id: 'gpu', series: [], error: 'unavailable' } : p) }
+  await section.getByRole('button', { name: 'Refresh' }).first().click()
+  await expect(section.getByText('GPU metrics are unavailable right now.')).toBeVisible()
+  await expect(chart('Host usage').locator('canvas')).toHaveCount(1)
 })
 
 test('time ranges, sources and search drive the telemetry requests', async ({ page }) => {

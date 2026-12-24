@@ -55,24 +55,42 @@ func addTelemetry(files map[string][]byte, m Desired) error {
 		}
 		appLogs = string(input)
 	}
+	gpuResources, gpuConfig, gpuScrape := "", "", ""
+	if gpuActive(m) {
+		input, err := telemetryTemplates.ReadFile("telemetry/gpu/vmagent-job.yaml")
+		if err != nil {
+			return err
+		}
+		gpuResources, gpuScrape = ", gpu-exporter.yaml", string(input)
+		gpuConfig = "- name: livepeer-telemetry-gpu-exporter\n  namespace: livepeer-telemetry\n  files: [gpu-exporter-config.yaml, gpu-counters.csv]\n"
+	}
+	inputs := strings.NewReplacer("@APP_LOGS_INPUT@\n", appLogs, "@GPU_RESOURCES@", gpuResources, "@GPU_CONFIG@\n", gpuConfig, "@GPU_SCRAPE@\n", gpuScrape)
 	body, block := telemetryWriteLimits(m.TelemetryMaxBody)
 	limits := strings.NewReplacer("@TELEMETRY_MAX_BODY@", strconv.FormatInt(body, 10), "@TELEMETRY_BLOCK_BYTES@", strconv.FormatInt(block, 10))
 	return fs.WalkDir(telemetryTemplates, "telemetry", func(path string, entry fs.DirEntry, err error) error {
-		if err != nil || entry.IsDir() || path == "telemetry/app-logs.conf" {
+		if err != nil || entry.IsDir() || path == "telemetry/app-logs.conf" || path == "telemetry/gpu/vmagent-job.yaml" {
 			return err
+		}
+		target, gpu := strings.CutPrefix(path, "telemetry/gpu/")
+		if gpu && !gpuActive(m) {
+			return nil
+		}
+		if gpu {
+			target = "telemetry/" + target
 		}
 		data, err := telemetryTemplates.ReadFile(path)
 		if err != nil {
 			return err
 		}
-		// App container output is collected only while TelemetryAppLogs allows it.
-		data = []byte(limits.Replace(templateValues(m).Replace(strings.ReplaceAll(string(data), "@APP_LOGS_INPUT@\n", appLogs))))
-		for _, value := range []string{"@INSTALL_DIR@", "@NODE_ID@", "@RUNTIME_IMAGE@", "@CONTROL_TRANSPORT@", "@APP_LOGS_INPUT@", "@TELEMETRY_MAX_BODY@", "@TELEMETRY_BLOCK_BYTES@"} {
+		// App container output is collected only while TelemetryAppLogs allows
+		// it, and GPU metrics only on machines that offer GPUs.
+		data = []byte(limits.Replace(templateValues(m).Replace(inputs.Replace(string(data)))))
+		for _, value := range []string{"@INSTALL_DIR@", "@NODE_ID@", "@RUNTIME_IMAGE@", "@CONTROL_TRANSPORT@", "@APP_LOGS_INPUT@", "@GPU_RESOURCES@", "@GPU_CONFIG@", "@GPU_SCRAPE@", "@TELEMETRY_MAX_BODY@", "@TELEMETRY_BLOCK_BYTES@"} {
 			if bytes.Contains(data, []byte(value)) {
 				return fmt.Errorf("unresolved telemetry template value")
 			}
 		}
-		files["system/"+path] = data
+		files["system/"+target] = data
 		return nil
 	})
 }

@@ -20,6 +20,7 @@ import (
 	"github.com/livepeer/control-center/runtime/appreconciler"
 	"github.com/livepeer/control-center/runtime/artifact"
 	"github.com/livepeer/control-center/runtime/consumer"
+	"github.com/livepeer/control-center/runtime/gpumetrics"
 	"github.com/livepeer/control-center/runtime/httpsource"
 	"github.com/livepeer/control-center/runtime/ingressauth"
 	"github.com/livepeer/control-center/runtime/management"
@@ -38,7 +39,7 @@ func main() {
 }
 func run(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("choose http-source, app-reconciler, ingress-auth, telemetry-relay, connector-start, or connector-probe")
+		return errors.New("choose http-source, app-reconciler, ingress-auth, telemetry-relay, gpu-encoder-metrics, connector-start, or connector-probe")
 	}
 	switch args[0] {
 	case "ingress-auth":
@@ -60,6 +61,16 @@ func run(ctx context.Context, args []string) error {
 		return appReconciler(ctx, args[1:])
 	case "telemetry-relay":
 		return telemetryRelay(ctx, args[1:])
+	case "gpu-encoder-metrics":
+		return gpuEncoderMetrics(ctx, args[1:])
+	case "gpu-driver-files":
+		if len(args) != 4 {
+			return errors.New("gpu-driver-files requires the CDI directory, the host's root and an output directory")
+		}
+		if err := gpumetrics.CopyDriverFiles(args[1], args[2], args[3]); err != nil {
+			return err
+		}
+		return gpumetrics.CopySelf(args[3])
 	case "connector-start", "connector-probe":
 		return connectorCommand(ctx, args[0], args[1:])
 	default:
@@ -384,6 +395,20 @@ func telemetryRelay(ctx context.Context, args []string) error {
 	}
 	relay := telemetry.NewRelay(transport.NewLocal(*socket), *node, *mode == "development-http", *maxBody)
 	return relay.Serve(ctx, *listen)
+}
+
+// gpuEncoderMetrics runs in dcgm-exporter's image, whose C library nvidia-smi
+// needs; the Runtime image has none.
+func gpuEncoderMetrics(ctx context.Context, args []string) error {
+	flags := flag.NewFlagSet("gpu-encoder-metrics", flag.ContinueOnError)
+	listen := flags.String("listen", ":9401", "Metrics listener")
+	command := flags.String("nvidia-smi", "/usr/bin/nvidia-smi", "The driver's nvidia-smi")
+	if flags.Parse(args) != nil || flags.NArg() != 0 || !filepath.IsAbs(*command) {
+		return errors.New("invalid gpu-encoder-metrics arguments")
+	}
+	mux := http.NewServeMux()
+	mux.Handle("GET /metrics", gpumetrics.NewEncoder(*command))
+	return serve(ctx, *listen, mux, nil)
 }
 
 func ingressAuth(ctx context.Context, args []string) error {
