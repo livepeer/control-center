@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import tarfile
 import tempfile
@@ -1695,7 +1696,9 @@ write_host_configuration
     SMOKE_CLUSTER = r"""gpu_sys() { printf '%s' "$HOST/sys"; }
 timeout() { shift 3; "$@"; }
 nvidia-smi() {
-  [[ "$*" == '--query-gpu=name,memory.total --format=csv,noheader,nounits' && $NVML != fail ]] && printf '%s\n' "$NVML"
+  [[ "$*" == '--query-gpu=name,memory.total --format=csv,noheader,nounits' && $NVML != fail ]] || return 9
+  printf '%s\n' "$NVML"
+  return "$NVML_EXIT"
 }
 sleep() { SECONDS=$((SECONDS + $1)); }
 kube() {
@@ -1726,7 +1729,8 @@ kube() {
     SMOKE_PASSES = {'CLASSES': '1', 'GPUS': '1', 'PODS': '{"items":[]}', 'STATE': 'Succeeded ', 'MESSAGE': '', 'DELETE': '',
                     'IMAGE_READ': '', 'APPLY': '', 'STATES': '', 'NODES': '', 'ANNOTATE': '', 'PLUGIN_PODS': '{"items":[]}',
                     'IMAGE': 'nvcr.io/nvidia/k8s-device-plugin:v0.20.2@sha256:' + '7' * 64,
-                    'LOGS': 'GPU 0: NVIDIA L4 (UUID: GPU-2dac94d7)', 'NVML': 'NVIDIA L4, 23034'}
+                    'LOGS': 'GPU 0: NVIDIA L4 (UUID: GPU-2dac94d7)', 'NVML': 'NVIDIA L4, 23034',
+                    'NVML_EXIT': '0'}
 
     def test_gpu_smoke_test(self):
         install = self.root / 'install'
@@ -1799,8 +1803,6 @@ kube() {
                 # Variants share a name, and some GPUs have no memory of their own.
                 ('NVIDIA GeForce RTX 3060, 12288\nNVIDIA GeForce RTX 3060, 8192', '={"name":"NVIDIA GeForce RTX 3060"}'),
                 ('NVIDIA GH200, 96GB, [N/A]', '={"name":"NVIDIA GH200, 96GB"}'),
-                # nvidia-smi can warn about a GPU that it lists.
-                ('NVIDIA L4, 23034\nWARNING: infoROM is corrupted at gpu 0000:00:03.0', '={"name":"NVIDIA L4","memory_mib":23034}'),
                 # No name is right for every app on a mixed host.
                 ('NVIDIA A2, 15356\nNVIDIA A16, 15356', '-')):
             result, log, offered, applied = run(True, NVML=listing)
@@ -1808,6 +1810,9 @@ kube() {
             self.assertTrue(log.startswith('passed '), log)
             self.assertEqual(annotations.read_text(), f'livepeer.io/gpu-model{annotation}\n')
             self.assertEqual('are of different models' in result.stderr, annotation == '-')
+        # nvidia-smi can warn about a GPU that it lists.
+        run(NVML='NVIDIA L4, 23034\nWARNING: infoROM is corrupted at gpu 0000:00:03.0', NVML_EXIT='14')
+        self.assertEqual(annotations.read_text(), 'livepeer.io/gpu-model={"name":"NVIDIA L4","memory_mib":23034}\n')
         # Apps holding every GPU do not keep an earlier model on the node.
         result, log, offered, applied = run(PODS=json.dumps({'items': [gpu_pod]}), NVML='NVIDIA H100 80GB HBM3, 81559')
         self.assertTrue(log.startswith('skipped '), log)
@@ -1815,6 +1820,8 @@ kube() {
         # Only discovery needs the name.
         for changes, warning in (({'ANNOTATE': 'fail'}, 'could not record the GPU model'),
                                  ({'NVML': 'fail'}, 'nvidia-smi did not name the GPUs'),
+                                 # Killed while it listed a second GPU.
+                                 ({'NVML_EXIT': '124'}, 'nvidia-smi did not name the GPUs'),
                                  ({'NVML': 'No devices were found'}, 'nvidia-smi did not name the GPUs')):
             result, log, offered, applied = run(True, **changes)
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -2025,6 +2032,29 @@ kube() {
         # An error in the test itself does not stop the update either.
         result, log, offered = run(script='gpu_smoke_record() { false; echo unreachable; }')
         self.assertIn('warning: the GPU smoke test stopped before it could record its outcome', result.stderr)
+
+    def test_a_hung_nvidia_smi_does_not_hold_up_a_run(self):
+        # Not even SIGKILL ends a process that hangs in the driver, so nothing
+        # may wait for it, and it must not keep the installation lock.
+        lock, pid = self.root / 'lock', self.root / 'pid'
+        started = time.monotonic()
+        result = self.shell('''set -euo pipefail
+GPU_LIST_WAIT=1
+timeout() { sh -c 'echo $$ > "$1"; exec sleep 60' sh "$PID"; }
+kube() { echo annotated; }
+exec 9>>"$LOCK"
+flock -n 9
+record_gpu_model
+echo continued
+'''.replace('$PID', str(pid)).replace('$LOCK', str(lock)))
+        try:
+            self.assertEqual((result.returncode, result.stdout), (0, 'continued\n'), result.stderr)
+            self.assertIn('warning: nvidia-smi did not name the GPUs', result.stderr)
+            self.assertLess(time.monotonic() - started, 20)
+            os.kill(int(pid.read_text()), 0)
+            self.assertEqual(subprocess.run(['flock', '-n', str(lock), 'true']).returncode, 0)
+        finally:
+            os.kill(int(pid.read_text()), signal.SIGKILL)
 
     def test_gpu_flags_do_not_combine_with_credential_transitions(self):
         for transition in ('--refresh-credentials', '--reenroll'):

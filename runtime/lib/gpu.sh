@@ -472,6 +472,8 @@ GPU_DELIVERY_WAIT=600
 # A host update finds the device plugin running, but a K3s upgrade just before
 # it makes the plugin register its GPUs again.
 GPU_UPDATE_WAIT=120
+# Longer than list_host_gpus gives nvidia-smi before it kills it.
+GPU_LIST_WAIT=40
 GPU_CLASSES=(gvisor-gpu gvisor-gpu-video)
 
 # gpu_smoke_test is bootstrap's GPU smoke test. It first waits for Control
@@ -568,8 +570,10 @@ repeat_gpu_smoke_test() {
 # Only discovery depends on it, so a failure just warns.
 record_gpu_model() {
   local listed model annotation=livepeer.io/gpu-model-
-  # nvidia-smi can hang on a broken GPU.
-  if ! listed=$(timeout -k 5 30 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader,nounits 2>/dev/null) ||
+  # On a broken GPU nvidia-smi can hang in the driver, where not even SIGKILL
+  # ends it. read then stops waiting, and what is left behind holds neither the
+  # installation lock (9) nor this run's output.
+  if ! IFS= read -r -d '' -t "$GPU_LIST_WAIT" listed < <(exec 2>/dev/null 9>&-; list_host_gpus) ||
     ! model=$(jq -Rsc '
       [split("\n")[] | capture("^(?<name>.+), (?<memory>[0-9]+|\\[[^,]*\\])$")] |
       if length == 0 then error("no GPU") else . end |
@@ -587,6 +591,16 @@ record_gpu_model() {
   fi
   kube annotate nodes --all --overwrite "$annotation" >/dev/null ||
     log 'warning: could not record the GPU model, so discovery may not name it'
+}
+
+# list_host_gpus prints the name and memory of each GPU, and a NUL once the
+# list is complete. nvidia-smi exits with 14 when a GPU that it lists has a
+# corrupted infoROM, which does not keep apps from using it.
+list_host_gpus() {
+  local listed status=0
+  listed=$(timeout -k 5 30 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader,nounits) || status=$?
+  (( status == 0 || status == 14 )) || return "$status"
+  printf '%s\0' "$listed"
 }
 
 # gpu_smoke_classes runs nvidia-smi on one GPU under each GPU runtime class and
