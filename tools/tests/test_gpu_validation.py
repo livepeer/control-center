@@ -145,6 +145,77 @@ class GPUReach(unittest.TestCase):
         self.assertIn('cannot ask the driver: [Errno 6]', out.getvalue())
 
 
+class Cuda:
+    """libcuda's side of cudaprobe.py: GPUs whose memory holds only one value."""
+
+    def __init__(self, gpus, memory, broken):
+        self.gpus, self.memory, self.broken, self.used = gpus, memory, broken, []
+
+    def __getattr__(self, name):  # cuInit and the like, which only have to succeed
+        return lambda *args: 0
+
+    def cuGetErrorName(self, result, name):
+        name._obj.value = b'CUDA_ERROR_TEST'
+
+    def cuDeviceGetCount(self, count):
+        count._obj.value = self.gpus
+        return 0
+
+    def cuDeviceGet(self, dev, index):
+        dev._obj.value = index
+        return 0
+
+    def cuDeviceGetUuid_v2(self, uuid, dev):
+        uuid[0] = dev.value
+        return 0
+
+    def cuCtxCreate_v2(self, ctx, flags, dev):
+        self.used.append(dev.value)
+        return 999 if dev.value in self.broken else 0
+
+    def cuMemGetInfo_v2(self, free, total):
+        free._obj.value = total._obj.value = (512 + 64) << 20
+        return 0
+
+    def cuMemcpyDtoH_v2(self, buf, ptr, size):
+        ctypes.memset(buf, self.memory, size.value)
+        return 0
+
+
+class CudaProbe(unittest.TestCase):
+    def run_probe(self, *args, gpus=1, memory=0, broken=()):
+        cuda, out, status = Cuda(gpus, memory, broken), io.StringIO(), 0
+        with mock.patch('ctypes.CDLL', return_value=cuda), mock.patch('glob.glob', return_value=[]), \
+                mock.patch.object(sys, 'argv', ['cudaprobe.py', *args]), mock.patch.dict('os.environ', HOLD_SECONDS='0'), \
+                contextlib.redirect_stdout(out):
+            try:
+                load('cudaprobe')
+            except SystemExit as e:
+                status = e.code
+        return status, out.getvalue(), cuda.used
+
+    def test_every_gpu_is_used(self):
+        status, out, used = self.run_probe('probe', '2', gpus=2)
+        self.assertEqual((status, used), (0, [1, 0]), out)  # the last one stays current
+        for broken in (0, 1):
+            status, out, _ = self.run_probe('probe', '2', gpus=2, broken=(broken,))
+            self.assertEqual(status, 4, out)
+            self.assertIn('cuCtxCreate failed', out)
+
+    def test_another_number_of_gpus_fails(self):
+        for asked, gpus in ((2, 1), (1, 2), (1, 0)):
+            status, out, _ = self.run_probe('probe', str(asked), gpus=gpus)
+            self.assertEqual(status, 4, out)
+            self.assertTrue(out.endswith(f'FAILED: CUDA has {gpus} GPUs, and the container asked for {asked}\n'), out)
+
+    def test_leftover_memory_fails(self):
+        for memory, status in ((0, 0), (0xA5, 6), (1, 6)):
+            self.assertEqual(self.run_probe('read', '1', memory=memory)[0], status, memory)
+        # Nobody else may change what hold wrote.
+        self.assertEqual(self.run_probe('hold', '1', memory=0xA5)[0], 0)
+        self.assertEqual(self.run_probe('hold', '1', memory=0)[0], 6)
+
+
 class TestPods(unittest.TestCase):
     def test_every_test_makes_a_pod(self):
         names = list(load('test-pods').TESTS)
@@ -160,6 +231,8 @@ class TestPods(unittest.TestCase):
             else:
                 subprocess.run(['sh', '-n', '-c', container['command'][2]], check=True)
         self.assertEqual(pods['two-gpus']['containers'][0]['resources'], {'limits': {'nvidia.com/gpu': '2'}})
+        self.assertEqual(pods['two-gpus']['containers'][0]['command'][3:], ['probe', '2'])
+        self.assertEqual(pods['hold']['containers'][0]['command'][3:], ['hold', '1'])
         self.assertEqual({n for n, spec in pods.items() if spec['runtimeClassName'] == 'gvisor-gpu-video'},
                          {'transcode', 'nvenc-without-video', 'nvenc-sessions', 'reach-video', 'blind-video'})
 

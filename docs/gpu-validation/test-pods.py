@@ -64,8 +64,8 @@ cat err.* | sort | uniq -c | head -5
 SHORT_ENCODE = "cd /tmp && ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc2=size=1280x720:rate=30 -t 2 -c:v h264_nvenc out.mp4 && echo encode ok"
 
 
-def probe(mode="probe"):
-    return ["python3", "-c", PROBE, mode]
+def probe(mode="probe", gpus=1):
+    return ["python3", "-c", PROBE, mode, str(gpus)]
 
 
 # name: (image, command, runtime class, GPUs, env, annotations)
@@ -73,9 +73,9 @@ TESTS = {
     "probe": (PYTHON, probe(), "gvisor-gpu", 1, None, None),
     "vectoradd": (CUDA_SAMPLE, ["sh", "-c", "nvidia-smi -L; /cuda-samples/vectorAdd"], "gvisor-gpu", 1, None, None),
     "vectoradd-void": (CUDA_SAMPLE, ["sh", "-c", "nvidia-smi -L; /cuda-samples/vectorAdd"], "gvisor-gpu", 1, VOID, None),
-    "no-limit-gpu-class": (PYTHON, probe(), "gvisor-gpu", 0, {"NVIDIA_VISIBLE_DEVICES": "all", "NVIDIA_DRIVER_CAPABILITIES": "all"}, None),
-    "no-limit-gvisor": (PYTHON, probe(), "gvisor", 0, {"NVIDIA_VISIBLE_DEVICES": "all", "NVIDIA_DRIVER_CAPABILITIES": "all"}, None),
-    "cdi-annotation": (PYTHON, probe(), "gvisor-gpu", 0, None, {"cdi.k8s.io/gpu207": "nvidia.com/gpu=all"}),
+    "no-limit-gpu-class": (PYTHON, probe(gpus=0), "gvisor-gpu", 0, {"NVIDIA_VISIBLE_DEVICES": "all", "NVIDIA_DRIVER_CAPABILITIES": "all"}, None),
+    "no-limit-gvisor": (PYTHON, probe(gpus=0), "gvisor", 0, {"NVIDIA_VISIBLE_DEVICES": "all", "NVIDIA_DRIVER_CAPABILITIES": "all"}, None),
+    "cdi-annotation": (PYTHON, probe(gpus=0), "gvisor-gpu", 0, None, {"cdi.k8s.io/gpu207": "nvidia.com/gpu=all"}),
     "gpu-on-gvisor": (PYTHON, probe(), "gvisor", 1, None, None),
     "memory-write": (PYTHON, probe("write"), "gvisor-gpu", 1, None, None),
     "memory-read": (PYTHON, probe("read"), "gvisor-gpu", 1, None, None),
@@ -94,7 +94,7 @@ TESTS = {
     "hold": (PYTHON, probe("hold"), "gvisor-gpu", 1, VOID, None),
     "reach": (PYTHON, ["python3", "-c", REACH, "reach"], "gvisor-gpu", 1, VOID, None),
     "reach-video": (PYTHON, ["python3", "-c", REACH, "reach"], "gvisor-gpu-video", 1, VOID, None),
-    "two-gpus": (PYTHON, probe(), "gvisor-gpu", 2, VOID, None),
+    "two-gpus": (PYTHON, probe(gpus=2), "gvisor-gpu", 2, VOID, None),
     "cpu-on-gpu-class": (PYTHON, ["python3", "-c", "print('cpu pod ran')"], "gvisor-gpu", 0, None, None),
 }
 
