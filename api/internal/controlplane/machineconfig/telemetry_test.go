@@ -247,7 +247,7 @@ func TestGPUMetricsOnlyOnGPUMachines(t *testing.T) {
 	spec := telemetryPodSpec(t, files["system/telemetry/gpu-exporter.yaml"])
 	s := spec.SecurityContext
 	if spec.HostNetwork || spec.HostPID || spec.AutomountServiceAccountToken == nil || *spec.AutomountServiceAccountToken ||
-		s.RunAsNonRoot == nil || !*s.RunAsNonRoot || s.RunAsUser == nil || *s.RunAsUser != 65533 || s.FSGroup != nil || len(s.SupplementalGroups) != 0 ||
+		s.RunAsNonRoot == nil || !*s.RunAsNonRoot || s.RunAsUser == nil || *s.RunAsUser != 65531 || s.FSGroup != nil || len(s.SupplementalGroups) != 0 ||
 		len(spec.InitContainers) != 1 || len(spec.Containers) != 2 {
 		t.Fatal("GPU exporter Pod not isolated", spec)
 	}
@@ -255,6 +255,11 @@ func TestGPUMetricsOnlyOnGPUMachines(t *testing.T) {
 	for _, v := range spec.Volumes {
 		if v.HostPath != nil {
 			hostPaths[v.Name] = v.HostPath.Path
+		}
+	}
+	for path, data := range files {
+		if path != "system/telemetry/gpu-exporter.yaml" && strings.Contains(string(data), "65531") {
+			t.Fatal("shares the GPU exporter's UID", path)
 		}
 	}
 	// The init container sees the host's files but is not privileged.

@@ -3,9 +3,10 @@
 # encoder statistics that dcgm-exporter cannot export.
 #
 # Kubernetes gives a container GPUs only by reserving them, which would take them
-# from apps. So these containers are privileged, but as UID 65533 without
+# from apps. So these containers are privileged, but as a normal user without
 # capabilities: beside the GPUs, they reach only devices open to every user. They
 # mount none of the host; the init container copies the two driver files they need.
+# No other system workload has UID 65531, so none can reach into these processes.
 apiVersion: apps/v1
 kind: Deployment
 metadata: {name: livepeer-telemetry-gpu-exporter, namespace: livepeer-telemetry}
@@ -24,8 +25,8 @@ spec:
       tolerations: [{key: nvidia.com/gpu, operator: Exists, effect: NoSchedule}]
       securityContext:
         runAsNonRoot: true
-        runAsUser: 65533
-        runAsGroup: 65533
+        runAsUser: 65531
+        runAsGroup: 65531
         seccompProfile: {type: RuntimeDefault}
       initContainers:
       # Fails, and is tried again, until the device plugin has listed the files.
@@ -51,11 +52,6 @@ spec:
         env: [{name: LD_LIBRARY_PATH, value: /driver}]
         ports:
         - {name: metrics, containerPort: 9400, protocol: TCP}
-        livenessProbe:
-          httpGet: {path: /healthz, port: metrics}
-          initialDelaySeconds: 30
-          periodSeconds: 30
-          timeoutSeconds: 5
         resources:
           requests: {cpu: 10m, memory: 64Mi}
           limits: {memory: 512Mi}

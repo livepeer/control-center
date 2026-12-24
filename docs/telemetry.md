@@ -63,7 +63,7 @@ Control Center adds `livepeer-telemetry-gpu-exporter` and its scrape job, `job="
 
 - NVIDIA's `dcgm-exporter` serves the DCGM fields in `gpu-counters.csv` as `DCGM_*`. It cannot export DCGM's encoder statistics, so Runtime's `gpu-encoder-metrics` reads those from `nvidia-smi` and serves them as `livepeer_gpu_encoder_*`. NVIDIA drivers report no decoder sessions.
 - Series carry the GPU's index (`gpu`), `UUID` and `modelName` (`DCGM_*` only).
-- **Access:** Kubernetes gives a container GPUs only by reserving them, which would take them from apps. So both containers are privileged. They run as UID `65533` without capabilities, mount nothing of the host, and have no egress and no service-account token, so beside the GPUs they reach only devices that every user of the host can open. An unprivileged init container copies `nvidia-smi` and the driver's NVML library from the host, read-only.
+- **Access:** Kubernetes gives a container GPUs only by reserving them, which would take them from apps. So both containers are privileged. They run as UID `65531`, which no other system workload has, without capabilities, mount nothing of the host, and have no egress and no service-account token, so beside the GPUs they reach only devices that every user of the host can open. An unprivileged init container copies `nvidia-smi` and the driver's NVML library from the host, read-only.
 - **Errors:** `DCGM_EXP_XID_ERRORS_TOTAL` counts the driver's XID errors by code since the exporter started, and has no series before the first one.
 - The console charts the first eight GPUs of a machine.
 

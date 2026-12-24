@@ -38,10 +38,13 @@ func CopyDriverFiles(cdiDir, hostRoot, out string) error {
 		return err
 	}
 	paths := map[string]string{}
+	var unread error
 	for _, name := range specs {
 		data, err := os.ReadFile(name)
 		if err != nil {
-			return err
+			// Another tool's spec can be readable only by root.
+			unread = errors.Join(unread, err)
+			continue
 		}
 		var spec struct {
 			Kind           string   `json:"kind"`
@@ -76,7 +79,7 @@ func CopyDriverFiles(cdiDir, hostRoot, out string) error {
 	defer root.Close()
 	for _, name := range []string{"libnvidia-ml.so.1", "nvidia-smi"} {
 		if paths[name] == "" {
-			return fmt.Errorf("the NVIDIA device plugin has not listed the driver's %s yet", name)
+			return errors.Join(fmt.Errorf("the NVIDIA device plugin has not listed the driver's %s yet", name), unread)
 		}
 		if err := copyFromRoot(root, paths[name], filepath.Join(out, name)); err != nil {
 			return fmt.Errorf("copy the driver's %s: %w", name, err)

@@ -35,7 +35,16 @@ func TestCopyDriverFiles(t *testing.T) {
 			// Another tool's spec names files of its own.
 			write(t, cdi+"/other.json", strings.Replace(fmt.Sprintf(pluginSpec, "/other", "/other"), cdiKind, "example.com/gpu", 1))
 			write(t, cdi+"/broken.json", "{")
+			// Unreadable for any user, also root.
+			if err := os.Mkdir(cdi+"/a.json", 0o755); err != nil {
+				t.Fatal(err)
+			}
 		}, ""},
+		"only an unreadable spec": {func(t *testing.T, host, cdi string) {
+			if err := os.Mkdir(cdi+"/a.json", 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}, "a.json: is a directory"},
 		"links through /etc/alternatives": {func(t *testing.T, host, cdi string) {
 			write(t, host+"/usr/lib/nvidia/current/nvidia-smi", "smi")
 			write(t, host+library, "nvml")
