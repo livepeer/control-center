@@ -52,6 +52,14 @@ spec:
         env: [{name: LD_LIBRARY_PATH, value: /driver}]
         ports:
         - {name: metrics, containerPort: 9400, protocol: TCP}
+        # Restarts an exporter that hangs. This port serves no health path, and
+        # /metrics answers also without a GPU.
+        livenessProbe:
+          httpGet: {path: /metrics, port: metrics}
+          initialDelaySeconds: 60
+          periodSeconds: 60
+          timeoutSeconds: 10
+          failureThreshold: 5
         resources:
           requests: {cpu: 10m, memory: 64Mi}
           limits: {memory: 512Mi}

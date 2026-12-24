@@ -29,6 +29,9 @@ type telemetryContainer struct {
 		Name     string
 		ReadOnly bool `yaml:"readOnly"`
 	} `yaml:"volumeMounts"`
+	LivenessProbe struct {
+		HTTPGet struct{ Path, Port string } `yaml:"httpGet"`
+	} `yaml:"livenessProbe"`
 	SecurityContext struct {
 		Privileged               bool  `yaml:"privileged"`
 		RunAsUser                *int  `yaml:"runAsUser"`
@@ -284,6 +287,11 @@ func TestGPUMetricsOnlyOnGPUMachines(t *testing.T) {
 				t.Fatal("privileged container mounts the host's", hostPaths[mount.Name])
 			}
 		}
+	}
+	// dcgm-exporter serves only / and /metrics here; any other path would have
+	// the kubelet restart it forever.
+	if p := spec.Containers[0].LivenessProbe.HTTPGet; p.Path != "/metrics" || p.Port != "metrics" {
+		t.Fatal("dcgm-exporter liveness probe", p)
 	}
 	if spec.Containers[0].Image != spec.Containers[1].Image || !strings.Contains(string(files["system/telemetry/gpu-exporter.yaml"]), "image: {reference: '"+m.RuntimeImage+"', pullPolicy: IfNotPresent}") {
 		t.Fatal("encoder statistics need the exporter's image and Runtime's binary")
