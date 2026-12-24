@@ -38,6 +38,7 @@ const (
 	telemetryReadBurst        = 10
 	telemetryReadUsers        = 10000 // tracked users before idle budgets are pruned
 	telemetryMaxSeries        = 20
+	telemetryGPUs             = 8 // GPUs charted for one machine
 	telemetryMetricPoints     = 240
 	telemetryMinStep          = 30 * time.Second // the vmagent scrape interval
 	telemetryRateWindow       = 5 * time.Minute  // shortest time a chart point looks back over
@@ -84,6 +85,17 @@ var machineMetricPanels = []telemetryMetricPanel{
 	{id: "restarts", labels: []string{"namespace", "pod", "container"}, query: `topk_max(20, sum by (namespace, pod, container) (increase(kube_pod_container_status_restarts_total[1h])) > 0)`},
 	// Counted per window, as the performance charts do: see performancePanels.
 	{id: "app_calls", labels: []string{"app", "outcome"}, query: `topk_max(20, sum by (app, outcome) (increase(livepeer_app_calls_total[{window}])) / {seconds})`},
+	// Every GPU measure in one query, so a machine without GPUs costs only one
+	// more. Eight GPUs are the most that a chart tells apart. XIDs include
+	// uncorrectable memory errors, and their counter starts with the first one.
+	{id: "gpu", labels: []string{"gpu", "measure"}, limit: 8 * telemetryGPUs, query: `label_set(max by (gpu) (DCGM_FI_DEV_GPU_UTIL_RATIO{gpu=~"[0-7]"}), "measure", "use")
+ or label_set(max by (gpu) (DCGM_FI_DEV_FB_USED_BYTES{gpu=~"[0-7]"}) / max by (gpu) (DCGM_FI_DEV_FB_CAPACITY_BYTES{gpu=~"[0-7]"}), "measure", "memory")
+ or label_set(max by (gpu) (DCGM_FI_DEV_ENC_UTIL_RATIO{gpu=~"[0-7]"}), "measure", "encoder")
+ or label_set(max by (gpu) (DCGM_FI_DEV_DEC_UTIL_RATIO{gpu=~"[0-7]"}), "measure", "decoder")
+ or label_set(max by (gpu) (livepeer_gpu_encoder_sessions{gpu=~"[0-7]"}), "measure", "encoder_sessions")
+ or label_set(max by (gpu) (DCGM_FI_DEV_GPU_TEMP_CELSIUS{gpu=~"[0-7]"}), "measure", "temperature")
+ or label_set(max by (gpu) (DCGM_FI_DEV_BOARD_POWER_WATTS{gpu=~"[0-7]"}), "measure", "power")
+ or label_set(sum by (gpu) (increase_pure(DCGM_EXP_XID_ERRORS_TOTAL{gpu=~"[0-7]"}[{window}]) or max by (gpu) (DCGM_FI_DEV_GPU_UTIL_RATIO{gpu=~"[0-7]"}) * 0), "measure", "errors")`},
 	{id: "ingress", labels: []string{"entrypoint", "code"}, query: `topk_max(20, sum by (entrypoint, code) (rate(traefik_entrypoint_requests_total[{window}])))`},
 }
 

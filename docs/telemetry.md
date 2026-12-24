@@ -40,6 +40,7 @@ Both Deployments in `livepeer-telemetry` use the Pod network without host ports.
 - `livepeer-telemetry-node-exporter` reads host `/proc`, `/sys`, and `/` as UID `65533`. Read-only mounts, no shared group, and no service-account token restrict access to world-readable paths. Only the agent Pod can connect on TCP `9100`.
 
 - `livepeer-telemetry-agent` hosts every container except `node-exporter` on Pod loopback only with zero inbound traffic.
+- `livepeer-telemetry-gpu-exporter` runs only on machines that offer GPUs ([GPU metrics](#gpu-metrics)), and only the agent Pod can connect to it, on TCP `9400` and `9401`.
 - `livepeer-telemetry-node-exporter` mounts host `/proc`, `/sys`, `/` read-only as UID `65533` with no service-account token or shared group (world-readable paths only, isolated from `65532`-owned sockets/state), admitting only the agent Pod on TCP `9100`.
 
 | Container | Collects |
@@ -49,10 +50,22 @@ Both Deployments in `livepeer-telemetry` use the Pod network without host ports.
 | `vmagent` | Scrapes above, kubelet, cAdvisor (`id="/"` host network), Node, Traefik, CoreDNS, Flux every `30s` |
 | `fluent-bit` | System/app logs, `logs/k3s.log`, `logs/bootstrap.log`, kernel/Runtime journals, K8s events |
 | `relay` | Holds telemetry token and forwards streams |
+| `dcgm-exporter` | On machines that offer GPUs: use, memory, encoder and decoder use, temperature, power, slowdowns and errors of each GPU |
+| `encoder-metrics` | On the same machines: video encoder sessions, frame rate and latency of each GPU |
 
 `vmagent` drops labels that mention sessions, tokens, tickets, secrets, passwords, or credentials. Fluent Bit caps lines at 16 KiB and app output at 200 lines/s per machine. It reads root-owned `0640` logs as UID 0 with all capabilities dropped and a read-only root. The other containers in `livepeer-telemetry-agent` run as UID `65532`.
 
 During outages, `vmagent` buffers ~`512 MiB` (smallest supported queue) in `volumes/telemetry/<NODE_ID>` and Fluent Bit buffers `128 MiB` in `volumes/telemetry-logs/<NODE_ID>` (about 22 minutes at 100 KiB/s growth). Full buffers drop oldest data and resend within budget after recovery. Buffers are enrollment-scoped, and re-enrollment stops agents and deletes prior buffers before issuing new credentials.
+
+### GPU metrics
+
+Control Center adds `livepeer-telemetry-gpu-exporter` and its scrape job, `job="gpu"`, while a machine has the GPU workloads ([GPU support](../runtime/README.md#gpu-support)). Other machines get neither.
+
+- NVIDIA's `dcgm-exporter` serves the DCGM fields in `gpu-counters.csv` as `DCGM_*`. It cannot export DCGM's encoder statistics, so Runtime's `gpu-encoder-metrics` reads those from `nvidia-smi` and serves them as `livepeer_gpu_encoder_*`. NVIDIA drivers report no decoder sessions.
+- Series carry the GPU's index (`gpu`), `UUID` and `modelName` (`DCGM_*` only).
+- **Access:** Kubernetes gives a container GPUs only by reserving them, which would take them from apps. So both containers are privileged. They run as UID `65533` without capabilities, mount nothing of the host, and have no egress and no service-account token, so beside the GPUs they reach only devices that every user of the host can open. An unprivileged init container copies `nvidia-smi` and the driver's NVML library from the host, read-only.
+- **Errors:** `DCGM_EXP_XID_ERRORS_TOTAL` counts the driver's XID errors by code since the exporter started, and has no series before the first one.
+- The console charts the first eight GPUs of a machine.
 
 ## Credentials and identity
 
@@ -107,7 +120,7 @@ Dashboards of Control Center's own components come from `deploy/grafana/admin-da
 | Dashboard | Contents |
 | --- | --- |
 | **Fleet overview** | Reporting machines, silent `>= 5m` (seen in `7d`), restarts, OOM kills, per-machine CPU/memory/disk/network |
-| **Machine detail** | Host stats, per-Pod usage, restarts, Node app calls, ingress requests, log volume, recent logs |
+| **Machine detail** | Host stats, per-Pod usage, restarts, Node app calls, ingress requests, GPUs, log volume, recent logs |
 | **Machine logs** | Logs filtered by machine, source, and regex |
 | **Apps and sessions** | Calls, failed calls and latency by orchestrator; Node app calls, failures, latency, load, sessions, runner requests, payments and runners by app and runner; the Node's runner and session events; a **Session ID** lookup |
 | **Telemetry pipeline** | Ingest rates/rejections, relay errors, token expiry, buffers, storage size |
@@ -142,7 +155,7 @@ The console shows a machine's metrics and logs below its status (**View status**
 
 | Endpoint | Readers | Returns |
 | --- | --- | --- |
-| `GET /api/machines/<NODE_ID>/telemetry/metrics?range=` | Members of the enrolling orchestrator, and administrators | Host CPU, memory, root disk, network, load and stalled time; the 20 busiest pods by CPU and memory; container restarts; app calls; ingress requests. `range` is `1h`, `6h` (default), `24h` or `7d`. |
+| `GET /api/machines/<NODE_ID>/telemetry/metrics?range=` | Members of the enrolling orchestrator, and administrators | Host CPU, memory, root disk, network, load and stalled time; the 20 busiest pods by CPU and memory; container restarts; app calls; ingress requests; on machines with GPUs, each GPU's use, memory, video encoder and decoder, temperature, power and errors. `range` is `1h`, `6h` (default), `24h` or `7d`. |
 | `GET /api/machines/<NODE_ID>/telemetry/logs?range=&source=&q=&limit=` | Same | The newest matching lines (`limit`, 200 by default, at most 500) and line counts by source. `range` is `15m`, `1h` (default), `6h` or `24h`. |
 | `GET /api/machines/telemetry?orchestrator_address=&range=` | Members of that orchestrator | Per machine, for up to 100 machines: CPU, memory and root disk over `range`; and, as of now, seconds since it last reported, network receive and send rates (5-minute average), and container restarts and OOM kills in the last hour |
 | `GET /api/machines/telemetry/performance?orchestrator_address=&range=&app=` | Same | [App performance](#app-performance): calls, failed calls and latency over `range` and over the same span before it, in total, by app and by machine, with charts. `range` as for the fleet. |

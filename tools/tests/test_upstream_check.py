@@ -52,6 +52,7 @@ assert TRAEFIK_UNPINNED != TRAEFIK_PIN
 UPGRADE_DIGEST = 'sha256:' + 'b' * 64
 CLOUDFLARED_DIGEST = 'sha256:' + 'd' * 64
 PLUGIN_DIGEST = 'sha256:' + '7' * 64
+EXPORTER_DIGEST = 'sha256:' + '6' * 64
 # As the bootstrap's overlay on what `flux install` exports: it patches a
 # Deployment, but not its image.
 FLUX_OVERLAY = '''apiVersion: kustomize.config.k8s.io/v1beta1
@@ -86,6 +87,9 @@ FIXTURE = {
                          '        image: rancher/system-upgrade-controller:v0.21.0\n'),
     upstream_check.GPU_DEVICE_PLUGIN: ('spec:\n  template:\n    spec:\n      containers:\n      - name: device-plugin\n'
                                        f'        image: nvcr.io/nvidia/k8s-device-plugin:v0.20.2@{PLUGIN_DIGEST}\n'),
+    upstream_check.GPU_EXPORTER: ('spec:\n  template:\n    spec:\n      containers:\n      - name: dcgm-exporter\n'
+                                  f'        image: &dcgm-exporter nvcr.io/nvidia/k8s/dcgm-exporter:4.10.0@{EXPORTER_DIGEST}\n'
+                                  '      - name: encoder-metrics\n        image: *dcgm-exporter\n'),
 }
 
 
@@ -143,7 +147,8 @@ class FakeUpstream:
         self.images = {('rancher/k3s-upgrade', 'v1.37.2-k3s1'): {UPGRADE_DIGEST},
                        ('cloudflare/cloudflared', '2026.10.7'): {CLOUDFLARED_DIGEST},
                        ('library/traefik', 'v3.7.21'): {TRAEFIK_DIGEST},
-                       ('nvcr.io/nvidia/k8s-device-plugin', 'v0.20.2'): {PLUGIN_DIGEST}}
+                       ('nvcr.io/nvidia/k8s-device-plugin', 'v0.20.2'): {PLUGIN_DIGEST},
+                       ('nvcr.io/nvidia/k8s/dcgm-exporter', '4.10.0'): {EXPORTER_DIGEST}}
         self.image_list = ('docker.io/rancher/klipper-helm:v0.13.3-build20261021\n'
                            'docker.io/rancher/klipper-lb:v0.4.17\n'
                            'docker.io/rancher/local-path-provisioner:v0.0.37\n'
@@ -187,6 +192,8 @@ class FakeUpstream:
             'google/gvisor': [release('release-20991231.0', '2099-12-31')],
             'NVIDIA/nvidia-container-toolkit': [release('v1.20.3')],
             'NVIDIA/k8s-device-plugin': [release('v0.20.2')],
+            # Before 4.8.4, tags named the DCGM version first.
+            'NVIDIA/dcgm-exporter': [release('4.10.0'), release('4.6.0-4.8.3', '2026-07-15')],
             'cloudflare/cloudflared': [release('2026.10.7'), release('2026.9.0')],
             'rancher/system-upgrade-controller': [release('v0.21.0')],
             'traefik/traefik': [release('v3.7.21')],
@@ -258,6 +265,8 @@ class PinTests(unittest.TestCase):
                           ('NVIDIA Container Toolkit v1.20.3', upstream_check.BOOTSTRAP, 7, '', '', ''),
                           ('NVIDIA device plugin v0.20.2', upstream_check.GPU_DEVICE_PLUGIN, 6,
                            'nvcr.io/nvidia/k8s-device-plugin', 'v0.20.2', PLUGIN_DIGEST),
+                          ('NVIDIA dcgm-exporter 4.10.0', upstream_check.GPU_EXPORTER, 6,
+                           'nvcr.io/nvidia/k8s/dcgm-exporter', '4.10.0', EXPORTER_DIGEST),
                           ('cloudflared 2026.10.7', 'runtime/services/Dockerfile.tunnel', 2, '', '', ''),
                           ('cloudflared 2026.10.7', 'deploy/compose.yaml', 3,
                            'cloudflare/cloudflared', '2026.10.7', CLOUDFLARED_DIGEST),

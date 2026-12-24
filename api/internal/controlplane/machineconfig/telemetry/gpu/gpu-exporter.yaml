@@ -46,7 +46,7 @@ spec:
       containers:
       - name: dcgm-exporter
         # dcgm-exporter 4.10.0 with DCGM 4.8.0, the linux/amd64 image.
-        image: nvcr.io/nvidia/k8s/dcgm-exporter:4.10.0@sha256:5da8030ff0bb5774d37f8de2898523ca52f40943e376994c67b653b05d60dfcb
+        image: &dcgm-exporter nvcr.io/nvidia/k8s/dcgm-exporter:4.10.0@sha256:5da8030ff0bb5774d37f8de2898523ca52f40943e376994c67b653b05d60dfcb
         args: [--collectors, /etc/telemetry/gpu-counters.csv, --address, ':9400', --collect-interval, '30000', --no-hostname]
         env: [{name: LD_LIBRARY_PATH, value: /driver}]
         ports:
@@ -66,7 +66,7 @@ spec:
         - {name: tmp, mountPath: /tmp}
       - name: encoder-metrics
         # nvidia-smi needs a C library. This image has one, the Runtime image does not.
-        image: nvcr.io/nvidia/k8s/dcgm-exporter:4.10.0@sha256:5da8030ff0bb5774d37f8de2898523ca52f40943e376994c67b653b05d60dfcb
+        image: *dcgm-exporter
         command: [/runtime/usr/local/bin/livepeer-runtime, gpu-encoder-metrics, --listen, ':9401', --nvidia-smi, /driver/nvidia-smi]
         env: [{name: LD_LIBRARY_PATH, value: /driver}]
         ports:

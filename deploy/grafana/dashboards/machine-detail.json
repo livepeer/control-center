@@ -509,6 +509,321 @@
       "id": 11
     },
     {
+      "type": "row",
+      "title": "GPUs (empty on machines that offer none)",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 32,
+        "w": 24,
+        "h": 1
+      },
+      "id": 14,
+      "panels": []
+    },
+    {
+      "type": "timeseries",
+      "title": "GPU use",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "custom": {
+            "stacking": {
+              "mode": "none"
+            }
+          },
+          "min": 0,
+          "max": 1
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "max by (gpu, modelName) (DCGM_FI_DEV_GPU_UTIL_RATIO{node_id=~\"$node_id\"})",
+          "legendFormat": "GPU {{gpu}} · {{modelName}}"
+        }
+      ],
+      "gridPos": {
+        "x": 0,
+        "y": 33,
+        "w": 8,
+        "h": 8
+      },
+      "id": 15
+    },
+    {
+      "type": "timeseries",
+      "title": "GPU memory used",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "custom": {
+            "stacking": {
+              "mode": "none"
+            }
+          },
+          "min": 0,
+          "max": 1
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "max by (gpu, modelName) (DCGM_FI_DEV_FB_USED_BYTES{node_id=~\"$node_id\"}) / max by (gpu, modelName) (DCGM_FI_DEV_FB_CAPACITY_BYTES{node_id=~\"$node_id\"})",
+          "legendFormat": "GPU {{gpu}} · {{modelName}}"
+        }
+      ],
+      "gridPos": {
+        "x": 8,
+        "y": 33,
+        "w": 8,
+        "h": 8
+      },
+      "id": 16
+    },
+    {
+      "type": "timeseries",
+      "title": "Video encoder and decoder use",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "custom": {
+            "stacking": {
+              "mode": "none"
+            }
+          },
+          "min": 0,
+          "max": 1
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "max by (gpu, modelName) (DCGM_FI_DEV_ENC_UTIL_RATIO{node_id=~\"$node_id\"})",
+          "legendFormat": "GPU {{gpu}} encoder"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "B",
+          "expr": "max by (gpu, modelName) (DCGM_FI_DEV_DEC_UTIL_RATIO{node_id=~\"$node_id\"})",
+          "legendFormat": "GPU {{gpu}} decoder"
+        }
+      ],
+      "gridPos": {
+        "x": 16,
+        "y": 33,
+        "w": 8,
+        "h": 8
+      },
+      "id": 17
+    },
+    {
+      "type": "timeseries",
+      "title": "Video encoder sessions",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "stacking": {
+              "mode": "none"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "max by (gpu) (livepeer_gpu_encoder_sessions{node_id=~\"$node_id\"})",
+          "legendFormat": "GPU {{gpu}}"
+        }
+      ],
+      "gridPos": {
+        "x": 0,
+        "y": 41,
+        "w": 6,
+        "h": 8
+      },
+      "id": 18
+    },
+    {
+      "type": "timeseries",
+      "title": "GPU temperature",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "celsius",
+          "custom": {
+            "stacking": {
+              "mode": "none"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "max by (gpu, modelName) (DCGM_FI_DEV_GPU_TEMP_CELSIUS{node_id=~\"$node_id\"})",
+          "legendFormat": "GPU {{gpu}} · {{modelName}}"
+        }
+      ],
+      "gridPos": {
+        "x": 6,
+        "y": 41,
+        "w": 6,
+        "h": 8
+      },
+      "id": 19
+    },
+    {
+      "type": "timeseries",
+      "title": "GPU power",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "watt",
+          "custom": {
+            "stacking": {
+              "mode": "none"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "max by (gpu, modelName) (DCGM_FI_DEV_BOARD_POWER_WATTS{node_id=~\"$node_id\"})",
+          "legendFormat": "GPU {{gpu}}"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "B",
+          "expr": "max by (gpu, modelName) (DCGM_FI_DEV_BOARD_POWER_LIMIT_ENFORCED_WATTS{node_id=~\"$node_id\"})",
+          "legendFormat": "GPU {{gpu}} limit"
+        }
+      ],
+      "gridPos": {
+        "x": 12,
+        "y": 41,
+        "w": 6,
+        "h": 8
+      },
+      "id": 20
+    },
+    {
+      "type": "timeseries",
+      "title": "GPU errors and slowdowns",
+      "description": "XID codes, errors that the NVIDIA driver reported, and slowdowns are per 5 minutes.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "stacking": {
+              "mode": "none"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "sum by (gpu, xid) (increase_pure(DCGM_EXP_XID_ERRORS_TOTAL{node_id=~\"$node_id\"}[5m]))",
+          "legendFormat": "GPU {{gpu}} XID {{xid}}"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "B",
+          "expr": "max by (gpu) (DCGM_FI_DEV_ECC_DBE_VOL_TOTAL{node_id=~\"$node_id\"})",
+          "legendFormat": "GPU {{gpu}} uncorrectable memory errors since the driver loaded"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "C",
+          "expr": "sum by (gpu) (increase(DCGM_FI_DEV_GPU_THERMAL_THROTTLE_SECONDS_TOTAL{node_id=~\"$node_id\"}[5m]) + increase(DCGM_FI_DEV_GPU_POWER_THROTTLE_SECONDS_TOTAL{node_id=~\"$node_id\"}[5m]))",
+          "legendFormat": "GPU {{gpu}} seconds slowed by heat or power"
+        }
+      ],
+      "gridPos": {
+        "x": 18,
+        "y": 41,
+        "w": 6,
+        "h": 8
+      },
+      "id": 21
+    },
+    {
       "type": "timeseries",
       "title": "Log volume",
       "datasource": {
@@ -540,7 +855,7 @@
       ],
       "gridPos": {
         "x": 0,
-        "y": 32,
+        "y": 49,
         "w": 24,
         "h": 6
       },
@@ -573,7 +888,7 @@
       ],
       "gridPos": {
         "x": 0,
-        "y": 38,
+        "y": 55,
         "w": 24,
         "h": 14
       },

@@ -34,7 +34,7 @@ export const slots = ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#0
 export const otherColor = '#9aa294'
 const ink = '#7d8972', grid = '#edf1e8', axisFont = '10px "DM Sans", system-ui, sans-serif'
 
-export type Unit = 'percent' | 'bytes' | 'bytesPerSecond' | 'perSecond' | 'perMinute' | 'seconds' | 'cores' | 'number'
+export type Unit = 'percent' | 'bytes' | 'bytesPerSecond' | 'perSecond' | 'perMinute' | 'seconds' | 'cores' | 'celsius' | 'watts' | 'number'
 const compact = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 2 })
 
 function binary(value: number) {
@@ -62,6 +62,8 @@ export function formatValue(value: number | null | undefined, unit: Unit, axis =
     case 'perSecond': return `${compact.format(value)}/s`
     case 'perMinute': return `${compact.format(value)}/min`
     case 'seconds': return duration(value)
+    case 'celsius': return `${compact.format(value)} °C`
+    case 'watts': return `${compact.format(value)} W`
     case 'cores': return axis ? compact.format(value) : `${compact.format(value)} cores`
     default: return compact.format(value)
   }
@@ -131,7 +133,8 @@ export function useTelemetry<T>(session: Session, path: string | null, authority
 }
 
 export type ChartSeries = { label: string; color: string; values: (number | null)[] }
-export type ChartSpec = { title: string; description: string; unit: Unit; panels: string[]; max?: number; label: (panel: string, labels: Record<string, string>) => string }
+// measure keeps only a panel's series with that measure label.
+export type ChartSpec = { title: string; description: string; unit: Unit; panels: string[]; measure?: string; max?: number; label: (panel: string, labels: Record<string, string>) => string }
 
 const machineCharts: ChartSpec[] = [
   { title: 'Host usage', description: 'Share of CPU, memory and root disk in use', unit: 'percent', panels: ['cpu', 'memory', 'disk'], max: 1,
@@ -152,6 +155,21 @@ const machineCharts: ChartSpec[] = [
     label: (_, l) => `${l.entrypoint} · ${l.code}` },
 ]
 
+const gpuLabel = (_: string, l: Record<string, string>) => `GPU ${l.gpu}`
+
+// One panel holds every GPU measure. A chart without data, such as the encoder's
+// on a GPU that has none, is left out.
+const gpuCharts: ChartSpec[] = [
+  { title: 'GPU use', description: 'Share of time each GPU was working', unit: 'percent', panels: ['gpu'], measure: 'use', max: 1, label: gpuLabel },
+  { title: 'GPU memory', description: 'Share of each GPU’s memory in use', unit: 'percent', panels: ['gpu'], measure: 'memory', max: 1, label: gpuLabel },
+  { title: 'Video encoder', description: 'Share of time each GPU’s video encoder was working', unit: 'percent', panels: ['gpu'], measure: 'encoder', max: 1, label: gpuLabel },
+  { title: 'Video encoder sessions', description: 'Streams each GPU was encoding', unit: 'number', panels: ['gpu'], measure: 'encoder_sessions', label: gpuLabel },
+  { title: 'Video decoder', description: 'Share of time each GPU’s video decoder was working', unit: 'percent', panels: ['gpu'], measure: 'decoder', max: 1, label: gpuLabel },
+  { title: 'GPU temperature', description: 'Temperature of each GPU', unit: 'celsius', panels: ['gpu'], measure: 'temperature', label: gpuLabel },
+  { title: 'GPU power', description: 'Power each GPU drew', unit: 'watts', panels: ['gpu'], measure: 'power', label: gpuLabel },
+  { title: 'GPU errors', description: 'Errors the NVIDIA driver reported (XID), by GPU', unit: 'number', panels: ['gpu'], measure: 'errors', label: gpuLabel },
+]
+
 const volumeChart: ChartSpec = { title: 'Log lines', description: 'Lines per interval, by source', unit: 'number', panels: ['volume'],
   label: (_, l) => sourceNames.get(l.source) ?? (l.source || 'Unlabelled') }
 
@@ -169,7 +187,7 @@ export function colorSeries(series: { label: string; values: (number | null)[] }
 
 export function chartSeries(spec: ChartSpec, panels: Panel[]) {
   const selected = spec.panels.map(id => panels.find(p => p.id === id))
-  const series = selected.flatMap((panel, i) => (panel?.series ?? []).map(s => ({ label: spec.label(spec.panels[i], s.labels) || 'Unlabelled', values: s.values })))
+  const series = selected.flatMap((panel, i) => (panel?.series ?? []).filter(s => !spec.measure || s.labels.measure === spec.measure).map(s => ({ label: spec.label(spec.panels[i], s.labels) || 'Unlabelled', values: s.values })))
   return { series: colorSeries(series), unavailable: selected.some(p => !p || !!p.error), truncated: selected.some(p => p?.truncated) }
 }
 
@@ -258,7 +276,11 @@ export function MachineTelemetry({ session, machine, authorityFailure }: { sessi
   const [range, setRange] = useState('6h')
   const node = encodeURIComponent(machine.node_id)
   const { data, problem, loading, reload } = useTelemetry<MetricsView>(session, `/api/machines/${node}/telemetry/metrics?range=${range}`, authorityFailure)
-  const charts = useMemo(() => data ? machineCharts.map(spec => ({ spec, ...chartSeries(spec, data.panels) })) : [], [data])
+  const charts = useMemo(() => {
+    if (!data) return []
+    const gpus = gpuCharts.map(spec => ({ spec, ...chartSeries(spec, data.panels) })).filter(c => c.series.length > 0)
+    return [...machineCharts.map(spec => ({ spec, ...chartSeries(spec, data.panels) })), ...gpus]
+  }, [data])
   return <section className="telemetry" aria-label={`Metrics and logs for ${machine.hostname}`}>
     <div className="section-heading"><div><h3>Metrics and logs on {machine.hostname}</h3><p className="muted">Pushed by the machine about every 30 seconds. Times are in your time zone.</p></div></div>
     <div className="telemetry-filters">
@@ -267,6 +289,7 @@ export function MachineTelemetry({ session, machine, authorityFailure }: { sessi
     </div>
     {problem && <div className="notice error" role="status">{problem}</div>}
     {!data && !problem && <p role="status">Loading metrics…</p>}
+    {data?.panels.find(p => p.id === 'gpu')?.error && <p className="muted" role="status">GPU metrics are unavailable right now.</p>}
     {data && <div className="telemetry-grid">
       {charts.map(c => <TimeChart key={c.spec.title} spec={c.spec} grid={data} series={c.series} unavailable={c.unavailable} truncated={c.truncated} refreshing={loading} />)}
       <Restarts panel={data.panels.find(p => p.id === 'restarts')} axis={data} />
