@@ -1,0 +1,106 @@
+# GPU metrics, only for machines that offer GPUs. NVIDIA's dcgm-exporter reads
+# them through the driver, and Runtime's gpu-encoder-metrics adds the video
+# encoder statistics that dcgm-exporter cannot export.
+#
+# Kubernetes gives a container GPUs only by reserving them, which would take them
+# from apps. So these containers are privileged, but as UID 65533 without
+# capabilities: beside the GPUs, they reach only devices open to every user. They
+# mount none of the host; the init container copies the two driver files they need.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: livepeer-telemetry-gpu-exporter, namespace: livepeer-telemetry}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: livepeer-telemetry-gpu-exporter}}
+  template:
+    metadata:
+      labels: {app: livepeer-telemetry-gpu-exporter}
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector: {livepeer.io/node-id: '@NODE_ID@'}
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 10
+      tolerations: [{key: nvidia.com/gpu, operator: Exists, effect: NoSchedule}]
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65533
+        runAsGroup: 65533
+        seccompProfile: {type: RuntimeDefault}
+      initContainers:
+      # Fails, and is tried again, until the device plugin has listed the files.
+      - name: driver-files
+        image: '@RUNTIME_IMAGE@'
+        args: [gpu-driver-files, /cdi, /host, /driver]
+        resources:
+          requests: {cpu: 5m, memory: 16Mi}
+          limits: {memory: 64Mi}
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities: {drop: [ALL]}
+        volumeMounts:
+        - {name: cdi, mountPath: /cdi, readOnly: true}
+        - {name: root, mountPath: /host, readOnly: true}
+        - {name: driver, mountPath: /driver}
+      containers:
+      - name: dcgm-exporter
+        # dcgm-exporter 4.10.0 with DCGM 4.8.0, the linux/amd64 image.
+        image: nvcr.io/nvidia/k8s/dcgm-exporter:4.10.0@sha256:5da8030ff0bb5774d37f8de2898523ca52f40943e376994c67b653b05d60dfcb
+        args: [--collectors, /etc/telemetry/gpu-counters.csv, --address, ':9400', --collect-interval, '30000', --no-hostname]
+        env: [{name: LD_LIBRARY_PATH, value: /driver}]
+        ports:
+        - {name: metrics, containerPort: 9400, protocol: TCP}
+        livenessProbe:
+          httpGet: {path: /healthz, port: metrics}
+          initialDelaySeconds: 30
+          periodSeconds: 30
+          timeoutSeconds: 5
+        resources:
+          requests: {cpu: 10m, memory: 64Mi}
+          limits: {memory: 512Mi}
+        securityContext: {privileged: true, readOnlyRootFilesystem: true}
+        volumeMounts:
+        - {name: counters, mountPath: /etc/telemetry, readOnly: true}
+        - {name: driver, mountPath: /driver, readOnly: true}
+        - {name: tmp, mountPath: /tmp}
+      - name: encoder-metrics
+        # nvidia-smi needs a C library. This image has one, the Runtime image does not.
+        image: nvcr.io/nvidia/k8s/dcgm-exporter:4.10.0@sha256:5da8030ff0bb5774d37f8de2898523ca52f40943e376994c67b653b05d60dfcb
+        command: [/runtime/usr/local/bin/livepeer-runtime, gpu-encoder-metrics, --listen, ':9401', --nvidia-smi, /driver/nvidia-smi]
+        env: [{name: LD_LIBRARY_PATH, value: /driver}]
+        ports:
+        - {name: metrics-encoder, containerPort: 9401, protocol: TCP}
+        resources:
+          requests: {cpu: 5m, memory: 16Mi}
+          limits: {memory: 64Mi}
+        securityContext: {privileged: true, readOnlyRootFilesystem: true}
+        volumeMounts:
+        - {name: driver, mountPath: /driver, readOnly: true}
+        - {name: runtime, mountPath: /runtime, readOnly: true}
+      volumes:
+      - name: cdi
+        hostPath: {path: /var/run/cdi, type: DirectoryOrCreate}
+      - name: root
+        hostPath: {path: /, type: Directory}
+      - name: runtime
+        image: {reference: '@RUNTIME_IMAGE@', pullPolicy: IfNotPresent}
+      - name: counters
+        configMap: {name: livepeer-telemetry-gpu-counters}
+      - name: driver
+        emptyDir: {sizeLimit: 64Mi}
+      - name: tmp
+        emptyDir: {sizeLimit: 64Mi}
+---
+# Only the agent's vmagent may scrape the GPU metrics.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: livepeer-telemetry-gpu-exporter, namespace: livepeer-telemetry}
+spec:
+  podSelector: {matchLabels: {app: livepeer-telemetry-gpu-exporter}}
+  policyTypes: [Ingress, Egress]
+  ingress:
+  - from:
+    - podSelector: {matchLabels: {app: livepeer-telemetry-agent}}
+    ports: [{protocol: TCP, port: 9400}, {protocol: TCP, port: 9401}]
+  egress: []

@@ -63,6 +63,11 @@ func run(ctx context.Context, args []string) error {
 		return telemetryRelay(ctx, args[1:])
 	case "gpu-encoder-metrics":
 		return gpuEncoderMetrics(ctx, args[1:])
+	case "gpu-driver-files":
+		if len(args) != 4 {
+			return errors.New("gpu-driver-files requires the CDI directory, the host's root and an output directory")
+		}
+		return gpumetrics.CopyDriverFiles(args[1], args[2], args[3])
 	case "connector-start", "connector-probe":
 		return connectorCommand(ctx, args[0], args[1:])
 	default:
