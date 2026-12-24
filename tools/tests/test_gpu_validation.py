@@ -65,7 +65,7 @@ class Driver:
 
 
 class GPUReach(unittest.TestCase):
-    def run_test(self, mode, gpus=(0, 1), own=(0,), **driver):
+    def run_test(self, mode, gpus=(0, 1), own=(0,), asked=1, **driver):
         reach = load('gpureach')
         fake = Driver(reach, gpus, **driver)
         out = io.StringIO()
@@ -73,7 +73,7 @@ class GPUReach(unittest.TestCase):
         with mock.patch.object(reach.os, 'open', fake.open), mock.patch.object(reach.os, 'close', fake.close), \
                 mock.patch.object(reach.fcntl, 'ioctl', fake.ioctl), mock.patch.object(reach.glob, 'glob', return_value=paths), \
                 contextlib.redirect_stdout(out):
-            status = reach.main(mode)
+            status = reach.main(mode, asked)
         self.assertEqual(fake.files, {}, 'left files open')
         return status, out.getvalue()
 
@@ -95,6 +95,17 @@ class GPUReach(unittest.TestCase):
         status, out = self.run_test('blind', gpus=(0,), leaky=True)
         self.assertEqual(status, 1, out)
         self.assertTrue(out.endswith('FAILED: usable without their device file: [0]\n'), out)
+
+    def test_too_many_device_files_are_noticed(self):
+        # The app asked for one GPU and got another app's file as well.
+        for mode in ('reach', 'blind'):
+            for gpus in ((0, 1), (0, 1, 2)):
+                status, out = self.run_test(mode, gpus=gpus, own=(0, 1))
+                self.assertEqual(status, 1, out)
+                self.assertTrue(out.endswith('FAILED: the container has device files of 2 GPUs, and asked for 1\n'), out)
+        # An app with two GPUs of its own.
+        status, out = self.run_test('reach', gpus=(0, 1, 2), own=(0, 1), asked=2)
+        self.assertEqual(status, 0, out)
 
     def test_one_gpu_tests_only_the_rule(self):
         status, out = self.run_test('blind', gpus=(0,))

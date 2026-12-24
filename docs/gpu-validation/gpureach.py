@@ -11,6 +11,9 @@
 #   blind  shows the same, then closes them again. From then on no GPU may be
 #          usable, which tests the driver's rule on a machine with a single GPU.
 #
+# A second argument says how many GPUs the container asked for, 1 by default. It
+# must not have device files of more: the driver would let it use those as well.
+#
 # Only the driver's answer that permission is missing counts as a refusal; any
 # other error says nothing about the rule.
 #
@@ -128,11 +131,14 @@ def verdict(mode, own, results):
     return 0, "ok: refused %s" % beyond
 
 
-def main(mode):
+def main(mode, asked=1):
     if mode not in ("reach", "blind"):
         sys.exit("choose reach or blind")
     own = {int(m[1]) for m in (re.fullmatch(r"/dev/nvidia(\d+)", path) for path in glob.glob("/dev/nvidia*")) if m}
     print("own device files:", sorted(own))
+    if len(own) > asked:
+        print("FAILED: the container has device files of %d GPUs, and asked for %d" % (len(own), asked))
+        return 1
     held = []
     try:
         for gpu in sorted(own):
@@ -162,4 +168,4 @@ def main(mode):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1] if len(sys.argv) > 1 else "reach"))
+    sys.exit(main(sys.argv[1] if len(sys.argv) > 1 else "reach", int(sys.argv[2]) if len(sys.argv) > 2 else 1))
