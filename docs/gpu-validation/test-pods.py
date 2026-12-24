@@ -64,6 +64,18 @@ cat err.* | sort | uniq -c | head -5
 """
 SHORT_ENCODE = "cd /tmp && ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc2=size=1280x720:rate=30 -t 2 -c:v h264_nvenc out.mp4 && echo encode ok"
 
+# The GPU and ffmpeg must work in the same Pod, or a failed encode says nothing
+# about the runtime class.
+NO_NVENC = r"""cd /tmp
+encode() { ffmpeg -hide_banner -loglevel error "$@"; }
+input="-f lavfi -i testsrc2=size=1280x720:rate=30 -t 2"
+if ! nvidia-smi -L || ! encode -init_hw_device cuda $input -c:v mpeg4 cpu.mp4; then
+  echo "INCONCLUSIVE: the GPU or ffmpeg does not work here"; exit 2
+fi
+if encode $input -c:v h264_nvenc nvenc.mp4; then echo "FAILED: NVENC works"; exit 1; fi
+echo "ok: CUDA works and NVENC does not"
+"""
+
 
 def probe(mode="probe"):
     return ["python3", "-c", PROBE, mode]
@@ -90,13 +102,14 @@ TESTS = {
     "nvenc-without-video": (FFMPEG, ["sh", "-c", SHORT_ENCODE], "gvisor-gpu-video", 1,
                             {"NVIDIA_VISIBLE_DEVICES": "void", "NVIDIA_DRIVER_CAPABILITIES": "compute,utility"}, None),
     "graphics-request": (PYTHON, probe(), "gvisor-gpu", 1, {"NVIDIA_DRIVER_CAPABILITIES": "compute,utility,graphics"}, None),
-    "nvenc-on-compute-class": (FFMPEG, ["sh", "-c", "if %s; then exit 1; fi; echo refused as expected" % SHORT_ENCODE], "gvisor-gpu", 1, VIDEO, None),
+    "nvenc-on-compute-class": (FFMPEG, ["sh", "-c", NO_NVENC], "gvisor-gpu", 1, VIDEO, None),
     "nvenc-sessions": (FFMPEG, sessions(12), "gvisor-gpu-video", 1, VIDEO, None),
     # GeForce cards allow 12 sessions on the whole machine: 12 of 16 succeed
     # there, and all 16 on a datacenter card.
     "nvenc-limit": (FFMPEG, sessions(16), "gvisor-gpu-video", 1, VIDEO, None),
     # Without a second GPU, blind still tests the driver's rule. With one, start
-    # reach once hold logs "holding the GPU": it must be refused that GPU.
+    # reach once hold logs "holding the GPU": it must be refused that GPU, and
+    # finish while hold still runs.
     "blind": (PYTHON, ["python3", "-c", REACH, "blind"], "gvisor-gpu", 1, VOID, None),
     "blind-video": (PYTHON, ["python3", "-c", REACH, "blind"], "gvisor-gpu-video", 1, VOID, None),
     "hold": (PYTHON, probe("hold"), "gvisor-gpu", 1, VOID, None),

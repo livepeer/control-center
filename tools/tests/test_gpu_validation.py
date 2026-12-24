@@ -126,6 +126,19 @@ class GPUReach(unittest.TestCase):
 
 
 class TestPods(unittest.TestCase):
+    def test_a_broken_gpu_is_no_refused_encoder(self):
+        script = load('test-pods').TESTS['nvenc-on-compute-class'][1][2]
+        for smi, cuda, nvenc, status, text in ((0, 0, 1, 0, 'ok: '), (0, 0, 0, 1, 'FAILED: '), (9, 0, 1, 2, 'INCONCLUSIVE: '), (0, 1, 1, 2, 'INCONCLUSIVE: ')):
+            with self.subTest(smi=smi, cuda=cuda, nvenc=nvenc), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                for name, body in (('nvidia-smi', f'exit {smi}'),
+                                   ('ffmpeg', f'case "$*" in *h264_nvenc*) exit {nvenc};; *"-init_hw_device cuda"*mpeg4*) exit {cuda};; esac; exit 99')):
+                    (root / name).write_text('#!/bin/sh\n' + body + '\n')
+                    (root / name).chmod(0o755)
+                result = subprocess.run(['sh', '-c', script], capture_output=True, text=True, env={'PATH': f'{root}:/usr/bin:/bin'})
+                self.assertEqual(result.returncode, status, result.stdout)
+                self.assertTrue(result.stdout.startswith(text), result.stdout)
+
     def test_the_session_limit(self):
         # Time runs 20 times faster, so a 20 s encode takes a second.
         pods = load('test-pods')
