@@ -2048,6 +2048,7 @@ kube() {
         result, log, offered = run(script='gpu_smoke_record() { false; echo unreachable; }')
         self.assertIn('warning: the GPU smoke test stopped before it could record its outcome', result.stderr)
 
+    @unittest.skipUnless(shutil.which('flock'), 'flock takes the installation lock')
     def test_a_hung_nvidia_smi_does_not_hold_up_a_run(self):
         # Not even SIGKILL ends a process that hangs in the driver, so nothing
         # may wait for it, and it must not keep the installation lock.
