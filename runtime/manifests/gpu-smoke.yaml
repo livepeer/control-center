@@ -25,7 +25,7 @@ spec:
   containers:
   - name: smoke
     image: '@IMAGE@'
-    command: [nvidia-smi, -L]
+    command: [nvidia-smi, '--query-gpu=name,memory.total,uuid', '--format=csv,noheader,nounits']
     env: [{name: NVIDIA_VISIBLE_DEVICES, value: void}]
     securityContext:
       allowPrivilegeEscalation: false

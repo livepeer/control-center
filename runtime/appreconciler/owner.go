@@ -205,12 +205,22 @@ func (o *SDKOwner) appsLocked() []runner.AppOptions {
 	}
 	return apps
 }
+
+// sameOptions compares registrations by value. Each reconcile makes a new GPU
+// record, which must not count as a change.
+func sameOptions(a, b runner.AppOptions) bool {
+	if (a.GPU == nil) != (b.GPU == nil) || (a.GPU != nil && *a.GPU != *b.GPU) {
+		return false
+	}
+	a.GPU, b.GPU = nil, nil
+	return a == b
+}
 func (o *SDKOwner) setAppsLocked() error {
 	if o.current == nil {
 		return nil
 	}
 	apps := o.appsLocked()
-	if slices.Equal(o.publishedApps, apps) {
+	if slices.EqualFunc(o.publishedApps, apps, sameOptions) {
 		return nil
 	}
 	if err := o.current.SetApps(apps); err != nil {

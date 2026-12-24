@@ -34,7 +34,7 @@ func TestReservedHostnamesCannotBecomeAcceptedAppIdentities(t *testing.T) {
 			observation.Entries[0].Options.ID = id
 			err := c.observe(observation)
 			instance := &Instance{AppID: id, Definition: before.Instances[request.Entries[0].InstanceID].Definition}
-			_, optionsErr := AppRegistrations(instance, true)
+			_, optionsErr := AppRegistrations(instance, true, nil)
 			if id == "app-valid" {
 				if err != nil || optionsErr != nil {
 					t.Fatal("valid identity rejected", err, optionsErr)

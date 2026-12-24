@@ -183,6 +183,25 @@ nvidia_library_version() {
   printf '%s\n' "$version"
 }
 
+# nvidia_module_version prints the loaded NVIDIA kernel module's version, or
+# fails when none is loaded or its version is unreadable.
+nvidia_module_version() {
+  local version=''
+  read -r version 2>/dev/null < "$(gpu_sys)/module/nvidia/version" || true
+  [[ $version =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || return 1
+  printf '%s\n' "$version"
+}
+
+# nvidia_driver_gpus prints the PCI address of each GPU that the NVIDIA driver
+# runs, which are the ones apps can use.
+nvidia_driver_gpus() {
+  local address driver
+  for address in $(nvidia_gpus); do
+    driver=$(readlink -- "$(gpu_sys)/bus/pci/devices/$address/driver") || continue
+    if [[ ${driver##*/} == nvidia ]]; then printf '%s\n' "$address"; fi
+  done
+}
+
 # library_problem stops on a linker cache problem that reinstalling the driver
 # would not fix.
 library_problem() {
@@ -236,8 +255,7 @@ check_gpu() {
     fi
   done
   (( bound )) || die 'no GPU uses the NVIDIA driver; unbind other drivers such as nouveau or vfio-pci and reboot'
-  read -r version < "$sys/module/nvidia/version" || version=''
-  [[ $version =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || die "cannot read the NVIDIA driver version from $sys/module/nvidia/version"
+  version=$(nvidia_module_version) || die "cannot read the NVIDIA driver version from $sys/module/nvidia/version"
   branch=${version%%.*}
   for library in libcuda.so.1 libnvidia-ml.so.1; do
     status=0
@@ -344,11 +362,16 @@ record_gpu_support() {
   fi
 }
 
+# gpu_feature_recorded reports whether the host offers GPUs to Control Center.
+gpu_feature_recorded() {
+  jq -e '.features.gpu >= 1' "$INSTALL_DIR/volumes/installed-software/host-features.json" >/dev/null 2>&1
+}
+
 # gpu_status describes GPU support for --status.
 gpu_status() {
   if ! gpu_saved; then
     printf 'off'
-  elif jq -e '.features.gpu >= 1' "$INSTALL_DIR/volumes/installed-software/host-features.json" >/dev/null 2>&1; then
+  elif gpu_feature_recorded; then
     printf 'on'
   elif gpu_smoke_failed_last; then
     printf 'on, but not offered to Control Center: the last GPU smoke test failed; fix the cause, then rerun with --gpu'
@@ -456,12 +479,18 @@ extract_cdi_hook() {
 # Control Center's GPU workloads (api/internal/controlplane/machineconfig/gpu).
 
 GPU_DELIVERY_WAIT=600
+# A host update finds the device plugin running, but a K3s upgrade just before
+# it makes the plugin register its GPUs again.
+GPU_UPDATE_WAIT=120
 GPU_CLASSES=(gvisor-gpu gvisor-gpu-video)
+# GPU_LISTED matches the name, memory and UUID that manifests/gpu-smoke.yaml
+# has nvidia-smi print for a GPU.
+GPU_LISTED='^.+, [^,]+, GPU-[0-9a-f-]+$'
 
-# gpu_smoke_test runs nvidia-smi on one GPU under each GPU runtime class and
-# records the outcome in logs/gpu-smoke.log.
+# gpu_smoke_test is bootstrap's GPU smoke test. It first waits for Control
+# Center to deliver the device plugin.
 gpu_smoke_test() {
-  local deadline next grace=0 pods free image class attempt output status report=''
+  local deadline next grace=0 pods
   gpu_enabled || return 0
   # A smoke Pod left by an interrupted run would hold a GPU, also on runs that
   # do not test, which keep the last outcome.
@@ -508,6 +537,43 @@ gpu_smoke_test() {
     fi
     sleep 10
   done
+  gpu_smoke_classes
+}
+
+# update_gpu_smoke_test repeats the GPU smoke test during a host update, which
+# can replace gVisor. Apps have stopped by then, so the GPUs are free. A failed
+# test withdraws the GPUs, and never stops the update.
+update_gpu_smoke_test() {
+  local status
+  gpu_enabled && gpu_handlers_present && gpu_feature_recorded || return 0
+  run_checked status repeat_gpu_smoke_test
+  (( status == 0 )) || log "warning: the GPU smoke test stopped before it could record its outcome"
+}
+
+# repeat_gpu_smoke_test fails only a GPU that Kubernetes offers and an app
+# cannot use. Control Center itself notices missing GPUs and unsupported
+# drivers, and offers the GPUs again once the operator fixes them, while a
+# failed test keeps them off until a run with --gpu.
+repeat_gpu_smoke_test() {
+  local driver deadline=$((SECONDS + GPU_UPDATE_WAIT))
+  if driver=$(nvidia_module_version) && ! gvisor_supports_driver "$driver"; then
+    gpu_smoke_skipped "gVisor $GVISOR_VERSION does not support NVIDIA driver $driver"
+    return 0
+  fi
+  until gpu_delivered; do
+    if (( SECONDS >= deadline )); then
+      gpu_smoke_skipped 'Kubernetes has no GPU to allocate'
+      return 0
+    fi
+    sleep 5
+  done
+  gpu_smoke_classes
+}
+
+# gpu_smoke_classes runs nvidia-smi on one GPU under each GPU runtime class,
+# and records the outcome in logs/gpu-smoke.log and the GPU it listed.
+gpu_smoke_classes() {
+  local free image class attempt output status listed='' report=''
   if ! free=$(free_gpus); then
     gpu_smoke_skipped 'cannot count the free GPUs'
     return 0
@@ -527,16 +593,19 @@ gpu_smoke_test() {
   fi
   for class in "${GPU_CLASSES[@]}"; do
     # The kubelet can reject Pods, such as while the device plugin registers
-    # again after K3s restarts.
+    # again after K3s restarts. A failure is tried once more, since it keeps
+    # the GPUs off until an operator acts, also after an unattended update.
     for attempt in 1 2 3; do
       status=0
       output=$(gpu_smoke_pod "$class" "$image") || status=$?
-      (( status == 4 && attempt < 3 )) || break
+      (( (status == 4 && attempt < 3) || (status == 1 && attempt < 2) )) || break
       sleep 10
     done
     # A skip keeps the classes that passed before it.
     case $status in
-      0) report+="$class: $output"$'\n'; continue ;;
+      0) report+="$class: $output"$'\n'
+         if [[ -z $listed ]]; then listed=$output; record_gpu_model "$listed"; fi
+         continue ;;
       2) if [[ $output == *'Insufficient nvidia.com/gpu'* ]]; then
            gpu_smoke_record skipped 'every GPU is in use' "${report%$'\n'}"
            log 'Every GPU is in use, so the GPU smoke test did not run.'
@@ -641,7 +710,34 @@ gpu_smoke_pod() {
   kube -n livepeer delete pod/livepeer-gpu-smoke --wait=false >/dev/null 2>&1 || true
   printf '%s\n' "$output"
   (( status == 0 )) || return "$status"
-  grep -Eq '^GPU [0-9]+: ' <<< "$output"
+  grep -Eq "$GPU_LISTED" <<< "$output"
+}
+
+# record_gpu_model saves what the smoke Pod listed as an annotation on the node:
+# the name NVML reports, unchanged, and the memory in MiB if the GPU has its
+# own. App Reconciler reads it (gpu_model.go), and GPU apps advertise it in
+# discovery, which is public, so it holds no UUID. The Pod sees one GPU, so a
+# host with several models records none. Only discovery depends on it, so a
+# failure just warns.
+record_gpu_model() {
+  local line models model annotation=livepeer.io/gpu-model-
+  models=$(gpu_device_ids | wc -l)
+  if (( models != 1 )); then
+    log "warning: found $models GPU models, so discovery does not name this host's GPUs"
+  elif line=$(grep -Em1 "$GPU_LISTED" <<< "$1") &&
+    model=$(jq -Rc 'capture("^(?<name>.+), (?<memory>[^,]+), GPU-[0-9a-f-]+$") |
+      {name} + (if .memory | test("^[1-9][0-9]*$") then {memory_mib: (.memory | tonumber)} else {} end)' <<< "$line"); then
+    annotation="livepeer.io/gpu-model=$model"
+  fi
+  kube annotate nodes --all --overwrite "$annotation" >/dev/null ||
+    log 'warning: could not record the GPU model, so discovery may not name it'
+}
+
+# gpu_device_ids prints the distinct PCI device IDs, one per GPU model, of the
+# GPUs apps can use.
+gpu_device_ids() {
+  local address
+  for address in $(nvidia_driver_gpus); do cat -- "$(gpu_sys)/bus/pci/devices/$address/device"; done | sort -u
 }
 
 # gpu_smoke_record writes the outcome with its time and reason, then details,

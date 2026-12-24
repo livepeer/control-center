@@ -11,7 +11,8 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X github.com/livepeer/cont
 RUN tar -cf /host-components.tar -C runtime bootstrap-livepeer.sh config/traefik.yaml \
     config/runsc-gpu.toml config/runsc-gpu-video.toml \
     lib/components.sh lib/credentials.sh lib/gpu.sh lib/preflight.sh lib/record-version.sh lib/recovery.sh \
-    manifests/flux/kustomization.yaml manifests/gvisor-smoke.yaml
+    gvisor/nvidia-drivers.json \
+    manifests/flux/kustomization.yaml manifests/gvisor-smoke.yaml manifests/gpu-smoke.yaml
 
 FROM scratch
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt

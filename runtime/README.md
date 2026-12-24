@@ -285,6 +285,16 @@ a run that checks strictly then stops, and other runs warn. CPU apps keep
 running either way. After a failure, plain reruns no longer offer GPUs; rerun
 with `--gpu` once the cause is fixed.
 
+Host updates repeat the test while apps are stopped, since they can replace
+gVisor, and finish whatever its outcome. They skip it when the new gVisor
+release does not support the driver, or when Kubernetes has no GPU to allocate
+after 2 minutes.
+
+A passed test also records the GPU's name and memory, as `nvidia-smi` prints
+them, in the node annotation `livepeer.io/gpu-model`, from which discovery
+lists GPU apps. A host with several GPU models gets none. Rerun bootstrap after
+replacing the GPUs with another model.
+
 Bootstrap records whether GPU support is off, offered or withdrawn, why it was
 withdrawn, and the last smoke test in `volumes/installed-software/gpu.json`,
 and Runtime reports it with the GPUs that the device plugin registered. The

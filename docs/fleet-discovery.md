@@ -14,7 +14,11 @@ The aggregate is public. Each machine's `/discovery` requires a machine-bound be
 
 `orchestrator` is the orchestrator's Ethereum address when Node advertises it. `address` is its public HTTPS base URL. Use `GET /discovery?orchestrator=0x…` to filter by address. Matching ignores case, and repeated values match any supplied address. Malformed query strings return `400`.
 
-Use `GET /discovery?app=example` to return runners whose app name matches regardless of case. Repeat `app` to match any supplied name. Combine `app` and `orchestrator` to apply both filters. The response omits orchestrators with no matching runners.
+Use `GET /discovery?app=example` to return runners whose app name matches regardless of case. Repeat `app` to match any supplied name.
+
+Use `GET /discovery?gpu=H100` to return runners with a matching GPU name. It matches as Node's [GPU filters](https://github.com/livepeer/node/blob/main/docs/http-api.md#gpu-filters) do: `H100` and `h100 80gb` match `NVIDIA H100 80GB HBM3`, and `L4` does not match `NVIDIA L40S`. Repeat `gpu` to match any supplied name. An empty value matches runners without a GPU name.
+
+Combine filters to apply all of them. The response omits orchestrators with no matching runners. [GPU apps](app-registry.md#gpu-apps) says which runners name a GPU.
 
 ## Source selection and polling
 

@@ -93,7 +93,9 @@ type runner struct {
 	App        string `json:"app"`
 	ObservedAt string `json:"observed_at"`
 	Version    string `json:"version,omitempty"`
-	data       json.RawMessage
+	// gpuName is the runner's gpu.name, which only the gpu filter uses.
+	gpuName string
+	data    json.RawMessage
 }
 
 func (r *runner) UnmarshalJSON(data []byte) error {
@@ -117,6 +119,16 @@ func (r *runner) UnmarshalJSON(data []byte) error {
 		var raw json.RawMessage
 		if err := decoder.Decode(&raw); err != nil {
 			return err
+		}
+		if key == "gpu" {
+			// Like any extension, a malformed GPU does not invalidate the runner.
+			var gpu struct {
+				Name string `json:"name"`
+			}
+			if json.Unmarshal(raw, &gpu) != nil {
+				gpu.Name = ""
+			}
+			value.gpuName = gpu.Name
 		}
 		for canonical, target := range fields {
 			if !strings.EqualFold(key, canonical) {
@@ -232,8 +244,10 @@ func (p publication) filterOrchestrators(orchestrators []string) []shared.Entry[
 	return result
 }
 
-func filterApps(entries []shared.Entry[publishedRunner], apps []string) []shared.Entry[publishedRunner] {
-	if len(apps) == 0 {
+// filterRunners keeps the runners that match any of the apps and, unless it is
+// nil, the GPU filter, and omits entries without runners.
+func filterRunners(entries []shared.Entry[publishedRunner], apps []string, gpu *shared.GPUFilter) []shared.Entry[publishedRunner] {
+	if len(apps) == 0 && gpu == nil {
 		return entries
 	}
 	wanted := make(map[string]bool, len(apps))
@@ -244,7 +258,7 @@ func filterApps(entries []shared.Entry[publishedRunner], apps []string) []shared
 	for _, entry := range entries {
 		var runners []publishedRunner
 		for _, runner := range entry.Runners {
-			if wanted[strings.ToLower(runner.App)] {
+			if (len(apps) == 0 || wanted[strings.ToLower(runner.App)]) && gpu.Selects(runner.gpuName) {
 				runners = append(runners, runner)
 			}
 		}
@@ -266,7 +280,12 @@ func (f *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	published := f.currentPublication()
 	f.mu.Unlock()
 	entries := published.filterOrchestrators(query["orchestrator"])
-	body, err := json.Marshal(filterApps(entries, query["app"]))
+	// The signer and Node's own discovery match GPU names the same way.
+	var gpu *shared.GPUFilter
+	if names, ok := query["gpu"]; ok {
+		gpu = shared.NewGPUFilter(names)
+	}
+	body, err := json.Marshal(filterRunners(entries, query["app"], gpu))
 	if err != nil {
 		http.Error(w, "cannot encode discovery inventory", http.StatusInternalServerError)
 		return

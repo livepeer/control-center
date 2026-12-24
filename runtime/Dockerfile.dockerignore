@@ -12,6 +12,8 @@
 !runtime/config/traefik.yaml
 !runtime/manifests/flux/kustomization.yaml
 !runtime/manifests/gvisor-smoke.yaml
+!runtime/manifests/gpu-smoke.yaml
+!runtime/gvisor/nvidia-drivers.json
 
 !secrets/
 !secrets/*.go
