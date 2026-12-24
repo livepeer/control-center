@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import tarfile
 import tempfile
@@ -1014,6 +1015,7 @@ apply_flux() { echo controllers; }
 render_template() { :; }
 wait_traefik_release() { echo traefik; }
 gvisor_smoke_test() { echo smoke; }
+update_gpu_smoke_test() { echo gpu-smoke; }
 record_host_release() { echo receipt; echo verified > "$root/volumes/installed-software/host-release.json"; }
 install() { :; }
 atomic_binary() { :; }
@@ -1073,9 +1075,16 @@ upgrade_host_components "$root" "$fixture_node" v1.37.2+k3s1 "$image" "$repair_c
         result = self.shell(task, str(self.root), node, image, '{"items":[]}', '', 'ready')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines(), [
-            'gvisor', 'flux', 'controllers', 'traefik', 'smoke', 'runtime', 'receipt',
+            'gvisor', 'flux', 'controllers', 'traefik', 'smoke', 'gpu-smoke', 'runtime', 'receipt',
         ])
         self.assertTrue(receipt.exists())
+        # A superseded update must not test, and withdraw, the GPUs.
+        superseded = task.replace('gvisor_smoke_test() { echo smoke; }',
+                                  'gvisor_smoke_test() { echo smoke; require_current_host_plan() { die "host upgrade was superseded"; }; }')
+        self.assertNotEqual(superseded, task)
+        result = self.shell(superseded, str(self.root), node, image, '{"items":[]}', '', 'ready')
+        self.assertIn('host upgrade was superseded', result.stderr)
+        self.assertEqual(result.stdout.splitlines()[-1], 'smoke')
 
         # GPU machines get this release's CDI hook and GPU handler settings,
         # but only once a bootstrap run has added the handlers.
@@ -1089,7 +1098,7 @@ upgrade_host_components "$root" "$fixture_node" v1.37.2+k3s1 "$image" "$repair_c
         result = self.shell(task, str(self.root), node, image, '{"items":[]}', '', 'ready')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines(), [
-            'gvisor', 'cdi-hook', 'gpu-runtime', 'flux', 'controllers', 'traefik', 'smoke', 'runtime', 'receipt',
+            'gvisor', 'cdi-hook', 'gpu-runtime', 'flux', 'controllers', 'traefik', 'smoke', 'gpu-smoke', 'runtime', 'receipt',
         ])
         # An unreachable toolkit release keeps the installed hook and lets the update finish.
         failing = task.replace('install_nvidia_cdi_hook() { echo cdi-hook; }',
@@ -1097,7 +1106,7 @@ upgrade_host_components "$root" "$fixture_node" v1.37.2+k3s1 "$image" "$repair_c
         result = self.shell(failing, str(self.root), node, image, '{"items":[]}', '', 'ready')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines(), [
-            'gvisor', 'gpu-runtime', 'flux', 'controllers', 'traefik', 'smoke', 'runtime', 'receipt',
+            'gvisor', 'gpu-runtime', 'flux', 'controllers', 'traefik', 'smoke', 'gpu-smoke', 'runtime', 'receipt',
         ])
         self.assertIn('warning: kept the installed nvidia-cdi-hook', result.stderr)
         failing = task.replace('install_nvidia_cdi_hook() { echo cdi-hook; }',
@@ -1683,15 +1692,21 @@ write_host_configuration
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, 'rendered\n')
 
-    def test_gpu_smoke_test(self):
-        install = self.root / 'install'
-        (install / 'logs').mkdir(parents=True)
-        (install / 'state').mkdir()
-        features = install / 'volumes/installed-software/host-features.json'
-        features.parent.mkdir(parents=True)
-        image = 'nvcr.io/nvidia/k8s-device-plugin:v0.20.2@sha256:' + '7' * 64
-        listed = 'GPU 0: NVIDIA L4 (UUID: GPU-2dac94d7)'
-        commands = r"""INSTALL_DIR="$1"; GPU_REQUEST=1; GPU_STRICT=$STRICT
+    # A fake cluster for the GPU smoke test on the fake host in $HOST.
+    SMOKE_CLUSTER = r"""gpu_sys() { printf '%s' "$HOST/sys"; }
+# nvidia-smi must run outside the host update's Job.
+systemd-run() {
+  [[ "$*" == '--quiet --wait --collect --pipe -p RuntimeMaxSec=30 -p TimeoutStopSec=5 -- nvidia-smi '* ]] || return 9
+  while [[ $1 != -- ]]; do shift; done
+  shift
+  VIA_SYSTEMD=1 "$@"
+}
+nvidia-smi() {
+  [[ -n ${VIA_SYSTEMD:-} ]] || return 9
+  [[ "$*" == '--query-gpu=name,memory.total --format=csv,noheader,nounits' && $NVML != fail ]] || return 9
+  printf '%s\n' "$NVML"
+  return "$NVML_EXIT"
+}
 sleep() { SECONDS=$((SECONDS + $1)); }
 kube() {
   case "$*" in
@@ -1712,12 +1727,27 @@ kube() {
       else [[ $STATE != fail ]] && printf '%s' "$STATE"; fi ;;
     '-n livepeer-gpu get pods -l app=livepeer-gpu-device-plugin -o json') [[ $PLUGIN_PODS != fail ]] && printf '%s\n' "$PLUGIN_PODS" ;;
     '-n livepeer logs livepeer-gpu-smoke --limit-bytes=4096') [[ $LOGS != fail ]] && printf '%s\n' "$LOGS" ;;
+    'annotate nodes --all --overwrite livepeer.io/gpu-model'*) [[ $ANNOTATE != fail ]] && printf '%s\n' "$5" >> "$INSTALL_DIR/annotations" ;;
     '-n livepeer get events '*) printf 'Failed: container start failed\n' ;;
     *) echo "unexpected: kube $*" >&2; return 1 ;;
   esac
 }
-gpu_smoke_test
 """
+    SMOKE_PASSES = {'CLASSES': '1', 'GPUS': '1', 'PODS': '{"items":[]}', 'STATE': 'Succeeded ', 'MESSAGE': '', 'DELETE': '',
+                    'IMAGE_READ': '', 'APPLY': '', 'STATES': '', 'NODES': '', 'ANNOTATE': '', 'PLUGIN_PODS': '{"items":[]}',
+                    'IMAGE': 'nvcr.io/nvidia/k8s-device-plugin:v0.20.2@sha256:' + '7' * 64,
+                    'LOGS': 'GPU 0: NVIDIA L4 (UUID: GPU-2dac94d7)', 'NVML': 'NVIDIA L4, 23034',
+                    'NVML_EXIT': '0'}
+
+    def test_gpu_smoke_test(self):
+        install = self.root / 'install'
+        (install / 'logs').mkdir(parents=True)
+        (install / 'state').mkdir()
+        features = install / 'volumes/installed-software/host-features.json'
+        features.parent.mkdir(parents=True)
+        image, listed = self.SMOKE_PASSES['IMAGE'], self.SMOKE_PASSES['LOGS']
+        commands = 'INSTALL_DIR="$1"; GPU_REQUEST=1; GPU_STRICT=$STRICT\n' + self.SMOKE_CLUSTER + 'gpu_smoke_test\n'
+        self.env['HOST'] = str(self.host())
         gpu_pod = {'metadata': {'namespace': 'livepeer-apps', 'name': 'gpu-app'}, 'status': {'phase': 'Running'},
                    'spec': {'nodeName': 'host', 'containers': [{'resources': {'limits': {'nvidia.com/gpu': '1'}}}]}}
         # The scheduler found no room for it, so it holds no GPU.
@@ -1734,12 +1764,10 @@ gpu_smoke_test
             return json.dumps({'items': [{'status': {'containerStatuses': [{'restartCount': restarts, 'state': state}]}}]})
 
         def run(strict=False, request='1', **changes):
-            self.env.update({'CLASSES': '1', 'GPUS': '1', 'PODS': json.dumps({'items': [cpu_pod]}), 'IMAGE': image,
-                             'STATE': 'Succeeded ', 'LOGS': listed, 'STRICT': '1' if strict else '0', 'MESSAGE': '',
-                             'DELETE': '', 'IMAGE_READ': '', 'APPLY': '', 'STATES': '', 'NODES': '',
+            self.env.update({**self.SMOKE_PASSES, 'PODS': json.dumps({'items': [cpu_pod]}), 'STRICT': '1' if strict else '0',
                              'PLUGIN_PODS': plugin({'running': {'startedAt': '2026-12-22T11:05:39Z'}}), **changes})
             features.write_text(json.dumps({'recorded_at': '2026-12-22T00:00:00Z', 'features': {'telemetry': 1, 'gpu': 1}}))
-            for name in ('applied', 'logs/gpu-smoke.log'):
+            for name in ('applied', 'annotations', 'logs/gpu-smoke.log'):
                 (install / name).unlink(missing_ok=True)
             # As apply_gpu_choice saves it before the test.
             if request == '1':
@@ -1753,6 +1781,7 @@ gpu_smoke_test
                     applied.read_text() if applied.exists() else '')
 
         support = install / 'volumes/installed-software/gpu.json'
+        annotations = install / 'annotations'
 
         def gpu_support():
             record = json.loads(support.read_text())
@@ -1774,12 +1803,56 @@ gpu_smoke_test
         self.assertIn("runtimeClassName: 'gvisor-gpu-video'\n", applied)
         self.assertEqual(applied.count('tolerations: [{key: nvidia.com/gpu, operator: Exists, effect: NoSchedule}]'), 2)
         self.assertNotIn('@', applied.replace(image, ''))
+        # The node says which GPU the host has, without its UUID.
+        self.assertEqual(annotations.read_text(), 'livepeer.io/gpu-model={"name":"NVIDIA L4","memory_mib":23034}\n')
+        for listing, annotation in (
+                ('NVIDIA L4, 23034\nNVIDIA L4, 23034', '={"name":"NVIDIA L4","memory_mib":23034}'),
+                # Variants share a name, and some GPUs have no memory of their own.
+                ('NVIDIA GeForce RTX 3060, 12288\nNVIDIA GeForce RTX 3060, 8192', '={"name":"NVIDIA GeForce RTX 3060"}'),
+                ('NVIDIA GH200, 96GB, [N/A]', '={"name":"NVIDIA GH200, 96GB"}'),
+                # No name is right for every app on a mixed host.
+                ('NVIDIA A2, 15356\nNVIDIA A16, 15356', '-')):
+            result, log, offered, applied = run(True, NVML=listing)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(log.startswith('passed '), log)
+            self.assertEqual(annotations.read_text(), f'livepeer.io/gpu-model{annotation}\n')
+            self.assertEqual('are of different models' in result.stderr, annotation == '-')
+        # nvidia-smi can warn about a GPU that it lists.
+        run(NVML='NVIDIA L4, 23034\nWARNING: infoROM is corrupted at gpu 0000:00:03.0', NVML_EXIT='14')
+        self.assertEqual(annotations.read_text(), 'livepeer.io/gpu-model={"name":"NVIDIA L4","memory_mib":23034}\n')
+        # Apps holding every GPU do not keep an earlier model on the node.
+        result, log, offered, applied = run(PODS=json.dumps({'items': [gpu_pod]}), NVML='NVIDIA H100 80GB HBM3, 81559')
+        self.assertTrue(log.startswith('skipped '), log)
+        self.assertIn('NVIDIA H100 80GB HBM3', annotations.read_text())
+        # Only discovery needs the name.
+        for changes, warning in (({'ANNOTATE': 'fail'}, 'could not record the GPU model'),
+                                 ({'NVML': 'fail'}, 'nvidia-smi, run through systemd-run and D-Bus, did not name the GPUs'),
+                                 # Killed while it listed a second GPU.
+                                 ({'NVML_EXIT': '124'}, 'nvidia-smi, run through systemd-run and D-Bus, did not name the GPUs'),
+                                 ({'NVML': 'No devices were found'}, 'nvidia-smi, run through systemd-run and D-Bus, did not name the GPUs')):
+            result, log, offered, applied = run(True, **changes)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(log.startswith('passed '), log)
+            self.assertIn(f'warning: {warning}', result.stderr)
+            self.assertFalse(annotations.exists())
         result, log, offered, applied = run(PODS=json.dumps({'items': [unbound_pod, cpu_pod]}))
         self.assertTrue(log.startswith('passed '), log)
         # A Pod the kubelet rejected once is tried again.
         result, log, offered, applied = run(True, STATES='Failed UnexpectedAdmissionError ')
         self.assertTrue(log.startswith('passed '), (log, result.stderr))
         self.assertEqual(applied.count('runtimeClassName'), 3)
+        # So is one that failed once, also after rejections.
+        for states, pods in (('Failed ', 3), ('Failed UnexpectedAdmissionError ,Failed UnexpectedAdmissionError ,Failed ', 5)):
+            result, log, offered, applied = run(True, STATES=states)
+            self.assertTrue(log.startswith('passed '), (log, result.stderr))
+            self.assertEqual(applied.count('runtimeClassName'), pods)
+        # A second Pod that cannot run does not hide the failure of the first.
+        for second in ('Pending  Unschedulable', 'Failed UnexpectedAdmissionError '):
+            result, log, offered, applied = run(STATES='Failed ', STATE=second, LOGS='Failed to initialize NVML',
+                                                MESSAGE='0/1 nodes are available: 1 Insufficient nvidia.com/gpu.')
+            self.assertRegex(log, r'^failed \S+: nvidia-smi did not list a GPU under gvisor-gpu\n')
+            self.assertIn('Failed to initialize NVML', log)
+            self.assertEqual(offered, {'telemetry': 1})
         # Without GPU support, nothing runs.
         result, log, offered, applied = run(request='0', CLASSES='', IMAGE='')
         self.assertEqual((result.returncode, result.stderr, log, applied), (0, '', '', ''))
@@ -1897,6 +1970,107 @@ gpu_smoke_test
         status = self.shell('INSTALL_DIR="$1"; die() { :; }; managed_installation() { :; }; systemctl() { :; }; show_status',
                             str(install)).stdout
         self.assertRegex(status, r'Last GPU smoke test: failed \S+: nvidia-smi did not list a GPU under gvisor-gpu\n')
+
+    def test_host_updates_repeat_the_gpu_smoke_test(self):
+        install = self.root / 'install'
+        for directory in ('logs', 'state', 'volumes/installed-software', 'k3s/agent/etc/containerd'):
+            (install / directory).mkdir(parents=True)
+        features = install / 'volumes/installed-software/host-features.json'
+        support = install / 'volumes/installed-software/gpu.json'
+        config = install / 'k3s/agent/etc/containerd/config-v3.toml.tmpl'
+        choice = install / 'state/gpu'
+        earlier = 'passed 2026-12-22T00:00:00Z\n'
+        # A host update has only the files that the Runtime image packs for it.
+        packed = re.search(r'tar -cf /host-components\.tar -C runtime ((?:.*\\\n)*.*)', (PROJECT / 'Dockerfile').read_text()).group(1)
+        for name in packed.replace('\\\n', ' ').split():
+            (self.root / 'stage' / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(PROJECT / name, self.root / 'stage' / name)
+
+        def run(offered=True, handlers=True, saved=True, host=None, script='require_current_host_plan() { :; }',
+                stops=False, **changes):
+            self.env.update({**self.SMOKE_PASSES, 'HOST': str(self.host(**(host or {}))), **changes})
+            features.write_text(json.dumps({'recorded_at': '2026-12-22T00:00:00Z',
+                                            'features': {'telemetry': 1, **({'gpu': 1} if offered else {})}}))
+            config.write_text(".runtimes.runsc-gpu]\n" if handlers else '')
+            for path, content in ((choice, '1\n' if saved else ''), (install / 'logs/gpu-smoke.log', earlier)):
+                path.write_text(content)
+            for path in (support, install / 'applied', install / 'annotations'):
+                path.unlink(missing_ok=True)
+            # As the update runs it, in a shell that stops on errors.
+            result = self.shell('set -euo pipefail; INSTALL_DIR="$1" SCRIPT_DIR="$2"\n' + self.SMOKE_CLUSTER + script +
+                                '\nupdate_gpu_smoke_test; echo continued $SECONDS\n', str(install), str(self.root / 'stage'))
+            self.assertEqual(result.returncode, 1 if stops else 0, result.stderr)
+            self.assertRegex(result.stdout, r'^$' if stops else r'^continued \d+\n$')
+            self.assertNotIn('unexpected:', result.stderr)
+            return result, (install / 'logs/gpu-smoke.log').read_text(), json.loads(features.read_text())['features']
+
+        result, log, offered = run()
+        self.assertRegex(log, r'^passed 20\S+\ngvisor-gpu: GPU 0: NVIDIA L4 .*\ngvisor-gpu-video: GPU 0: NVIDIA L4 ')
+        self.assertNotIn('2026-12-22T00:00:00Z', log)
+        self.assertEqual(offered, {'telemetry': 1, 'gpu': 1})
+        self.assertEqual(json.loads(support.read_text())['smoke'], 'passed')
+        self.assertIn('"name":"NVIDIA L4"', (install / 'annotations').read_text())
+        # A GPU that no longer works withdraws the feature, and the update goes on.
+        for changes in ({'LOGS': 'No devices were found'}, {'STATE': 'Failed ', 'LOGS': 'Failed to initialize NVML'}):
+            result, log, offered = run(**changes)
+            self.assertRegex(log, r'^failed 20\S+: nvidia-smi did not list a GPU under gvisor-gpu\n')
+            self.assertEqual(offered, {'telemetry': 1})
+            record = json.loads(support.read_text())
+            self.assertEqual((record['state'], record['reason']), ('withdrawn', 'smoke_failed'))
+        # An update that was superseded during the test does not withdraw it, and
+        # neither does one that cannot tell. It stops, so its Job tests again.
+        result, log, offered = run(LOGS='No devices were found', stops=True,
+                                   script='require_current_host_plan() { die "host upgrade was superseded"; }')
+        self.assertIn('this host upgrade could not confirm that it is still current', result.stderr)
+        self.assertEqual((log, offered), (earlier, {'telemetry': 1, 'gpu': 1}))
+        self.assertFalse(support.exists())
+        # The new gVisor release does not support the driver, or Kubernetes has
+        # no GPU: Control Center notices both, and an operator can fix them
+        # without another run, so the host keeps offering GPUs.
+        for changes, reason in (
+                ({'host': {'version': '470.1.1'}}, r'gVisor release-\S+ does not support NVIDIA driver 470\.1\.1'),
+                ({'GPUS': '0'}, 'Kubernetes has no GPU to allocate'),
+                ({'NODES': 'fail'}, 'Kubernetes has no GPU to allocate')):
+            result, log, offered = run(**changes)
+            self.assertRegex(log, r'^skipped 20\S+: ' + reason + '\n$')
+            self.assertEqual(offered, {'telemetry': 1, 'gpu': 1})
+            self.assertFalse((install / 'applied').exists())
+            self.assertLess(int(result.stdout.split()[1]), 180)
+        # A driver without a readable version is left to the test.
+        result, log, offered = run(host={'version': ''})
+        self.assertTrue(log.startswith('passed '), log)
+        # Hosts that do not offer GPUs keep their last outcome.
+        for changes in ({'saved': False}, {'handlers': False}, {'offered': False}):
+            result, log, offered = run(**changes)
+            self.assertEqual((log, result.stderr), (earlier, ''), changes)
+            self.assertFalse((install / 'applied').exists() or (install / 'annotations').exists())
+        # An error in the test itself does not stop the update either.
+        result, log, offered = run(script='gpu_smoke_record() { false; echo unreachable; }')
+        self.assertIn('warning: the GPU smoke test stopped before it could record its outcome', result.stderr)
+
+    @unittest.skipUnless(shutil.which('flock'), 'flock takes the installation lock')
+    def test_a_hung_nvidia_smi_does_not_hold_up_a_run(self):
+        # Not even SIGKILL ends a process that hangs in the driver, so nothing
+        # may wait for it, and it must not keep the installation lock.
+        lock, pid = self.root / 'lock', self.root / 'pid'
+        started = time.monotonic()
+        result = self.shell('''set -euo pipefail
+GPU_LIST_WAIT=1
+systemd-run() { sh -c 'echo $$ > "$1"; exec sleep 60' sh "$PID"; }
+kube() { echo annotated; }
+exec 9>>"$LOCK"
+flock -n 9
+record_gpu_model
+echo continued
+'''.replace('$PID', str(pid)).replace('$LOCK', str(lock)))
+        try:
+            self.assertEqual((result.returncode, result.stdout), (0, 'continued\n'), result.stderr)
+            self.assertIn('warning: nvidia-smi, run through systemd-run and D-Bus, did not name the GPUs', result.stderr)
+            self.assertLess(time.monotonic() - started, 20)
+            os.kill(int(pid.read_text()), 0)
+            self.assertEqual(subprocess.run(['flock', '-n', str(lock), 'true']).returncode, 0)
+        finally:
+            os.kill(int(pid.read_text()), signal.SIGKILL)
 
     def test_gpu_flags_do_not_combine_with_credential_transitions(self):
         for transition in ('--refresh-credentials', '--reenroll'):

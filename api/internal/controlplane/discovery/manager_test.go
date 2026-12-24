@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -186,6 +187,68 @@ func TestFleetFiltersByOrchestratorAndApp(t *testing.T) {
 		if want := "[" + tc.groups + "]\n"; w.Code != http.StatusOK || w.Body.String() != want {
 			t.Errorf("query %q: got %d %s, want 200 %s", tc.query, w.Code, w.Body.String(), want)
 		}
+	}
+}
+
+func TestFleetFiltersByGPU(t *testing.T) {
+	source := testSource("one", "https://source-one.example")
+	f, _ := testFleet(t, &simulatedDiscoveryBackend{sources: []Source{source}})
+	runner := func(app, gpu string) string {
+		record := strings.NewReplacer(`"app":"test"`, `"app":"`+app+`"`, "/apps/a/", "/apps/"+app+"/", `"gpu":{"name":"H100"}`, gpu).Replace(discoveryTestRecord)
+		return strings.Replace(record, ",,", ",", 1)
+	}
+	l4 := runner("l4", `"gpu":{"name":"NVIDIA L4","vram_mb":23034}`)
+	h100 := runner("h100", `"gpu":{"name":"NVIDIA H100 80GB HBM3","vram_mb":81559}`)
+	other := runner("other", `"gpu":{"name":"NVIDIA L4","vram_mb":23034}`)
+	cpu := runner("cpu", "")
+	// These have no usable name, and stay listed as they are.
+	index, odd := runner("index", `"gpu":0`), runner("odd", `"gpu":{"name":["NVIDIA L4"]}`)
+	all := []string{l4, h100, other, cpu, index, odd}
+	f.transport.base = discoveryRoundTripFunc(func(*http.Request) (*http.Response, error) {
+		body := fmt.Sprintf(`[{"address":%q,"runners":[%s]}]`, source.ServiceURL, strings.Join(all, ","))
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	reconcileFleet(t, f)
+	f.collector.Refresh(t.Context(), false)
+	for _, tc := range []struct {
+		query string
+		want  []string
+	}{
+		{"", all},
+		{"gpu=L4", []string{l4, other}},
+		{"gpu=nvidia+l4", []string{l4, other}},
+		{"gpu=H100&gpu=L4", []string{l4, h100, other}},
+		{"gpu=h100+80gb", []string{h100}},
+		{"gpu=L40S", nil},
+		{"gpu=", []string{cpu, index, odd}},
+		{"gpu=L4&app=OTHER", []string{other}},
+		{"gpu=L4&app=h100", nil},
+		{"app=l4", []string{l4}},
+	} {
+		w := httptest.NewRecorder()
+		f.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/discovery?"+tc.query, nil))
+		var got []struct {
+			Runners []json.RawMessage `json:"runners"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusOK || len(got) != min(1, len(tc.want)) {
+			t.Fatalf("query %q: %d %s", tc.query, w.Code, w.Body)
+		}
+		runners := []string{}
+		for _, entry := range got {
+			for _, r := range entry.Runners {
+				runners = append(runners, string(r))
+			}
+		}
+		slices.Sort(runners)
+		want := slices.Sorted(slices.Values(tc.want))
+		if !slices.Equal(runners, want) {
+			t.Errorf("query %q: got %v, want %v", tc.query, runners, want)
+		}
+	}
+	w := httptest.NewRecorder()
+	f.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/discovery?gpu=%ZZ", nil))
+	if w.Code != http.StatusBadRequest {
+		t.Errorf("malformed filter: got %d", w.Code)
 	}
 }
 

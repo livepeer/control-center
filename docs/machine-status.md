@@ -97,7 +97,7 @@ usable, and the driver is supported; see
 | GPU support is off, or the host's bootstrap does not report it | The host administrator has not turned GPU support on with `--gpu`, or the host's bootstrap is too old to report it. |
 | The host's GPU record says it offers GPUs, but its host features do not include them | Runtime could not read the host feature record, or an older bootstrap stopped offering GPUs without updating the GPU record. Control Center does not deliver GPU workloads; rerunning bootstrap writes both again. |
 | The host stopped offering GPUs because its GPU check failed | A bootstrap run's GPU check failed; the host's bootstrap log says why. |
-| The host stopped offering GPUs because its GPU smoke test failed | It stays off until a run with `--gpu` passes the test; `logs/gpu-smoke.log` on the host says why. |
+| The host stopped offering GPUs because its GPU smoke test failed | The test runs with bootstrap and with each host update, such as to a new gVisor release. It stays off until a run with `--gpu` passes the test; `logs/gpu-smoke.log` on the host says why. |
 | No GPU uses the NVIDIA driver | The kernel module is not loaded, or the GPUs are bound to another driver such as `vfio-pci`. The GPU workloads stay delivered, because on some hosts the device plugin is what loads the module. |
 | The host offers GPUs, but its report lists none | Such as after a GPU fell off the bus; the GPU workloads stay delivered. |
 | The GPU inventory could not be read | The host offers GPUs, but this report's inventory failed, so the status is unverified; the GPU workloads stay delivered. |
@@ -107,13 +107,14 @@ usable, and the driver is supported; see
 Machines being removed show no GPU status. Like the inventory, the line says
 when the report is stale or its clock uncertain.
 
-**Last GPU smoke test** is the outcome of bootstrap's last GPU smoke test and
-when it ran: passed, failed, or did not run (skipped). It is a past check by
-the host, not proof that the GPUs work now.
+**Last GPU smoke test** is the outcome of the last GPU smoke test, by bootstrap
+or a host update, and when it ran: passed, failed, or did not run (skipped). It
+is a past check by the host, not proof that the GPUs work now.
 
 The host administrator controls these files, so the inventory is the machine's
 claim, not a measurement. The driver names the model from its own table, which
-can differ from the name NVML and `nvidia-smi` print.
+can differ from the name NVML and `nvidia-smi` print. Discovery lists
+[GPU apps](app-registry.md#gpu-apps) under the latter.
 
 ## Diagnose failures
 

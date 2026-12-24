@@ -349,7 +349,7 @@ func TestNativeNodeSharedAppsAndOwnedDrain(t *testing.T) {
 		definition.Apps[n] = schema.App{Name: fmt.Sprintf("app-%d", n), Path: fmt.Sprintf("/app/%d", n), Capacity: 2, Price: definition.Price}
 	}
 	i := &Instance{ID: "shared", Definition: definition, PodUID: "pod"}
-	entries, err := AppRegistrations(i, false)
+	entries, err := AppRegistrations(i, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

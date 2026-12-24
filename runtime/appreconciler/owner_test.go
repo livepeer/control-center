@@ -185,7 +185,7 @@ func TestNativeOwnerAdvertisesDefinitionOpenAPIURL(t *testing.T) {
 		{ID: "shared", AppID: "shared", Name: "shared", Definition: shared},
 		{ID: "omitted", AppID: "omitted", Name: "omitted", Definition: definition},
 	} {
-		entries, err := AppRegistrations(&instance, true)
+		entries, err := AppRegistrations(&instance, true, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

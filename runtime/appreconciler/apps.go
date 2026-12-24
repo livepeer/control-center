@@ -44,7 +44,8 @@ func retainedRegistrations(instances map[string]*Instance) int {
 }
 
 // One workload allocation, multiple independent Node discovery registrations.
-func AppRegistrations(i *Instance, ready bool) ([]Registration, error) {
+// gpu is the machine's GPU model, which only apps that use GPUs advertise.
+func AppRegistrations(i *Instance, ready bool, gpu *runner.GPU) ([]Registration, error) {
 	if contract.ReservedProxyID(i.AppID) {
 		return nil, errors.New("reserved_app_identity")
 	}
@@ -57,13 +58,16 @@ func AppRegistrations(i *Instance, ready bool) ([]Registration, error) {
 	if ready && i.WithdrawalID == "" {
 		status = "ready"
 	}
+	if d.Resources.GPU == nil {
+		gpu = nil
+	}
 	entries := make([]Registration, len(apps))
 	for n, app := range apps {
 		price, err := runner.NewPriceInfo(app.Price.Amount, app.Price.Currency, app.Price.Unit)
 		if err != nil {
 			return nil, err
 		}
-		options := runner.AppOptions{ID: appID(i, n), App: app.Name, Version: d.AppVersion, RunnerURL: privateURL(i.Name, d.HTTP.Port) + app.Path, OpenAPIURL: d.OpenAPIURL, Mode: d.Runner.Mode, PriceInfo: price, Capacity: app.Capacity, Status: status, Proxy: true}
+		options := runner.AppOptions{ID: appID(i, n), App: app.Name, Version: d.AppVersion, RunnerURL: privateURL(i.Name, d.HTTP.Port) + app.Path, OpenAPIURL: d.OpenAPIURL, Mode: d.Runner.Mode, PriceInfo: price, Capacity: app.Capacity, Status: status, Proxy: true, GPU: gpu}
 		entries[n] = Registration{InstanceID: i.ID, AppIndex: n, Registered: i.AppID != "", WithdrawalID: i.WithdrawalID, WithdrawnAt: i.WithdrawnAt, PodUID: i.PodUID, Options: options}
 	}
 	return entries, nil

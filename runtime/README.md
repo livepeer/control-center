@@ -180,7 +180,8 @@ Retain the installation root until deciding how to handle data and backups.
 ## GPU support
 
 The host administrator can prepare a host's NVIDIA GPUs for apps by turning GPU
-support on. Control Center does not assign GPU apps yet; see #206.
+support on. Control Center then assigns apps that use GPUs to it; see
+[GPU capacity](../docs/app-registry.md#gpu-capacity).
 
 Apps run in gVisor, whose GPU support accepts only the NVIDIA driver versions
 listed for its release in
@@ -190,8 +191,11 @@ example:
 
 ```sh
 sudo ubuntu-drivers install --gpgpu nvidia:580-server
-sudo apt-get install -y nvidia-utils-580-server libnvidia-encode-580-server libnvidia-decode-580-server
+sudo apt-get install -y nvidia-utils-580-server libnvidia-encode-580-server libnvidia-decode-580-server dbus
 ```
+
+`dbus`, which only minimal installations lack, lets the installer run
+`nvidia-smi` through systemd to read the GPU's name for discovery.
 
 Hold the driver's packages, including its kernel module packages, so that
 unattended upgrades do not change the driver: list them with
@@ -284,6 +288,17 @@ Rerun bootstrap later to run it. A failed test withdraws the `gpu` feature;
 a run that checks strictly then stops, and other runs warn. CPU apps keep
 running either way. After a failure, plain reruns no longer offer GPUs; rerun
 with `--gpu` once the cause is fixed.
+
+Host updates repeat the test while apps are stopped, since they can replace
+gVisor, and finish whatever its outcome. They skip it when the new gVisor
+release does not support the driver, or when Kubernetes has no GPU to allocate
+after 2 minutes.
+
+Bootstrap and host updates also record the GPU's name and memory, as the host's
+`nvidia-smi` prints them, in the node annotation `livepeer.io/gpu-model`, from
+which discovery lists GPU apps. A host with several GPU models gets none. After
+replacing the GPUs with another model, rerun bootstrap; until then discovery
+lists the old one.
 
 Bootstrap records whether GPU support is off, offered or withdrawn, why it was
 withdrawn, and the last smoke test in `volumes/installed-software/gpu.json`,

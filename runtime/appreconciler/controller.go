@@ -17,6 +17,7 @@ import (
 	"github.com/livepeer/control-center/runtime/contract"
 	"github.com/livepeer/control-center/runtime/transport"
 	"github.com/livepeer/control-center/schema"
+	runner "github.com/livepeer/golang-runner"
 )
 
 type proof struct {
@@ -41,6 +42,10 @@ type Controller struct {
 	fault        string
 	recoverOwner bool
 	settled      bool // Owned by the reconciliation loop.
+	// gpu is the GPU model of the last node read, for safety. It is not saved:
+	// a Runtime that restarts during a Kubernetes outage lists no GPU until the
+	// outage ends. Owned by the reconciliation loop.
+	gpu *runner.GPU
 }
 
 func (c *Controller) now() time.Time {
@@ -240,6 +245,7 @@ func (c *Controller) Tick(ctx context.Context) error {
 	if err != nil {
 		return errors.Join(err, c.safety(ctx, probeCtx))
 	}
+	c.gpu = view.GPU
 	if before.InputDigest == "" && (view.Artifact != "" || len(view.Pods) != 0 || len(view.Services) != 0) {
 		return ErrStateLost
 	}
@@ -911,7 +917,7 @@ func (c *Controller) syncOwner(ctx context.Context, s State, ready map[string]bo
 	for _, id := range instanceIDs(&s) {
 		i := s.Instances[id]
 		live = live || i.Phase != "removed" || !i.RegistrationGone
-		registrations, err := AppRegistrations(i, false)
+		registrations, err := AppRegistrations(i, false, view.GPU)
 		if err != nil {
 			return err
 		}
@@ -1004,7 +1010,7 @@ func (c *Controller) retireOwner(ctx context.Context, s State) error {
 // publication, cleanup proof or new registrations are inferred from cached state.
 func (c *Controller) safety(ctx, probeCtx context.Context) error {
 	s := c.Journal.View()
-	view := View{Pods: map[string]Pod{}, Endpoints: map[string]map[string]bool{}}
+	view := View{Pods: map[string]Pod{}, Endpoints: map[string]map[string]bool{}, GPU: c.gpu}
 	for _, i := range s.Instances {
 		if i.AppID == "" || i.PodUID == "" || i.Phase == "removed" {
 			continue

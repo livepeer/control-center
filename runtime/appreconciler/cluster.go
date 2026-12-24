@@ -11,6 +11,7 @@ import (
 
 	"github.com/livepeer/control-center/runtime/appbundle"
 	"github.com/livepeer/control-center/runtime/transport"
+	runner "github.com/livepeer/golang-runner"
 )
 
 type Pod struct {
@@ -31,6 +32,9 @@ type View struct {
 	Budget    Resources
 	// BudgetKnown is set once Budget was read from the node.
 	BudgetKnown bool
+	// GPU describes the machine's GPU model for discovery, or is nil when the
+	// node does not name one.
+	GPU *runner.GPU
 }
 type Cluster interface {
 	Read(context.Context) (View, error)
@@ -48,6 +52,9 @@ func (k Kubernetes) Read(ctx context.Context) (View, error) {
 	v := View{Pods: map[string]Pod{}, Services: map[string]bool{}, Endpoints: map[string]map[string]bool{}, Inventory: map[string]bool{}}
 	var nodes struct {
 		Items []struct {
+			Metadata struct {
+				Annotations map[string]string `json:"annotations"`
+			} `json:"metadata"`
 			Status struct {
 				Allocatable map[string]string `json:"allocatable"`
 			} `json:"status"`
@@ -81,6 +88,7 @@ func (k Kubernetes) Read(ctx context.Context) (View, error) {
 	v.Budget.Memory -= 1 << 30
 	v.Budget.Storage -= 1 << 30
 	v.BudgetKnown = true
+	v.GPU = nodeGPU(nodes.Items[0].Metadata.Annotations)
 	var pods struct {
 		Items []struct {
 			Metadata struct {

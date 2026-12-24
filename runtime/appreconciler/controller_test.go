@@ -992,7 +992,7 @@ func TestAppRemovalRequiresCompleteNodeAbsence(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	tracked, err := AppRegistrations(i, false)
+	tracked, err := AppRegistrations(i, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
