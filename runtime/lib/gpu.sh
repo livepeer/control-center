@@ -581,7 +581,7 @@ record_gpu_model() {
       if map(.name) | unique | length > 1 then empty
       else {name: .[0].name} + (if ($memory | length) == 1 and ($memory[0] | test("^[1-9]"))
         then {memory_mib: ($memory[0] | tonumber)} else {} end) end' <<< "$listed" 2>/dev/null); then
-    log 'warning: nvidia-smi did not name the GPUs, so discovery may not name them or may name earlier ones'
+    log 'warning: nvidia-smi, run through systemd-run and D-Bus, did not name the GPUs, so discovery may not name them or may name earlier ones'
     return 0
   fi
   if [[ -n $model ]]; then

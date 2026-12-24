@@ -1826,10 +1826,10 @@ kube() {
         self.assertIn('NVIDIA H100 80GB HBM3', annotations.read_text())
         # Only discovery needs the name.
         for changes, warning in (({'ANNOTATE': 'fail'}, 'could not record the GPU model'),
-                                 ({'NVML': 'fail'}, 'nvidia-smi did not name the GPUs'),
+                                 ({'NVML': 'fail'}, 'nvidia-smi, run through systemd-run and D-Bus, did not name the GPUs'),
                                  # Killed while it listed a second GPU.
-                                 ({'NVML_EXIT': '124'}, 'nvidia-smi did not name the GPUs'),
-                                 ({'NVML': 'No devices were found'}, 'nvidia-smi did not name the GPUs')):
+                                 ({'NVML_EXIT': '124'}, 'nvidia-smi, run through systemd-run and D-Bus, did not name the GPUs'),
+                                 ({'NVML': 'No devices were found'}, 'nvidia-smi, run through systemd-run and D-Bus, did not name the GPUs')):
             result, log, offered, applied = run(True, **changes)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertTrue(log.startswith('passed '), log)
@@ -2056,7 +2056,7 @@ echo continued
 '''.replace('$PID', str(pid)).replace('$LOCK', str(lock)))
         try:
             self.assertEqual((result.returncode, result.stdout), (0, 'continued\n'), result.stderr)
-            self.assertIn('warning: nvidia-smi did not name the GPUs', result.stderr)
+            self.assertIn('warning: nvidia-smi, run through systemd-run and D-Bus, did not name the GPUs', result.stderr)
             self.assertLess(time.monotonic() - started, 20)
             os.kill(int(pid.read_text()), 0)
             self.assertEqual(subprocess.run(['flock', '-n', str(lock), 'true']).returncode, 0)

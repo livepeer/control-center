@@ -180,7 +180,8 @@ Retain the installation root until deciding how to handle data and backups.
 ## GPU support
 
 The host administrator can prepare a host's NVIDIA GPUs for apps by turning GPU
-support on. Control Center does not assign GPU apps yet; see #206.
+support on. Control Center then assigns apps that use GPUs to it; see
+[GPU capacity](../docs/app-registry.md#gpu-capacity).
 
 Apps run in gVisor, whose GPU support accepts only the NVIDIA driver versions
 listed for its release in
@@ -190,8 +191,11 @@ example:
 
 ```sh
 sudo ubuntu-drivers install --gpgpu nvidia:580-server
-sudo apt-get install -y nvidia-utils-580-server libnvidia-encode-580-server libnvidia-decode-580-server
+sudo apt-get install -y nvidia-utils-580-server libnvidia-encode-580-server libnvidia-decode-580-server dbus
 ```
+
+`dbus`, which only minimal installations lack, lets the installer run
+`nvidia-smi` through systemd to read the GPU's name for discovery.
 
 Hold the driver's packages, including its kernel module packages, so that
 unattended upgrades do not change the driver: list them with
