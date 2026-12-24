@@ -79,7 +79,8 @@ if mode in ("write", "read", "hold"):
             nonzero += CHUNK - data.count(0)
         return marked, nonzero
 
-    print("fresh allocation: bytes equal to 0xA5 = %d, nonzero = %d" % scan())
+    if mode != "hold":  # it takes a while, and the neighbour waits for this GPU to be in use
+        print("fresh allocation: bytes equal to 0xA5 = %d, nonzero = %d" % scan())
     if mode in ("write", "hold"):
         check(cuda.cuMemsetD8_v2(ptr, ctypes.c_ubyte(0xA5), ctypes.c_size_t(size)), "cuMemsetD8")
         check(cuda.cuCtxSynchronize(), "cuCtxSynchronize")

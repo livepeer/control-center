@@ -45,14 +45,15 @@ ffmpeg -hide_banner -loglevel error -hwaccel cuda -hwaccel_output_format cuda -i
 echo "NVDEC h264 -> NVENC hevc transcode ok: $(stat -c %s transcode.mp4) bytes"
 ffprobe -v error -show_entries stream=codec_name,width,height,nb_frames -of compact transcode.mp4
 """
-# Each encode reads its 20 s input in real time (-re), so the sessions overlap;
+# Each encode reads its 20 s input in real time (-re), so the sessions overlap,
+# and a refused one leaves no times behind;
 # the test also checks that the last one started well before the first ended.
 SESSIONS = r"""cd /tmp
 n=@SESSIONS@; pids=""; i=0
 while [ $i -lt $n ]; do
   (date +%s.%N > start.$i
    ffmpeg -hide_banner -loglevel error -re -f lavfi -i testsrc2=size=1280x720:rate=30 -t 20 -c:v h264_nvenc -f null - 2>err.$i
-   status=$?; date +%s.%N > end.$i; exit $status) & pids="$pids $!"
+   status=$?; if [ $status -eq 0 ]; then date +%s.%N > end.$i; else rm start.$i; fi; exit $status) & pids="$pids $!"
   i=$((i+1))
 done
 ok=0; for p in $pids; do wait $p && ok=$((ok+1)); done
@@ -83,16 +84,19 @@ TESTS = {
     "gpu-on-gvisor": (PYTHON, probe(), "gvisor", 1, None, None),
     "memory-write": (PYTHON, probe("write"), "gvisor-gpu", 1, None, None),
     "memory-read": (PYTHON, probe("read"), "gvisor-gpu", 1, None, None),
-    "transcode": (FFMPEG, ["sh", "-c", TRANSCODE], "gvisor-gpu", 1, VIDEO, None),
-    "nvenc-without-video": (FFMPEG, ["sh", "-c", SHORT_ENCODE], "gvisor-gpu", 1,
+    # Runtime's gvisor-gpu-video class allows NVENC and NVDEC, and gvisor-gpu does
+    # not, whatever the container asks for.
+    "transcode": (FFMPEG, ["sh", "-c", TRANSCODE], "gvisor-gpu-video", 1, VIDEO, None),
+    "nvenc-without-video": (FFMPEG, ["sh", "-c", SHORT_ENCODE], "gvisor-gpu-video", 1,
                             {"NVIDIA_VISIBLE_DEVICES": "void", "NVIDIA_DRIVER_CAPABILITIES": "compute,utility"}, None),
     "graphics-request": (PYTHON, probe(), "gvisor-gpu", 1, {"NVIDIA_DRIVER_CAPABILITIES": "compute,utility,graphics"}, None),
-    "nvenc-sessions": (FFMPEG, sessions(12), "gvisor-gpu", 1, VIDEO, None),
+    "nvenc-on-compute-class": (FFMPEG, ["sh", "-c", "if %s; then exit 1; fi; echo refused as expected" % SHORT_ENCODE], "gvisor-gpu", 1, VIDEO, None),
+    "nvenc-sessions": (FFMPEG, sessions(12), "gvisor-gpu-video", 1, VIDEO, None),
     # GeForce cards allow 12 sessions on the whole machine: 12 of 16 succeed
     # there, and all 16 on a datacenter card.
-    "nvenc-limit": (FFMPEG, sessions(16), "gvisor-gpu", 1, VIDEO, None),
+    "nvenc-limit": (FFMPEG, sessions(16), "gvisor-gpu-video", 1, VIDEO, None),
     # Without a second GPU, blind still tests the driver's rule. With one, start
-    # hold and reach together: reach must be refused the GPU that hold has.
+    # reach once hold logs "holding the GPU": it must be refused that GPU.
     "blind": (PYTHON, ["python3", "-c", REACH, "blind"], "gvisor-gpu", 1, VOID, None),
     "blind-video": (PYTHON, ["python3", "-c", REACH, "blind"], "gvisor-gpu-video", 1, VOID, None),
     "hold": (PYTHON, probe("hold"), "gvisor-gpu", 1, VOID, None),

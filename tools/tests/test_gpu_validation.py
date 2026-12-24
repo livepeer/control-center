@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -24,8 +25,8 @@ class Driver:
     """The driver's side of gpureach.py: GPUs by device file number, and which of
     those files the process holds open. A leaky driver ignores the latter."""
 
-    def __init__(self, reach, gpus, leaky=False, broken=()):
-        self.reach, self.gpus, self.leaky, self.broken = reach, gpus, leaky, broken
+    def __init__(self, reach, gpus, leaky=False, broken=(), status=0x1B):
+        self.reach, self.gpus, self.leaky, self.broken, self.status = reach, gpus, leaky, broken, status
         self.files, self.next = {}, 10
         self.requests = []
 
@@ -57,7 +58,7 @@ class Driver:
         elif number == reach.RM_ALLOC and value.cls == reach.DEVICE:
             minor = reach.Device.from_address(value.params).device - 7
             held = f'/dev/nvidia{minor}' in self.files.values()
-            value.status = 0 if minor not in self.broken and (held or self.leaky) else 0x1B
+            value.status = 0 if minor not in self.broken and (held or self.leaky) else self.status
         else:
             raise AssertionError(number)
 
@@ -98,7 +99,17 @@ class GPUReach(unittest.TestCase):
     def test_a_container_that_cannot_use_its_own_gpu_proves_nothing(self):
         status, out = self.run_test('reach', broken=(0,))
         self.assertEqual(status, 2, out)
-        self.assertIn('INCONCLUSIVE: the container cannot use its own GPU', out)
+        self.assertIn('INCONCLUSIVE: the container cannot use a GPU of its own', out)
+        # Such as after a device plugin fault: every refusal would look right.
+        status, out = self.run_test('reach', own=())
+        self.assertEqual(status, 2, out)
+
+    def test_other_errors_are_no_refusal(self):
+        for mode in ('reach', 'blind'):
+            status, out = self.run_test(mode, status=0x1F)
+            self.assertEqual(status, 2, out)
+            self.assertIn('GPU 1: failed (use: driver status 0x1f)\n', out)
+            self.assertIn('INCONCLUSIVE: failed for another reason than permission', out)
 
     def test_no_driver(self):
         reach = load('gpureach')
@@ -106,8 +117,33 @@ class GPUReach(unittest.TestCase):
                 mock.patch.object(reach.os, 'open', side_effect=FileNotFoundError(2, 'No such file or directory')):
             self.assertEqual(reach.main('reach'), 3)
 
+    def test_own_device_file_that_cannot_be_opened(self):
+        reach = load('gpureach')
+        with mock.patch.object(reach.glob, 'glob', return_value=['/dev/nvidia0']), contextlib.redirect_stdout(io.StringIO()) as out, \
+                mock.patch.object(reach.os, 'open', side_effect=OSError(6, 'No such device or address')):
+            self.assertEqual(reach.main('reach'), 3)
+        self.assertIn('cannot ask the driver: [Errno 6]', out.getvalue())
+
 
 class TestPods(unittest.TestCase):
+    def test_the_session_limit(self):
+        # Time runs 20 times faster, so a 20 s encode takes a second.
+        pods = load('test-pods')
+        for allowed, passes in ((12, True), (16, True), (11, False)):
+            with self.subTest(allowed=allowed), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                for name, script in (('date', "/usr/bin/env -i /bin/date +%s%N | awk '{printf \"%.3f\\n\", $1 / 5e7}'"),
+                                     ('ffmpeg', f'for n in $(seq {allowed}); do mkdir "{root}/session.$n" 2>/dev/null && exec sleep 1; done\n'
+                                                'echo "OpenEncodeSessionEx failed: incompatible client key (21)" >&2; exit 1')):
+                    (root / name).write_text('#!/bin/sh\n' + script + '\n')
+                    (root / name).chmod(0o755)
+                (root / 'work').mkdir()
+                script = pods.TESTS['nvenc-limit'][1][2].replace('cd /tmp', f'cd {root}/work', 1)
+                result = subprocess.run(['sh', '-c', script], capture_output=True, text=True, env={'PATH': f'{root}:/usr/bin:/bin'})
+                self.assertIn(f'NVENC sessions succeeded: {allowed} of 16', result.stdout)
+                self.assertEqual(result.returncode == 0, passes, result.stdout + result.stderr)
+                self.assertEqual('incompatible client key' in result.stdout, allowed < 16)
+
     def test_every_test_makes_a_pod(self):
         names = list(load('test-pods').TESTS)
         result = subprocess.run([sys.executable, DIRECTORY / 'test-pods.py', 'pods', *names], capture_output=True, text=True, check=True)
@@ -123,7 +159,8 @@ class TestPods(unittest.TestCase):
                 subprocess.run(['sh', '-n', '-c', container['command'][2]], check=True)
                 self.assertNotIn('@SESSIONS@', container['command'][2])
         self.assertEqual(pods['two-gpus']['containers'][0]['resources'], {'limits': {'nvidia.com/gpu': '2'}})
-        self.assertEqual({pods[n]['runtimeClassName'] for n in ('reach-video', 'blind-video')}, {'gvisor-gpu-video'})
+        self.assertEqual({n for n, spec in pods.items() if spec['runtimeClassName'] == 'gvisor-gpu-video'},
+                         {'transcode', 'nvenc-without-video', 'nvenc-sessions', 'nvenc-limit', 'reach-video', 'blind-video'})
 
 
 if __name__ == '__main__':

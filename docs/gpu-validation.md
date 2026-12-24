@@ -243,13 +243,16 @@ Without it:
 - **Upstream report.** runsc's `void` handling under Kubernetes CDI could be
   reported to gVisor.
 
-These tests are ready for such machines. Run each group's Pods together:
+These tests are ready for such machines, for the runtime classes that Control
+Center delivers. Start Pods named together at once, except where it says so.
+The checks above ran NVENC on `gvisor-gpu`, which allowed `video` in that setup:
 
 | Machine | Tests | Expected |
 | --- | --- | --- |
 | Any GPU | `blind`, then `blind-video` | Every GPU refused |
-| Two GPUs | `hold reach`, then `hold reach-video` | `reach` uses its own GPU and is refused the other, while `hold` finds its GPU memory unchanged |
+| Two GPUs | `hold`; once it logs `holding the GPU`, `reach`, then `reach-video` | `reach` uses its own GPU and is refused the other, while `hold` finds its GPU memory unchanged |
 | Two GPUs | `memory-write probe`, then `memory-read memory-read` | Different UUIDs in the first two; no `0xA5` or nonzero byte in the last two |
 | Two GPUs | `two-gpus` | Two CUDA devices |
 | GeForce | `probe`, `vectoradd-void`, `memory-write`, `memory-read`, `transcode`, one at a time | As on the L4 |
+| Any GPU | `nvenc-on-compute-class` | The encode fails |
 | GeForce | `nvenc-limit` | 12 of 16 sessions succeed; on a datacenter card, all 16 |

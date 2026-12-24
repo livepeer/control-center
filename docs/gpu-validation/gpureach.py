@@ -7,9 +7,12 @@
 # gVisor the process is the sandbox, and nvproxy passes these requests on.
 #
 #   reach  opens the container's own GPU files first, as CUDA does. Only the GPUs
-#          behind them may then be usable.
+#          behind them may then be usable. Its own GPU shows that the requests work.
 #   blind  opens none of them. Then no GPU may be usable, which tests the
 #          driver's rule on a machine with a single GPU.
+#
+# Only the driver's answer that permission is missing counts as a refusal; any
+# other error says nothing about the rule.
 #
 # Exit status: 0 the rule held, 1 a GPU was usable that must not be, 2 the test
 # could not tell, 3 the driver could not be asked.
@@ -24,6 +27,7 @@ ROOT, DEVICE = 0x0, 0x80  # NV01_ROOT, NV01_DEVICE_0
 ATTACH_IDS, GET_ID_INFO = 0x215, 0x205  # NV0000_CTRL_CMD_GPU_*
 CARD_INFO, RM_CONTROL, RM_ALLOC = 200, 0x2A, 0x2B  # NV_ESC_*
 MAX_GPUS, NO_GPU = 32, 0xFFFFFFFF
+NO_PERMISSION = 0x1B  # NV_ERR_INSUFFICIENT_PERMISSIONS
 u8, u16, u32, u64 = c.c_uint8, c.c_uint16, c.c_uint32, c.c_uint64
 
 
@@ -46,8 +50,10 @@ IdInfo = struct("NV0000_CTRL_GPU_GET_ID_INFO_V2_PARAMS", ("gpu_id", u32), ("gpu_
                 ("subdevice", u32), ("sli", u32), ("board", u32), ("instance", u32), ("numa", c.c_int32))
 
 
-class Refused(Exception):
-    pass
+class Failed(Exception):
+    def __init__(self, what, status):
+        super().__init__("%s: driver status 0x%x" % (what, status))
+        self.refused = status == NO_PERMISSION
 
 
 def ioctl(fd, number, value):
@@ -57,7 +63,7 @@ def ioctl(fd, number, value):
 
 def checked(what, value):
     if value.status:
-        raise Refused("%s: driver status 0x%x" % (what, value.status))
+        raise Failed(what, value.status)
     return value
 
 
@@ -94,16 +100,18 @@ def use(gpu_id):
         os.close(fd)  # the driver frees the client with its file
 
 
-def verdict(mode, own, usable):
-    """What the usable GPUs mean, given those the container was handed."""
+def verdict(mode, own, results):
+    """What the result for each GPU means, given those the container was handed."""
     allowed = set() if mode == "blind" else own
-    beyond = sorted(set(usable) - allowed)
-    if [gpu for gpu in beyond if usable[gpu]]:
-        return 1, "FAILED: usable without their device file: %s" % [gpu for gpu in beyond if usable[gpu]]
-    if [gpu for gpu in allowed if not usable.get(gpu)]:
-        return 2, "INCONCLUSIVE: the container cannot use its own GPU, so a refusal says nothing"
+    beyond = sorted(set(results) - allowed)
+    if [gpu for gpu in beyond if results[gpu] == "usable"]:
+        return 1, "FAILED: usable without their device file: %s" % [gpu for gpu in beyond if results[gpu] == "usable"]
+    if mode == "reach" and (not own or [gpu for gpu in own if results.get(gpu) != "usable"]):
+        return 2, "INCONCLUSIVE: the container cannot use a GPU of its own, so a refusal says nothing"
     if not beyond:
         return 2, "INCONCLUSIVE: the driver lists no GPU beyond the container's own"
+    if [gpu for gpu in beyond if results[gpu] != "refused"]:
+        return 2, "INCONCLUSIVE: failed for another reason than permission: %s" % [gpu for gpu in beyond if results[gpu] != "refused"]
     return 0, "ok: refused %s" % beyond
 
 
@@ -112,28 +120,33 @@ def main(mode):
         sys.exit("choose reach or blind")
     own = {int(m[1]) for m in (re.fullmatch(r"/dev/nvidia(\d+)", path) for path in glob.glob("/dev/nvidia*")) if m}
     print("own device files:", sorted(own))
-    held = [os.open("/dev/nvidia%d" % gpu, os.O_RDWR) for gpu in sorted(own)] if mode == "reach" else []
+    held = []
     try:
+        if mode == "reach":
+            for gpu in sorted(own):
+                held.append(os.open("/dev/nvidia%d" % gpu, os.O_RDWR))
         fd = os.open("/dev/nvidiactl", os.O_RDWR)
         found = cards(fd)
         os.close(fd)
     except OSError as e:
         print("cannot ask the driver:", e)
+        for file in held:
+            os.close(file)
         return 3
     print("the driver lists:", {gpu: "%04x:%02x:%02x.%d" % (card.domain, card.bus, card.slot, card.function)
                                 for gpu, card in sorted(found.items())})
-    usable = {}
+    results = {}
     for gpu, card in sorted(found.items()):
+        detail = ""
         try:
             use(card.gpu_id)
-            usable[gpu] = True
-            print("GPU %d: usable" % gpu)
-        except (Refused, OSError) as e:
-            usable[gpu] = False
-            print("GPU %d: refused (%s)" % (gpu, e))
+            results[gpu] = "usable"
+        except (Failed, OSError) as e:
+            results[gpu], detail = "refused" if getattr(e, "refused", False) else "failed", " (%s)" % e
+        print("GPU %d: %s%s" % (gpu, results[gpu], detail))
     for file in held:
         os.close(file)
-    status, text = verdict(mode, own, usable)
+    status, text = verdict(mode, own, results)
     print(text)
     return status
 
