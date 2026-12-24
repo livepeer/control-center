@@ -53,9 +53,15 @@ spec:
         ports:
         - {name: metrics, containerPort: 9400, protocol: TCP}
         - {name: health, containerPort: 9402, protocol: TCP}
+        # As in NVIDIA's chart. The health port opens once DCGM has read the
+        # GPUs, which can take minutes on a machine with many.
+        startupProbe:
+          httpGet: {path: /healthz, port: health}
+          periodSeconds: 5
+          timeoutSeconds: 5
+          failureThreshold: 60
         livenessProbe:
           httpGet: {path: /healthz, port: health}
-          initialDelaySeconds: 45
           periodSeconds: 30
           timeoutSeconds: 5
         resources:

@@ -21,6 +21,12 @@ func telemetryDesired() Desired {
 		TelemetryEnabled: true, TelemetryCapable: true, TelemetryAppLogs: true}
 }
 
+type telemetryProbe struct {
+	HTTPGet          struct{ Path, Port string } `yaml:"httpGet"`
+	PeriodSeconds    int                         `yaml:"periodSeconds"`
+	FailureThreshold int                         `yaml:"failureThreshold"`
+}
+
 type telemetryContainer struct {
 	Name         string
 	Image        string
@@ -30,9 +36,8 @@ type telemetryContainer struct {
 		Name     string
 		ReadOnly bool `yaml:"readOnly"`
 	} `yaml:"volumeMounts"`
-	LivenessProbe struct {
-		HTTPGet struct{ Path, Port string } `yaml:"httpGet"`
-	} `yaml:"livenessProbe"`
+	StartupProbe    telemetryProbe `yaml:"startupProbe"`
+	LivenessProbe   telemetryProbe `yaml:"livenessProbe"`
 	SecurityContext struct {
 		Privileged               bool  `yaml:"privileged"`
 		RunAsUser                *int  `yaml:"runAsUser"`
@@ -304,6 +309,9 @@ func TestGPUMetricsOnlyOnGPUMachines(t *testing.T) {
 	ports := map[any]string{}
 	for _, p := range spec.Containers[0].Ports {
 		ports[p["name"]] = fmt.Sprintf(":%v", p["containerPort"])
+	}
+	if p := spec.Containers[0].StartupProbe; p.HTTPGet != spec.Containers[0].LivenessProbe.HTTPGet || p.PeriodSeconds*p.FailureThreshold < 300 {
+		t.Fatal("dcgm-exporter gets too little time to start", p)
 	}
 	if p := spec.Containers[0].LivenessProbe.HTTPGet; p.Path != "/healthz" || p.Port != "health" || ports["health"] != config.Server.ListenHealth ||
 		ports["metrics"] != config.Outputs.Prometheus.Listen || len(config.Metrics) != 1 || config.Metrics[0].File != "/etc/telemetry/gpu-counters.csv" ||
