@@ -550,6 +550,15 @@
           "refId": "A",
           "expr": "max by (gpu, modelName) (DCGM_FI_DEV_GPU_UTIL_RATIO{node_id=~\"$node_id\"})",
           "legendFormat": "GPU {{gpu}} · {{modelName}}"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "B",
+          "expr": "max by (gpu, modelName) (DCGM_FI_DEV_MEMORY_UTIL_RATIO{node_id=~\"$node_id\"})",
+          "legendFormat": "GPU {{gpu}} memory activity"
         }
       ],
       "gridPos": {
@@ -558,7 +567,8 @@
         "w": 8,
         "h": 8
       },
-      "id": 15
+      "id": 15,
+      "description": "Share of time that each GPU was working, and that its memory was read or written."
     },
     {
       "type": "timeseries",
@@ -679,10 +689,74 @@
       "gridPos": {
         "x": 0,
         "y": 41,
-        "w": 6,
+        "w": 8,
         "h": 8
       },
       "id": 18
+    },
+    {
+      "type": "timeseries",
+      "title": "Video encoder frame rate and delay",
+      "description": "Averages over the active encoder sessions, 0 without any.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "stacking": {
+              "mode": "none"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "B"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "max by (gpu) (livepeer_gpu_encoder_average_fps{node_id=~\"$node_id\"})",
+          "legendFormat": "GPU {{gpu}} frames per second"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "B",
+          "expr": "max by (gpu) (livepeer_gpu_encoder_average_latency_seconds{node_id=~\"$node_id\"})",
+          "legendFormat": "GPU {{gpu}} delay"
+        }
+      ],
+      "gridPos": {
+        "x": 8,
+        "y": 41,
+        "w": 8,
+        "h": 8
+      },
+      "id": 22
     },
     {
       "type": "timeseries",
@@ -714,9 +788,9 @@
         }
       ],
       "gridPos": {
-        "x": 6,
+        "x": 16,
         "y": 41,
-        "w": 6,
+        "w": 8,
         "h": 8
       },
       "id": 19
@@ -760,9 +834,9 @@
         }
       ],
       "gridPos": {
-        "x": 12,
-        "y": 41,
-        "w": 6,
+        "x": 0,
+        "y": 49,
+        "w": 12,
         "h": 8
       },
       "id": 20
@@ -813,15 +887,37 @@
           "refId": "C",
           "expr": "sum by (gpu) (increase(DCGM_FI_DEV_GPU_THERMAL_THROTTLE_SECONDS_TOTAL{node_id=~\"$node_id\"}[5m]) + increase(DCGM_FI_DEV_GPU_POWER_THROTTLE_SECONDS_TOTAL{node_id=~\"$node_id\"}[5m]))",
           "legendFormat": "GPU {{gpu}} seconds slowed by heat or power"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "D",
+          "expr": "max by (gpu) (DCGM_FI_DEV_ROW_REMAP_FAILED{node_id=~\"$node_id\"})",
+          "legendFormat": "GPU {{gpu}} memory repair failed (1 is yes)"
         }
       ],
       "gridPos": {
-        "x": 18,
-        "y": 41,
-        "w": 6,
+        "x": 12,
+        "y": 49,
+        "w": 12,
         "h": 8
       },
       "id": 21
+    },
+    {
+      "type": "row",
+      "title": "Logs",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 57,
+        "w": 24,
+        "h": 1
+      },
+      "id": 23,
+      "panels": []
     },
     {
       "type": "timeseries",
@@ -855,7 +951,7 @@
       ],
       "gridPos": {
         "x": 0,
-        "y": 49,
+        "y": 58,
         "w": 24,
         "h": 6
       },
@@ -888,7 +984,7 @@
       ],
       "gridPos": {
         "x": 0,
-        "y": 55,
+        "y": 64,
         "w": 24,
         "h": 14
       },

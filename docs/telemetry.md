@@ -120,7 +120,7 @@ Dashboards of Control Center's own components come from `deploy/grafana/admin-da
 
 | Dashboard | Contents |
 | --- | --- |
-| **Fleet overview** | Reporting machines, silent `>= 5m` (seen in `7d`), restarts, OOM kills, per-machine CPU/memory/disk/network |
+| **Fleet overview** | Reporting machines, silent `>= 5m` (seen in `7d`), restarts, OOM kills, per-machine CPU/memory/disk/network; GPU machines with their GPU model, use, memory, temperature and driver errors |
 | **Machine detail** | Host stats, per-Pod usage, restarts, Node app calls, ingress requests, GPUs, log volume, recent logs |
 | **Machine logs** | Logs filtered by machine, source, and regex |
 | **Apps and sessions** | Calls, failed calls and latency by orchestrator; Node app calls, failures, latency, load, sessions, runner requests, payments and runners by app and runner; the Node's runner and session events; a **Session ID** lookup |

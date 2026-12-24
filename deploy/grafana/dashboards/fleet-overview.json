@@ -426,6 +426,227 @@
         "h": 8
       },
       "id": 9
+    },
+    {
+      "type": "row",
+      "title": "GPUs",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 36,
+        "w": 24,
+        "h": 1
+      },
+      "id": 11,
+      "panels": []
+    },
+    {
+      "type": "table",
+      "title": "GPU machines",
+      "description": "Machines that report GPUs. Use is the average of a machine's GPUs. Driver errors are the XID errors that the NVIDIA driver reported.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "GPU use"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "GPU memory used"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Hottest GPU"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "celsius"
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "count by (node_id, orchestrator, modelName) (DCGM_FI_DEV_GPU_UTIL_RATIO{orchestrator=~\"$orchestrator\"})",
+          "instant": true,
+          "format": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "B",
+          "expr": "avg by (node_id, orchestrator, modelName) (DCGM_FI_DEV_GPU_UTIL_RATIO{orchestrator=~\"$orchestrator\"})",
+          "instant": true,
+          "format": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "C",
+          "expr": "sum by (node_id, orchestrator, modelName) (DCGM_FI_DEV_FB_USED_BYTES{orchestrator=~\"$orchestrator\"}) / sum by (node_id, orchestrator, modelName) (DCGM_FI_DEV_FB_CAPACITY_BYTES{orchestrator=~\"$orchestrator\"})",
+          "instant": true,
+          "format": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "D",
+          "expr": "max by (node_id, orchestrator, modelName) (DCGM_FI_DEV_GPU_TEMP_CELSIUS{orchestrator=~\"$orchestrator\"})",
+          "instant": true,
+          "format": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "E",
+          "expr": "sum by (node_id, orchestrator, modelName) (increase_pure(DCGM_EXP_XID_ERRORS_TOTAL{orchestrator=~\"$orchestrator\"}[24h]) or DCGM_FI_DEV_GPU_UTIL_RATIO{orchestrator=~\"$orchestrator\"} * 0)",
+          "instant": true,
+          "format": "table"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "merge"
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "renameByName": {
+              "modelName": "GPU model",
+              "Value #A": "GPUs",
+              "Value #B": "GPU use",
+              "Value #C": "GPU memory used",
+              "Value #D": "Hottest GPU",
+              "Value #E": "Driver errors (24h)"
+            }
+          }
+        }
+      ],
+      "gridPos": {
+        "x": 0,
+        "y": 37,
+        "w": 24,
+        "h": 8
+      },
+      "id": 12
+    },
+    {
+      "type": "timeseries",
+      "title": "GPU use",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "custom": {
+            "stacking": {
+              "mode": "none"
+            }
+          },
+          "min": 0,
+          "max": 1
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "avg by (node_id) (DCGM_FI_DEV_GPU_UTIL_RATIO{orchestrator=~\"$orchestrator\"})",
+          "legendFormat": "{{node_id}}"
+        }
+      ],
+      "gridPos": {
+        "x": 0,
+        "y": 45,
+        "w": 12,
+        "h": 8
+      },
+      "id": 13
+    },
+    {
+      "type": "timeseries",
+      "title": "GPU memory used",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "custom": {
+            "stacking": {
+              "mode": "none"
+            }
+          },
+          "min": 0,
+          "max": 1
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "sum by (node_id) (DCGM_FI_DEV_FB_USED_BYTES{orchestrator=~\"$orchestrator\"}) / sum by (node_id) (DCGM_FI_DEV_FB_CAPACITY_BYTES{orchestrator=~\"$orchestrator\"})",
+          "legendFormat": "{{node_id}}"
+        }
+      ],
+      "gridPos": {
+        "x": 12,
+        "y": 45,
+        "w": 12,
+        "h": 8
+      },
+      "id": 14
     }
   ]
 }
