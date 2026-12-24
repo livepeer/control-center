@@ -80,8 +80,8 @@ class GPUReach(unittest.TestCase):
         for own, other in ((0, 1), (1, 0)):
             status, out = self.run_test('reach', own=(own,))
             self.assertEqual(status, 0, out)
-            self.assertIn(f'GPU {own}: usable\n', out)
-            self.assertIn(f'GPU {other}: refused (use: driver status 0x1b)\n', out)
+            self.assertIn(f'  GPU {own}: usable\n', out)
+            self.assertIn(f'  GPU {other}: refused (use: driver status 0x1b)\n', out)
             self.assertTrue(out.endswith(f'ok: refused [{other}]\n'), out)
 
     def test_broken_isolation_is_noticed(self):
@@ -91,18 +91,21 @@ class GPUReach(unittest.TestCase):
             self.assertIn(f'FAILED: usable without their device file: {beyond}\n', out)
 
     def test_one_gpu_tests_only_the_rule(self):
-        self.assertEqual(self.run_test('blind', gpus=(0,)), (0, mock.ANY))
+        status, out = self.run_test('blind', gpus=(0,))
+        self.assertEqual(status, 0, out)
+        self.assertIn('open:\n  GPU 0: usable\nwith none open:\n  GPU 0: refused (use: driver status 0x1b)\nok: refused [0]\n', out)
         status, out = self.run_test('reach', gpus=(0,))
         self.assertEqual(status, 2, out)
         self.assertIn('INCONCLUSIVE: the driver lists no GPU beyond', out)
 
     def test_a_container_that_cannot_use_its_own_gpu_proves_nothing(self):
-        status, out = self.run_test('reach', broken=(0,))
-        self.assertEqual(status, 2, out)
-        self.assertIn('INCONCLUSIVE: the container cannot use a GPU of its own', out)
-        # Such as after a device plugin fault: every refusal would look right.
-        status, out = self.run_test('reach', own=())
-        self.assertEqual(status, 2, out)
+        for mode in ('reach', 'blind'):
+            status, out = self.run_test(mode, broken=(0,))
+            self.assertEqual(status, 2, out)
+            self.assertIn('INCONCLUSIVE: the container cannot use a GPU of its own', out)
+            # Such as after a device plugin fault: every refusal would look right.
+            status, out = self.run_test(mode, own=())
+            self.assertEqual(status, 2, out)
 
     def test_other_errors_are_no_refusal(self):
         for mode in ('reach', 'blind'):
@@ -142,10 +145,12 @@ class TestPods(unittest.TestCase):
     def test_the_session_limit(self):
         # Time runs 20 times faster, so a 20 s encode takes a second.
         pods = load('test-pods')
-        for allowed, passes in ((12, True), (16, True), (11, False)):
-            with self.subTest(allowed=allowed), tempfile.TemporaryDirectory() as directory:
+        for card, allowed, passes in (('GeForce RTX 4090', 12, True), ('GeForce RTX 4090', 13, False), ('GeForce RTX 4090', 11, False),
+                                      ('L4', 16, True), ('L4', 12, False), ('L4', 15, False)):
+            with self.subTest(card=card, allowed=allowed), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
-                for name, script in (('date', "/usr/bin/env -i /bin/date +%s%N | awk '{printf \"%.3f\\n\", $1 / 5e7}'"),
+                for name, script in (('nvidia-smi', f'echo "GPU 0: NVIDIA {card} (UUID: GPU-0)"'),
+                                     ('date', "/usr/bin/env -i /bin/date +%s%N | awk '{printf \"%.3f\\n\", $1 / 5e7}'"),
                                      ('ffmpeg', f'for n in $(seq {allowed}); do mkdir "{root}/session.$n" 2>/dev/null && exec sleep 1; done\n'
                                                 'echo "OpenEncodeSessionEx failed: incompatible client key (21)" >&2; exit 1')):
                     (root / name).write_text('#!/bin/sh\n' + script + '\n')

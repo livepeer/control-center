@@ -8,8 +8,8 @@
 #
 #   reach  opens the container's own GPU files first, as CUDA does. Only the GPUs
 #          behind them may then be usable. Its own GPU shows that the requests work.
-#   blind  opens none of them. Then no GPU may be usable, which tests the
-#          driver's rule on a machine with a single GPU.
+#   blind  shows the same, then closes them again. From then on no GPU may be
+#          usable, which tests the driver's rule on a machine with a single GPU.
 #
 # Only the driver's answer that permission is missing counts as a refusal; any
 # other error says nothing about the rule.
@@ -100,9 +100,22 @@ def use(gpu_id):
         os.close(fd)  # the driver frees the client with its file
 
 
+def attempt(found):
+    results = {}
+    for gpu, card in sorted(found.items()):
+        detail = ""
+        try:
+            use(card.gpu_id)
+            results[gpu] = "usable"
+        except (Failed, OSError) as e:
+            results[gpu], detail = "refused" if getattr(e, "refused", False) else "failed", " (%s)" % e
+        print("  GPU %d: %s%s" % (gpu, results[gpu], detail))
+    return results
+
+
 def verdict(mode, own, results):
     """What the result for each GPU means, given those the container was handed."""
-    allowed = set() if mode == "blind" else own
+    allowed = own if mode == "reach" else set()
     beyond = sorted(set(results) - allowed)
     if [gpu for gpu in beyond if results[gpu] == "usable"]:
         return 1, "FAILED: usable without their device file: %s" % [gpu for gpu in beyond if results[gpu] == "usable"]
@@ -122,9 +135,8 @@ def main(mode):
     print("own device files:", sorted(own))
     held = []
     try:
-        if mode == "reach":
-            for gpu in sorted(own):
-                held.append(os.open("/dev/nvidia%d" % gpu, os.O_RDWR))
+        for gpu in sorted(own):
+            held.append(os.open("/dev/nvidia%d" % gpu, os.O_RDWR))
         fd = os.open("/dev/nvidiactl", os.O_RDWR)
         found = cards(fd)
         os.close(fd)
@@ -135,18 +147,15 @@ def main(mode):
         return 3
     print("the driver lists:", {gpu: "%04x:%02x:%02x.%d" % (card.domain, card.bus, card.slot, card.function)
                                 for gpu, card in sorted(found.items())})
-    results = {}
-    for gpu, card in sorted(found.items()):
-        detail = ""
-        try:
-            use(card.gpu_id)
-            results[gpu] = "usable"
-        except (Failed, OSError) as e:
-            results[gpu], detail = "refused" if getattr(e, "refused", False) else "failed", " (%s)" % e
-        print("GPU %d: %s%s" % (gpu, results[gpu], detail))
+    print("with the container's own device files open:")
+    results = attempt(found)
     for file in held:
         os.close(file)
-    status, text = verdict(mode, own, results)
+    status, text = verdict("reach", own, results)
+    # Without another GPU, reach cannot tell; blind needs only its own to work.
+    if mode == "blind" and own and all(results.get(gpu) == "usable" for gpu in own):
+        print("with none open:")
+        status, text = verdict("blind", own, attempt(found))
     print(text)
     return status
 

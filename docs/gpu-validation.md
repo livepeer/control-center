@@ -208,8 +208,7 @@ driver 580.196.07:
 
 | Run | Result |
 | --- | --- |
-| `reach`, as an ordinary user on the host | GPU 0 usable, with its device file open |
-| `blind`, as an ordinary user on the host | GPU 0 refused, without it: `NV_ERR_INSUFFICIENT_PERMISSIONS` (0x1b) |
+| `blind`, as an ordinary user on the host | GPU 0 usable with its device file open, and refused once that is closed: `NV_ERR_INSUFFICIENT_PERMISSIONS` (0x1b) |
 | `reach`, in an app Pod under `gvisor-gpu` | GPU 0 usable, so nvproxy passes these requests to the driver |
 
 The driver's list itself is not limited to the app's GPUs (`nvidia_read_card_info`
@@ -249,10 +248,10 @@ allowed `video`. Start Pods named together at once, except where it says so:
 
 | Machine | Tests | Expected |
 | --- | --- | --- |
-| Any GPU | `blind`, then `blind-video` | Every GPU refused |
+| Any GPU | `blind`, then `blind-video` | The app's GPU usable, then every GPU refused |
 | Two GPUs | `hold`; once it logs `holding the GPU`, `reach`. The same with a new `hold` and `reach-video` | `reach` uses its own GPU and is refused the other. It finishes while `hold` still runs, which then finds its GPU memory unchanged |
 | Two GPUs | `memory-write probe`, then `memory-read memory-read` | Different UUIDs in the first two; no `0xA5` or nonzero byte in the last two |
 | Two GPUs | `two-gpus` | Two CUDA devices |
 | GeForce | `probe`, `vectoradd-void`, `memory-write`, `memory-read`, `transcode`, one at a time | As on the L4 |
 | GPU with a video encoder | `transcode`; once it passed, `nvenc-on-compute-class` | NVENC works on the video class. On the other, CUDA works and NVENC does not |
-| GeForce | `nvenc-limit` | 12 of 16 sessions succeed; on a datacenter card, all 16 |
+| GeForce | `nvenc-limit` | Exactly 12 of 16 sessions succeed; on a datacenter card, all 16 |

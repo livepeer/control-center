@@ -60,7 +60,10 @@ ok=0; for p in $pids; do wait $p && ok=$((ok+1)); done
 overlap=$(awk 'FILENAME ~ /start/ {if ($1 > s) s = $1} FILENAME ~ /end/ {if (e == "" || $1 < e) e = $1} END {printf "%.1f", e - s}' start.* end.*)
 echo "NVENC sessions succeeded: $ok of $n; the last started ${overlap} s before the first ended"
 cat err.* | sort | uniq -c | head -5
-[ "$ok" -ge 12 ] && awk -v o="$overlap" 'BEGIN {exit !(o > 10)}'
+expected=$n
+case "$(nvidia-smi -L)" in *GeForce*) [ $n -le 12 ] || expected=12 ;; esac
+echo "expected $expected"
+[ "$ok" -eq $expected ] && awk -v o="$overlap" 'BEGIN {exit !(o > 10)}'
 """
 SHORT_ENCODE = "cd /tmp && ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc2=size=1280x720:rate=30 -t 2 -c:v h264_nvenc out.mp4 && echo encode ok"
 
@@ -104,8 +107,8 @@ TESTS = {
     "graphics-request": (PYTHON, probe(), "gvisor-gpu", 1, {"NVIDIA_DRIVER_CAPABILITIES": "compute,utility,graphics"}, None),
     "nvenc-on-compute-class": (FFMPEG, ["sh", "-c", NO_NVENC], "gvisor-gpu", 1, VIDEO, None),
     "nvenc-sessions": (FFMPEG, sessions(12), "gvisor-gpu-video", 1, VIDEO, None),
-    # GeForce cards allow 12 sessions on the whole machine: 12 of 16 succeed
-    # there, and all 16 on a datacenter card.
+    # GeForce cards allow 12 sessions on the whole machine: exactly 12 of 16
+    # succeed there, and all 16 on a datacenter card.
     "nvenc-limit": (FFMPEG, sessions(16), "gvisor-gpu-video", 1, VIDEO, None),
     # Without a second GPU, blind still tests the driver's rule. With one, start
     # reach once hold logs "holding the GPU": it must be refused that GPU, and
