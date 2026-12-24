@@ -232,9 +232,10 @@ Without it:
 
 ## Not covered
 
-- **Consumer GPU.** This machine has one L4, so no GeForce card was tested.
-  gVisor tests T4, A100, A10G, L4 and H100; it expects other GPUs of those
-  generations to work. NVIDIA limits GeForce cards to
+- **Consumer GPU: untested.** #207 asked for one, but only the L4 was available,
+  so whether GeForce cards work under gVisor is not known. gVisor tests T4,
+  A100, A10G, L4 and H100; it expects other GPUs of those generations to work.
+  NVIDIA limits GeForce cards to
   [12 NVENC sessions per system](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.1/nvenc-application-note/index.html),
   over all of a machine's cards, so apps on different cards share them.
 - **More than one GPU.** No machine with two GPUs was tested. The rule that
