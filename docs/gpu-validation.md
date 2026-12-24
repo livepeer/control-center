@@ -192,6 +192,30 @@ The device plugin's CDI spec for the GPU adds:
   `disable-device-node-modification`, `enable-cuda-compat`,
   `update-application-profile` and `update-ldcache`.
 
+### Reaching another GPU
+
+NVIDIA's driver lets a process use a GPU only while the process holds that
+GPU's device file open (`nv_is_gpu_accessible` in `kernel-open/nvidia/nv.c`).
+Under gVisor that process is the sandbox: nvproxy passes on the requests that
+list the machine's GPUs, attach one and allocate a device on it, and does not
+check which GPU they name. So the isolation between two apps rests on the
+driver's rule, and on a sandbox getting only its own GPU's file.
+
+[`gpureach.py`](gpu-validation/gpureach.py) tests the rule. It makes these
+requests itself, for every GPU that the driver lists, since CUDA and
+`nvidia-smi` stop at the GPUs they were given. Results so far, on the L4 with
+driver 580.196.07:
+
+| Run | Result |
+| --- | --- |
+| `reach`, as an ordinary user on the host | GPU 0 usable, with its device file open |
+| `blind`, as an ordinary user on the host | GPU 0 refused, without it: `NV_ERR_INSUFFICIENT_PERMISSIONS` (0x1b) |
+| `reach`, in an app Pod under `gvisor-gpu` | GPU 0 usable, so nvproxy passes these requests to the driver |
+
+The driver's list itself is not limited to the app's GPUs (`nvidia_read_card_info`
+in the same file), so an app can learn how many GPUs a machine has and their PCI
+addresses.
+
 ### Which GPU a Pod holds
 
 The kubelet records it: `kubelet_internal_checkpoint` in the device-plugin
@@ -209,10 +233,23 @@ Without it:
 
 ## Not covered
 
-- **Consumer GPU.** This machine has one L4, so no GeForce card was tested and
-  its NVENC session limit is unverified. gVisor tests T4, A100, A10G, L4 and
-  H100; it expects other GPUs of those generations to work.
-- **More than one GPU.** Isolation between GPUs on one machine is shown only
-  through the CDI spec and runsc's code above.
+- **Consumer GPU.** This machine has one L4, so no GeForce card was tested.
+  gVisor tests T4, A100, A10G, L4 and H100; it expects other GPUs of those
+  generations to work. NVIDIA limits GeForce cards to
+  [12 NVENC sessions per system](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.1/nvenc-application-note/index.html),
+  over all of a machine's cards, so apps on different cards share them.
+- **More than one GPU.** No machine with two GPUs was tested. The rule that
+  separates them is [tested on one](#reaching-another-gpu).
 - **Upstream report.** runsc's `void` handling under Kubernetes CDI could be
   reported to gVisor.
+
+These tests are ready for such machines. Run each group's Pods together:
+
+| Machine | Tests | Expected |
+| --- | --- | --- |
+| Any GPU | `blind`, then `blind-video` | Every GPU refused |
+| Two GPUs | `hold reach`, then `hold reach-video` | `reach` uses its own GPU and is refused the other, while `hold` finds its GPU memory unchanged |
+| Two GPUs | `memory-write probe`, then `memory-read memory-read` | Different UUIDs in the first two; no `0xA5` or nonzero byte in the last two |
+| Two GPUs | `two-gpus` | Two CUDA devices |
+| GeForce | `probe`, `vectoradd-void`, `memory-write`, `memory-read`, `transcode`, one at a time | As on the L4 |
+| GeForce | `nvenc-limit` | 12 of 16 sessions succeed; on a datacenter card, all 16 |

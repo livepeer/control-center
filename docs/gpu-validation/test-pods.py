@@ -27,6 +27,7 @@ import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
 PROBE = (HERE / "cudaprobe.py").read_text()
+REACH = (HERE / "gpureach.py").read_text()
 # The images the validation ran, pinned to the digests their tags had then.
 PYTHON = "python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14"
 CUDA_SAMPLE = ("nvcr.io/nvidia/k8s/cuda-sample:vectoradd-cuda12.5.0"
@@ -47,8 +48,8 @@ ffprobe -v error -show_entries stream=codec_name,width,height,nb_frames -of comp
 # Each encode reads its 20 s input in real time (-re), so the sessions overlap;
 # the test also checks that the last one started well before the first ended.
 SESSIONS = r"""cd /tmp
-pids=""; i=0
-while [ $i -lt 12 ]; do
+n=@SESSIONS@; pids=""; i=0
+while [ $i -lt $n ]; do
   (date +%s.%N > start.$i
    ffmpeg -hide_banner -loglevel error -re -f lavfi -i testsrc2=size=1280x720:rate=30 -t 20 -c:v h264_nvenc -f null - 2>err.$i
    status=$?; date +%s.%N > end.$i; exit $status) & pids="$pids $!"
@@ -56,15 +57,19 @@ while [ $i -lt 12 ]; do
 done
 ok=0; for p in $pids; do wait $p && ok=$((ok+1)); done
 overlap=$(awk 'FILENAME ~ /start/ {if ($1 > s) s = $1} FILENAME ~ /end/ {if (e == "" || $1 < e) e = $1} END {printf "%.1f", e - s}' start.* end.*)
-echo "NVENC sessions succeeded: $ok of 12; the last started ${overlap} s before the first ended"
+echo "NVENC sessions succeeded: $ok of $n; the last started ${overlap} s before the first ended"
 cat err.* | sort | uniq -c | head -5
-[ "$ok" -eq 12 ] && awk -v o="$overlap" 'BEGIN {exit !(o > 10)}'
+[ "$ok" -ge 12 ] && awk -v o="$overlap" 'BEGIN {exit !(o > 10)}'
 """
 SHORT_ENCODE = "cd /tmp && ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc2=size=1280x720:rate=30 -t 2 -c:v h264_nvenc out.mp4 && echo encode ok"
 
 
 def probe(mode="probe"):
     return ["python3", "-c", PROBE, mode]
+
+
+def sessions(count):
+    return ["sh", "-c", SESSIONS.replace("@SESSIONS@", str(count))]
 
 
 # name: (image, command, runtime class, GPUs, env, annotations)
@@ -82,7 +87,18 @@ TESTS = {
     "nvenc-without-video": (FFMPEG, ["sh", "-c", SHORT_ENCODE], "gvisor-gpu", 1,
                             {"NVIDIA_VISIBLE_DEVICES": "void", "NVIDIA_DRIVER_CAPABILITIES": "compute,utility"}, None),
     "graphics-request": (PYTHON, probe(), "gvisor-gpu", 1, {"NVIDIA_DRIVER_CAPABILITIES": "compute,utility,graphics"}, None),
-    "nvenc-sessions": (FFMPEG, ["sh", "-c", SESSIONS], "gvisor-gpu", 1, VIDEO, None),
+    "nvenc-sessions": (FFMPEG, sessions(12), "gvisor-gpu", 1, VIDEO, None),
+    # GeForce cards allow 12 sessions on the whole machine: 12 of 16 succeed
+    # there, and all 16 on a datacenter card.
+    "nvenc-limit": (FFMPEG, sessions(16), "gvisor-gpu", 1, VIDEO, None),
+    # Without a second GPU, blind still tests the driver's rule. With one, start
+    # hold and reach together: reach must be refused the GPU that hold has.
+    "blind": (PYTHON, ["python3", "-c", REACH, "blind"], "gvisor-gpu", 1, VOID, None),
+    "blind-video": (PYTHON, ["python3", "-c", REACH, "blind"], "gvisor-gpu-video", 1, VOID, None),
+    "hold": (PYTHON, probe("hold"), "gvisor-gpu", 1, VOID, None),
+    "reach": (PYTHON, ["python3", "-c", REACH, "reach"], "gvisor-gpu", 1, VOID, None),
+    "reach-video": (PYTHON, ["python3", "-c", REACH, "reach"], "gvisor-gpu-video", 1, VOID, None),
+    "two-gpus": (PYTHON, probe(), "gvisor-gpu", 2, VOID, None),
     "cpu-on-gpu-class": (PYTHON, ["python3", "-c", "print('cpu pod ran')"], "gvisor-gpu", 0, None, None),
 }
 

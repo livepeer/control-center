@@ -5,10 +5,13 @@
 #   write  also fills an allocation of nearly all free GPU memory with 0xA5 and
 #          exits without freeing it
 #   read   also reports how much of such an allocation holds 0xA5 or any nonzero byte
+#   hold   fills its memory like write, then keeps it and the GPU for two minutes and
+#          checks that nothing changed it, as the neighbour of another test
 import ctypes
 import glob
 import os
 import sys
+import time
 
 CHUNK = 64 << 20
 HEADROOM = 512 << 20  # left free for the context and the driver
@@ -45,17 +48,17 @@ count = ctypes.c_int()
 check(cuda.cuDeviceGetCount(ctypes.byref(count)), "cuDeviceGetCount")
 print("cuda devices:", count.value)
 dev = ctypes.c_int()
-check(cuda.cuDeviceGet(ctypes.byref(dev), 0), "cuDeviceGet")
-name = ctypes.create_string_buffer(100)
-check(cuda.cuDeviceGetName(name, 100, dev), "cuDeviceGetName")
-print("device 0:", name.value.decode())
-uuid = (ctypes.c_ubyte * 16)()
-check(cuda.cuDeviceGetUuid_v2(uuid, dev), "cuDeviceGetUuid")
-u = bytes(uuid).hex()
-print("uuid: GPU-%s-%s-%s-%s-%s" % (u[0:8], u[8:12], u[12:16], u[16:20], u[20:32]))
+for index in reversed(range(count.value)):  # ends with device 0, which the rest uses
+    check(cuda.cuDeviceGet(ctypes.byref(dev), index), "cuDeviceGet")
+    name = ctypes.create_string_buffer(100)
+    check(cuda.cuDeviceGetName(name, 100, dev), "cuDeviceGetName")
+    uuid = (ctypes.c_ubyte * 16)()
+    check(cuda.cuDeviceGetUuid_v2(uuid, dev), "cuDeviceGetUuid")
+    u = bytes(uuid).hex()
+    print("device %d: %s GPU-%s-%s-%s-%s-%s" % (index, name.value.decode(), u[0:8], u[8:12], u[12:16], u[16:20], u[20:32]))
 ctx = ctypes.c_void_p()
 check(cuda.cuCtxCreate_v2(ctypes.byref(ctx), 0, dev), "cuCtxCreate")
-if mode in ("write", "read"):
+if mode in ("write", "read", "hold"):
     free, total = ctypes.c_size_t(), ctypes.c_size_t()
     check(cuda.cuMemGetInfo_v2(ctypes.byref(free), ctypes.byref(total)), "cuMemGetInfo")
     if free.value < HEADROOM + CHUNK:
@@ -66,15 +69,27 @@ if mode in ("write", "read"):
     check(cuda.cuMemAlloc_v2(ctypes.byref(ptr), ctypes.c_size_t(size)), "cuMemAlloc")
     print("allocated %.1f GiB of %.1f GiB free, %.1f GiB total" % (size / 2**30, free.value / 2**30, total.value / 2**30))
     buf = (ctypes.c_ubyte * CHUNK)()
-    marked = nonzero = 0
-    for offset in range(0, size, CHUNK):
-        check(cuda.cuMemcpyDtoH_v2(buf, ctypes.c_uint64(ptr.value + offset), ctypes.c_size_t(CHUNK)), "cuMemcpyDtoH")
-        data = bytes(buf)
-        marked += data.count(0xA5)
-        nonzero += CHUNK - data.count(0)
-    print("fresh allocation: bytes equal to 0xA5 = %d, nonzero = %d" % (marked, nonzero))
-    if mode == "write":
+
+    def scan():
+        marked = nonzero = 0
+        for offset in range(0, size, CHUNK):
+            check(cuda.cuMemcpyDtoH_v2(buf, ctypes.c_uint64(ptr.value + offset), ctypes.c_size_t(CHUNK)), "cuMemcpyDtoH")
+            data = bytes(buf)
+            marked += data.count(0xA5)
+            nonzero += CHUNK - data.count(0)
+        return marked, nonzero
+
+    print("fresh allocation: bytes equal to 0xA5 = %d, nonzero = %d" % scan())
+    if mode in ("write", "hold"):
         check(cuda.cuMemsetD8_v2(ptr, ctypes.c_ubyte(0xA5), ctypes.c_size_t(size)), "cuMemsetD8")
         check(cuda.cuCtxSynchronize(), "cuCtxSynchronize")
+    if mode == "write":
         print("wrote 0xA5 over the allocation; exiting without freeing")
+    if mode == "hold":
+        print("holding the GPU", flush=True)
+        time.sleep(float(os.environ.get("HOLD_SECONDS", "120")))
+        changed = size - scan()[0]
+        print("bytes changed while holding it: %d" % changed)
+        if changed:
+            sys.exit(6)
 print("probe done")
