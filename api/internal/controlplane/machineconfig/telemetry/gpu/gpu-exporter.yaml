@@ -48,24 +48,22 @@ spec:
       - name: dcgm-exporter
         # dcgm-exporter 4.10.0 with DCGM 4.8.0, the linux/amd64 image.
         image: &dcgm-exporter nvcr.io/nvidia/k8s/dcgm-exporter:4.10.0@sha256:5da8030ff0bb5774d37f8de2898523ca52f40943e376994c67b653b05d60dfcb
-        args: [--collectors, /etc/telemetry/gpu-counters.csv, --address, ':9400', --collect-interval, '30000', --no-hostname]
+        args: [--config-file, /etc/telemetry/gpu-exporter-config.yaml, --no-hostname]
         env: [{name: LD_LIBRARY_PATH, value: /driver}]
         ports:
         - {name: metrics, containerPort: 9400, protocol: TCP}
-        # Restarts an exporter that hangs. This port serves no health path, and
-        # /metrics answers also without a GPU.
+        - {name: health, containerPort: 9402, protocol: TCP}
         livenessProbe:
-          httpGet: {path: /metrics, port: metrics}
-          initialDelaySeconds: 60
-          periodSeconds: 60
-          timeoutSeconds: 10
-          failureThreshold: 5
+          httpGet: {path: /healthz, port: health}
+          initialDelaySeconds: 45
+          periodSeconds: 30
+          timeoutSeconds: 5
         resources:
           requests: {cpu: 10m, memory: 64Mi}
           limits: {memory: 512Mi}
         securityContext: {privileged: true, readOnlyRootFilesystem: true}
         volumeMounts:
-        - {name: counters, mountPath: /etc/telemetry, readOnly: true}
+        - {name: config, mountPath: /etc/telemetry, readOnly: true}
         - {name: driver, mountPath: /driver, readOnly: true}
         - {name: tmp, mountPath: /tmp}
       - name: encoder-metrics
@@ -89,8 +87,8 @@ spec:
         hostPath: {path: /, type: Directory}
       - name: runtime
         image: {reference: '@RUNTIME_IMAGE@', pullPolicy: IfNotPresent}
-      - name: counters
-        configMap: {name: livepeer-telemetry-gpu-counters}
+      - name: config
+        configMap: {name: livepeer-telemetry-gpu-exporter}
       - name: driver
         emptyDir: {sizeLimit: 64Mi}
       - name: tmp

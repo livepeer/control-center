@@ -6,4 +6,4 @@ configMapGenerator:
 - name: livepeer-telemetry-config
   namespace: livepeer-telemetry
   files: [vmagent.yaml, relabel.yaml, fluent-bit.conf, parsers.conf]
-@GPU_COUNTERS@
+@GPU_CONFIG@

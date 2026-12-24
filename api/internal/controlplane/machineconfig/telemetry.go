@@ -55,16 +55,16 @@ func addTelemetry(files map[string][]byte, m Desired) error {
 		}
 		appLogs = string(input)
 	}
-	gpuResources, gpuCounters, gpuScrape := "", "", ""
+	gpuResources, gpuConfig, gpuScrape := "", "", ""
 	if gpuActive(m) {
 		input, err := telemetryTemplates.ReadFile("telemetry/gpu/vmagent-job.yaml")
 		if err != nil {
 			return err
 		}
 		gpuResources, gpuScrape = ", gpu-exporter.yaml", string(input)
-		gpuCounters = "- name: livepeer-telemetry-gpu-counters\n  namespace: livepeer-telemetry\n  files: [gpu-counters.csv]\n"
+		gpuConfig = "- name: livepeer-telemetry-gpu-exporter\n  namespace: livepeer-telemetry\n  files: [gpu-exporter-config.yaml, gpu-counters.csv]\n"
 	}
-	inputs := strings.NewReplacer("@APP_LOGS_INPUT@\n", appLogs, "@GPU_RESOURCES@", gpuResources, "@GPU_COUNTERS@\n", gpuCounters, "@GPU_SCRAPE@\n", gpuScrape)
+	inputs := strings.NewReplacer("@APP_LOGS_INPUT@\n", appLogs, "@GPU_RESOURCES@", gpuResources, "@GPU_CONFIG@\n", gpuConfig, "@GPU_SCRAPE@\n", gpuScrape)
 	body, block := telemetryWriteLimits(m.TelemetryMaxBody)
 	limits := strings.NewReplacer("@TELEMETRY_MAX_BODY@", strconv.FormatInt(body, 10), "@TELEMETRY_BLOCK_BYTES@", strconv.FormatInt(block, 10))
 	return fs.WalkDir(telemetryTemplates, "telemetry", func(path string, entry fs.DirEntry, err error) error {
@@ -85,7 +85,7 @@ func addTelemetry(files map[string][]byte, m Desired) error {
 		// App container output is collected only while TelemetryAppLogs allows
 		// it, and GPU metrics only on machines that offer GPUs.
 		data = []byte(limits.Replace(templateValues(m).Replace(inputs.Replace(string(data)))))
-		for _, value := range []string{"@INSTALL_DIR@", "@NODE_ID@", "@RUNTIME_IMAGE@", "@CONTROL_TRANSPORT@", "@APP_LOGS_INPUT@", "@GPU_RESOURCES@", "@GPU_COUNTERS@", "@GPU_SCRAPE@", "@TELEMETRY_MAX_BODY@", "@TELEMETRY_BLOCK_BYTES@"} {
+		for _, value := range []string{"@INSTALL_DIR@", "@NODE_ID@", "@RUNTIME_IMAGE@", "@CONTROL_TRANSPORT@", "@APP_LOGS_INPUT@", "@GPU_RESOURCES@", "@GPU_CONFIG@", "@GPU_SCRAPE@", "@TELEMETRY_MAX_BODY@", "@TELEMETRY_BLOCK_BYTES@"} {
 			if bytes.Contains(data, []byte(value)) {
 				return fmt.Errorf("unresolved telemetry template value")
 			}

@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -288,10 +289,26 @@ func TestGPUMetricsOnlyOnGPUMachines(t *testing.T) {
 			}
 		}
 	}
-	// dcgm-exporter serves only / and /metrics here; any other path would have
-	// the kubelet restart it forever.
-	if p := spec.Containers[0].LivenessProbe.HTTPGet; p.Path != "/metrics" || p.Port != "metrics" {
-		t.Fatal("dcgm-exporter liveness probe", p)
+	// dcgm-exporter serves /healthz only on the port its configuration names; a
+	// probe that it does not answer would have the kubelet restart it forever.
+	var config struct {
+		Metrics []struct{ File string }
+		Outputs struct{ Prometheus struct{ Listen string } }
+		Server  struct {
+			ListenHealth string `yaml:"listen_health"`
+		}
+	}
+	if err := yaml.Unmarshal(files["system/telemetry/gpu-exporter-config.yaml"], &config); err != nil {
+		t.Fatal(err)
+	}
+	ports := map[any]string{}
+	for _, p := range spec.Containers[0].Ports {
+		ports[p["name"]] = fmt.Sprintf(":%v", p["containerPort"])
+	}
+	if p := spec.Containers[0].LivenessProbe.HTTPGet; p.Path != "/healthz" || p.Port != "health" || ports["health"] != config.Server.ListenHealth ||
+		ports["metrics"] != config.Outputs.Prometheus.Listen || len(config.Metrics) != 1 || config.Metrics[0].File != "/etc/telemetry/gpu-counters.csv" ||
+		!slices.Contains(spec.Containers[0].Args, "/etc/telemetry/gpu-exporter-config.yaml") {
+		t.Fatal("dcgm-exporter configuration", p, ports, config)
 	}
 	if spec.Containers[0].Image != spec.Containers[1].Image || !strings.Contains(string(files["system/telemetry/gpu-exporter.yaml"]), "image: {reference: '"+m.RuntimeImage+"', pullPolicy: IfNotPresent}") {
 		t.Fatal("encoder statistics need the exporter's image and Runtime's binary")
@@ -299,12 +316,12 @@ func TestGPUMetricsOnlyOnGPUMachines(t *testing.T) {
 	if n := strings.Count(string(files["system/telemetry/vmagent.yaml"]), "job_name: gpu\n"); n != 1 {
 		t.Fatal("GPU scrape jobs", n)
 	}
-	var config struct {
+	var scrape struct {
 		ScrapeConfigs []struct {
 			JobName string `yaml:"job_name"`
 		} `yaml:"scrape_configs"`
 	}
-	if err := yaml.Unmarshal(files["system/telemetry/vmagent.yaml"], &config); err != nil {
+	if err := yaml.Unmarshal(files["system/telemetry/vmagent.yaml"], &scrape); err != nil {
 		t.Fatal(err)
 	}
 	// Every metric that the counters file requests passes the scrape job's filter.
@@ -377,8 +394,8 @@ func testTelemetryKustomizationBuilds(t *testing.T, gpu bool) {
 			t.Fatal("rendered telemetry missing", want)
 		}
 	}
-	if got := strings.Contains(rendered, "name: livepeer-telemetry-gpu-counters-"); got != gpu {
-		t.Fatal("rendered GPU counters", got)
+	if got := strings.Contains(rendered, "name: livepeer-telemetry-gpu-exporter-"); got != gpu {
+		t.Fatal("rendered GPU exporter configuration", got)
 	}
 }
 

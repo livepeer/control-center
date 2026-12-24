@@ -1,0 +1,14 @@
+# dcgm-exporter's configuration. The image's /etc/dcgm-exporter/config.yaml
+# describes every setting.
+version: 2
+metrics:
+- name: default
+  file: /etc/telemetry/gpu-counters.csv
+  every: 30s
+  enrichment: {kubernetes: false, container: false, dra: false, hpc_jobs: false}
+outputs:
+  prometheus: {type: prometheus, schema: dcgm/v1, listen: ':9400'}
+server:
+  # For the kubelet: /healthz, apart from the metrics, whose errors say
+  # something about a GPU and are no reason to restart the exporter.
+  listen_health: ':9402'

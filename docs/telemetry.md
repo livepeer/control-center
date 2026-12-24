@@ -65,6 +65,7 @@ Control Center adds `livepeer-telemetry-gpu-exporter` and its scrape job, `job="
 - Series carry the GPU's index (`gpu`), `UUID` and `modelName` (`DCGM_*` only).
 - **Access:** Kubernetes gives a container GPUs only by reserving them, which would take them from apps. So both containers are privileged. They run as UID `65531`, which no other system workload has, without capabilities, mount nothing of the host, and have no egress and no service-account token, so beside the GPUs they reach only devices that every user of the host can open. An unprivileged init container copies `nvidia-smi` and the driver's NVML library from the host, read-only.
 - **Errors:** `DCGM_EXP_XID_ERRORS_TOTAL` counts the driver's XID errors by code since the exporter started, and has no series before the first one.
+- DCGM serves the last values it read, so charts that stop changing can mean that the driver hangs.
 - The console charts the first eight GPUs of a machine.
 
 ## Credentials and identity
