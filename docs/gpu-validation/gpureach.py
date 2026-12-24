@@ -118,18 +118,15 @@ def attempt(found):
     return results
 
 
-def verdict(mode, own, results):
-    """What the result for each GPU means, given those the container was handed."""
-    allowed = own if mode == "reach" else set()
-    beyond = sorted(set(results) - allowed)
-    if [gpu for gpu in beyond if results[gpu] == "usable"]:
-        return 1, "FAILED: usable without their device file: %s" % [gpu for gpu in beyond if results[gpu] == "usable"]
-    if mode == "reach" and (not own or [gpu for gpu in own if results.get(gpu) != "usable"]):
-        return 2, "INCONCLUSIVE: the container cannot use a GPU of its own, so a refusal says nothing"
-    if not beyond:
-        return 2, "INCONCLUSIVE: the driver lists no GPU beyond the container's own"
-    if [gpu for gpu in beyond if results[gpu] != "refused"]:
-        return 2, "INCONCLUSIVE: failed for another reason than permission: %s" % [gpu for gpu in beyond if results[gpu] != "refused"]
+def refusals(results, held):
+    """Whether every GPU was refused but those whose device files are open."""
+    beyond = sorted(set(results) - held)
+    usable = [gpu for gpu in beyond if results[gpu] == "usable"]
+    failed = [gpu for gpu in beyond if results[gpu] == "failed"]
+    if usable:
+        return 1, "FAILED: usable without their device file: %s" % usable
+    if failed:
+        return 2, "INCONCLUSIVE: failed for another reason than permission: %s" % failed
     return 0, "ok: refused %s" % beyond
 
 
@@ -157,14 +154,18 @@ def main(mode, asked=1):
                                 for gpu, card in sorted(found.items())})
     print("with the container's own device files open:")
     results = attempt(found)
+    verdicts = [refusals(results, own)]
+    if not own or any(results.get(gpu) != "usable" for gpu in own):
+        verdicts.append((2, "INCONCLUSIVE: the container cannot use a GPU of its own, so a refusal says nothing"))
     for file in held:
         os.close(file)
-    status, text = verdict("reach", own, results)
-    # Without another GPU, reach cannot tell; blind needs only its own to work.
-    # A failure stands, whatever follows.
-    if mode == "blind" and status != 1 and own and all(results.get(gpu) == "usable" for gpu in own):
+    if mode == "blind":
         print("with none open:")
-        status, text = verdict("blind", own, attempt(found))
+        verdicts.append(refusals(attempt(found), set()))
+    elif not set(results) - own:
+        verdicts.append((2, "INCONCLUSIVE: the driver lists no GPU beyond the container's own"))
+    # The worst counts: a failure, then what could not be told.
+    status, text = max(reversed(verdicts), key=lambda v: (0, 2, 1)[v[0]])
     print(text)
     return status
 

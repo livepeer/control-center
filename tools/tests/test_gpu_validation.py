@@ -3,6 +3,7 @@ import contextlib
 import ctypes
 import importlib.util
 import io
+import itertools
 import json
 from pathlib import Path
 import subprocess
@@ -25,8 +26,9 @@ class Driver:
     those files the process holds open. A leaky driver ignores the latter, or,
     if it is 'any', takes any GPU's file for every GPU."""
 
-    def __init__(self, reach, gpus, leaky=False, broken=(), status=0x1B):
+    def __init__(self, reach, gpus, leaky=False, broken=(), status=0x1B, faulty=()):
         self.reach, self.gpus, self.leaky, self.broken, self.status = reach, gpus, leaky, broken, status
+        self.faulty = faulty  # these fail otherwise while any GPU's file is open
         self.files, self.next = {}, 10
         self.requests = []
 
@@ -60,6 +62,8 @@ class Driver:
             held = f'/dev/nvidia{minor}' in self.files.values()
             leaks = any(f != '/dev/nvidiactl' for f in self.files.values()) if self.leaky == 'any' else self.leaky
             value.status = 0 if minor not in self.broken and (held or leaks) else self.status
+            if minor in self.faulty and any(f != '/dev/nvidiactl' for f in self.files.values()):
+                value.status = 0x40
         else:
             raise AssertionError(number)
 
@@ -90,7 +94,8 @@ class GPUReach(unittest.TestCase):
             for leaky in (True, 'any'):
                 status, out = self.run_test(mode, leaky=leaky)
                 self.assertEqual(status, 1, out)
-                self.assertTrue(out.endswith('FAILED: usable without their device file: [1]\n'), out)
+                beyond = '[0, 1]' if mode == 'blind' and leaky is True else '[1]'
+                self.assertTrue(out.endswith(f'FAILED: usable without their device file: {beyond}\n'), out)
         # With one GPU, only blind can tell.
         status, out = self.run_test('blind', gpus=(0,), leaky=True)
         self.assertEqual(status, 1, out)
@@ -123,6 +128,32 @@ class GPUReach(unittest.TestCase):
             # Such as after a device plugin fault: every refusal would look right.
             status, out = self.run_test(mode, own=())
             self.assertEqual(status, 2, out)
+
+    def test_every_combination_of_results(self):
+        # The app's GPU 0 and another one, in each half of the test.
+        outcomes = ('usable', 'refused', 'failed')
+        for own, other in itertools.product(outcomes, repeat=2):
+            want = 1 if other == 'usable' else 0 if (own, other) == ('usable', 'refused') else 2
+            self.assertEqual(self.judge('reach', {0: own, 1: other}), want, (own, other))
+            for later in itertools.product(outcomes, repeat=2):
+                both = 1 if want == 1 or 'usable' in later else 0 if want == 0 and later == ('refused', 'refused') else 2
+                self.assertEqual(self.judge('blind', {0: own, 1: other}, dict(enumerate(later))), both, (own, other, later))
+            # Only GPU 0 in the machine: other is what blind sees of it later.
+            self.assertEqual(self.judge('reach', {0: own}), 2, own)
+            self.assertEqual(self.judge('blind', {0: own}, {0: other}), want, (own, other))
+
+    def judge(self, mode, *halves):
+        reach = load('gpureach')
+        fake = Driver(reach, halves[0])
+        with mock.patch.object(reach.os, 'open', fake.open), mock.patch.object(reach.os, 'close', fake.close), \
+                mock.patch.object(reach.fcntl, 'ioctl', fake.ioctl), mock.patch.object(reach.glob, 'glob', return_value=['/dev/nvidia0']), \
+                mock.patch.object(reach, 'attempt', side_effect=halves), contextlib.redirect_stdout(io.StringIO()):
+            return reach.main(mode)
+
+    def test_blind_keeps_what_the_first_half_could_not_tell(self):
+        status, out = self.run_test('blind', faulty=(1,))
+        self.assertEqual(status, 2, out)
+        self.assertTrue(out.endswith('INCONCLUSIVE: failed for another reason than permission: [1]\n'), out)
 
     def test_other_errors_are_no_refusal(self):
         for mode in ('reach', 'blind'):
