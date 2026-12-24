@@ -45,11 +45,13 @@ ffmpeg -hide_banner -loglevel error -hwaccel cuda -hwaccel_output_format cuda -i
 echo "NVDEC h264 -> NVENC hevc transcode ok: $(stat -c %s transcode.mp4) bytes"
 ffprobe -v error -show_entries stream=codec_name,width,height,nb_frames -of compact transcode.mp4
 """
-# Each encode reads its 20 s input in real time (-re), so the sessions overlap,
-# and a refused one leaves no times behind;
-# the test also checks that the last one started well before the first ended.
+# Each encode reads its 20 s input in real time (-re), so the sessions overlap;
+# the test also checks that the last one started well before the first ended. A
+# refused one leaves no times behind.
 SESSIONS = r"""cd /tmp
-n=@SESSIONS@; pids=""; i=0
+n=@SESSIONS@; pids=""; i=0; expected=$n
+if ! gpu=$(nvidia-smi -L) || [ -z "$gpu" ]; then echo "INCONCLUSIVE: nvidia-smi does not name the GPU"; exit 2; fi
+case "$gpu" in *GeForce*) [ $n -le 12 ] || expected=12 ;; esac
 while [ $i -lt $n ]; do
   (date +%s.%N > start.$i
    ffmpeg -hide_banner -loglevel error -re -f lavfi -i testsrc2=size=1280x720:rate=30 -t 20 -c:v h264_nvenc -f null - 2>err.$i
@@ -60,8 +62,6 @@ ok=0; for p in $pids; do wait $p && ok=$((ok+1)); done
 overlap=$(awk 'FILENAME ~ /start/ {if ($1 > s) s = $1} FILENAME ~ /end/ {if (e == "" || $1 < e) e = $1} END {printf "%.1f", e - s}' start.* end.*)
 echo "NVENC sessions succeeded: $ok of $n; the last started ${overlap} s before the first ended"
 cat err.* | sort | uniq -c | head -5
-expected=$n
-case "$(nvidia-smi -L)" in *GeForce*) [ $n -le 12 ] || expected=12 ;; esac
 echo "expected $expected"
 [ "$ok" -eq $expected ] && awk -v o="$overlap" 'BEGIN {exit !(o > 10)}'
 """

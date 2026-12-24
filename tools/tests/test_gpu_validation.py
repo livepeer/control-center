@@ -23,7 +23,8 @@ def load(name):
 
 class Driver:
     """The driver's side of gpureach.py: GPUs by device file number, and which of
-    those files the process holds open. A leaky driver ignores the latter."""
+    those files the process holds open. A leaky driver ignores the latter, or,
+    if it is 'any', takes any GPU's file for every GPU."""
 
     def __init__(self, reach, gpus, leaky=False, broken=(), status=0x1B):
         self.reach, self.gpus, self.leaky, self.broken, self.status = reach, gpus, leaky, broken, status
@@ -58,7 +59,8 @@ class Driver:
         elif number == reach.RM_ALLOC and value.cls == reach.DEVICE:
             minor = reach.Device.from_address(value.params).device - 7
             held = f'/dev/nvidia{minor}' in self.files.values()
-            value.status = 0 if minor not in self.broken and (held or self.leaky) else self.status
+            leaks = any(f != '/dev/nvidiactl' for f in self.files.values()) if self.leaky == 'any' else self.leaky
+            value.status = 0 if minor not in self.broken and (held or leaks) else self.status
         else:
             raise AssertionError(number)
 
@@ -85,10 +87,15 @@ class GPUReach(unittest.TestCase):
             self.assertTrue(out.endswith(f'ok: refused [{other}]\n'), out)
 
     def test_broken_isolation_is_noticed(self):
-        for mode, beyond in (('reach', '[1]'), ('blind', '[0, 1]')):
-            status, out = self.run_test(mode, leaky=True)
-            self.assertEqual(status, 1, out)
-            self.assertIn(f'FAILED: usable without their device file: {beyond}\n', out)
+        for mode in ('reach', 'blind'):
+            for leaky in (True, 'any'):
+                status, out = self.run_test(mode, leaky=leaky)
+                self.assertEqual(status, 1, out)
+                self.assertTrue(out.endswith('FAILED: usable without their device file: [1]\n'), out)
+        # With one GPU, only blind can tell.
+        status, out = self.run_test('blind', gpus=(0,), leaky=True)
+        self.assertEqual(status, 1, out)
+        self.assertTrue(out.endswith('FAILED: usable without their device file: [0]\n'), out)
 
     def test_one_gpu_tests_only_the_rule(self):
         status, out = self.run_test('blind', gpus=(0,))
@@ -161,6 +168,10 @@ class TestPods(unittest.TestCase):
                 self.assertIn(f'NVENC sessions succeeded: {allowed} of 16', result.stdout)
                 self.assertEqual(result.returncode == 0, passes, result.stdout + result.stderr)
                 self.assertEqual('incompatible client key' in result.stdout, allowed < 16)
+                # Without the card's name, no count is known to be right.
+                (root / 'nvidia-smi').write_text('#!/bin/sh\nexit 9\n')
+                result = subprocess.run(['sh', '-c', script], capture_output=True, text=True, env={'PATH': f'{root}:/usr/bin:/bin'})
+                self.assertEqual((result.returncode, result.stdout), (2, 'INCONCLUSIVE: nvidia-smi does not name the GPU\n'))
 
     def test_every_test_makes_a_pod(self):
         names = list(load('test-pods').TESTS)

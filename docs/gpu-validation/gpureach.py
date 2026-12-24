@@ -153,7 +153,8 @@ def main(mode):
         os.close(file)
     status, text = verdict("reach", own, results)
     # Without another GPU, reach cannot tell; blind needs only its own to work.
-    if mode == "blind" and own and all(results.get(gpu) == "usable" for gpu in own):
+    # A failure stands, whatever follows.
+    if mode == "blind" and status != 1 and own and all(results.get(gpu) == "usable" for gpu in own):
         print("with none open:")
         status, text = verdict("blind", own, attempt(found))
     print(text)
