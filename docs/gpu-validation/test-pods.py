@@ -27,6 +27,7 @@ import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
 PROBE = (HERE / "cudaprobe.py").read_text()
+REACH = (HERE / "gpureach.py").read_text()
 # The images the validation ran, pinned to the digests their tags had then.
 PYTHON = "python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14"
 CUDA_SAMPLE = ("nvcr.io/nvidia/k8s/cuda-sample:vectoradd-cuda12.5.0"
@@ -63,8 +64,8 @@ cat err.* | sort | uniq -c | head -5
 SHORT_ENCODE = "cd /tmp && ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc2=size=1280x720:rate=30 -t 2 -c:v h264_nvenc out.mp4 && echo encode ok"
 
 
-def probe(mode="probe"):
-    return ["python3", "-c", PROBE, mode]
+def probe(mode="probe", gpus=1):
+    return ["python3", "-c", PROBE, mode, str(gpus)]
 
 
 # name: (image, command, runtime class, GPUs, env, annotations)
@@ -72,17 +73,28 @@ TESTS = {
     "probe": (PYTHON, probe(), "gvisor-gpu", 1, None, None),
     "vectoradd": (CUDA_SAMPLE, ["sh", "-c", "nvidia-smi -L; /cuda-samples/vectorAdd"], "gvisor-gpu", 1, None, None),
     "vectoradd-void": (CUDA_SAMPLE, ["sh", "-c", "nvidia-smi -L; /cuda-samples/vectorAdd"], "gvisor-gpu", 1, VOID, None),
-    "no-limit-gpu-class": (PYTHON, probe(), "gvisor-gpu", 0, {"NVIDIA_VISIBLE_DEVICES": "all", "NVIDIA_DRIVER_CAPABILITIES": "all"}, None),
-    "no-limit-gvisor": (PYTHON, probe(), "gvisor", 0, {"NVIDIA_VISIBLE_DEVICES": "all", "NVIDIA_DRIVER_CAPABILITIES": "all"}, None),
-    "cdi-annotation": (PYTHON, probe(), "gvisor-gpu", 0, None, {"cdi.k8s.io/gpu207": "nvidia.com/gpu=all"}),
+    "no-limit-gpu-class": (PYTHON, probe(gpus=0), "gvisor-gpu", 0, {"NVIDIA_VISIBLE_DEVICES": "all", "NVIDIA_DRIVER_CAPABILITIES": "all"}, None),
+    "no-limit-gvisor": (PYTHON, probe(gpus=0), "gvisor", 0, {"NVIDIA_VISIBLE_DEVICES": "all", "NVIDIA_DRIVER_CAPABILITIES": "all"}, None),
+    "cdi-annotation": (PYTHON, probe(gpus=0), "gvisor-gpu", 0, None, {"cdi.k8s.io/gpu207": "nvidia.com/gpu=all"}),
     "gpu-on-gvisor": (PYTHON, probe(), "gvisor", 1, None, None),
     "memory-write": (PYTHON, probe("write"), "gvisor-gpu", 1, None, None),
     "memory-read": (PYTHON, probe("read"), "gvisor-gpu", 1, None, None),
-    "transcode": (FFMPEG, ["sh", "-c", TRANSCODE], "gvisor-gpu", 1, VIDEO, None),
-    "nvenc-without-video": (FFMPEG, ["sh", "-c", SHORT_ENCODE], "gvisor-gpu", 1,
+    # Runtime's gvisor-gpu-video class allows NVENC and NVDEC, and gvisor-gpu does
+    # not, whatever the container asks for.
+    "transcode": (FFMPEG, ["sh", "-c", TRANSCODE], "gvisor-gpu-video", 1, VIDEO, None),
+    "nvenc-without-video": (FFMPEG, ["sh", "-c", SHORT_ENCODE], "gvisor-gpu-video", 1,
                             {"NVIDIA_VISIBLE_DEVICES": "void", "NVIDIA_DRIVER_CAPABILITIES": "compute,utility"}, None),
     "graphics-request": (PYTHON, probe(), "gvisor-gpu", 1, {"NVIDIA_DRIVER_CAPABILITIES": "compute,utility,graphics"}, None),
-    "nvenc-sessions": (FFMPEG, ["sh", "-c", SESSIONS], "gvisor-gpu", 1, VIDEO, None),
+    "nvenc-sessions": (FFMPEG, ["sh", "-c", SESSIONS], "gvisor-gpu-video", 1, VIDEO, None),
+    # Without a second GPU, blind still tests the driver's rule. With one, start
+    # reach once hold logs "holding the GPU": it must be refused that GPU, and
+    # finish while hold still runs.
+    "blind": (PYTHON, ["python3", "-c", REACH, "blind"], "gvisor-gpu", 1, VOID, None),
+    "blind-video": (PYTHON, ["python3", "-c", REACH, "blind"], "gvisor-gpu-video", 1, VOID, None),
+    "hold": (PYTHON, probe("hold"), "gvisor-gpu", 1, VOID, None),
+    "reach": (PYTHON, ["python3", "-c", REACH, "reach"], "gvisor-gpu", 1, VOID, None),
+    "reach-video": (PYTHON, ["python3", "-c", REACH, "reach"], "gvisor-gpu-video", 1, VOID, None),
+    "two-gpus": (PYTHON, probe(gpus=2), "gvisor-gpu", 2, VOID, None),
     "cpu-on-gpu-class": (PYTHON, ["python3", "-c", "print('cpu pod ran')"], "gvisor-gpu", 0, None, None),
 }
 

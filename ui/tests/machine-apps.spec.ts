@@ -83,6 +83,7 @@ test('machine apps assign, scale and replace only after cleanup', async ({ page 
   await page.unroute('**/api/admin/apps/whoami**')
   for (const route of held) await route.fallback()
   await page.getByLabel('Catalog revision for machine').selectOption(r1)
+  await expect(page.getByLabel('New assignment replicas')).toHaveValue('2')
   await page.getByLabel('New assignment replicas').fill('2')
   await page.getByRole('button', { name: 'Assign selected revision', exact: true }).click()
   await expect(page.getByText('Pending Runtime completion', { exact: true })).toBeVisible()
@@ -241,6 +242,7 @@ test('assignment controls refuse changes that exceed the machine capacity', asyn
   // A replacement releases its source: one replica of revision 1 for one of
   // revision 2 fits, two do not.
   await page.getByLabel('Catalog revision for machine').selectOption(r1)
+  await expect(page.getByLabel('New assignment replicas')).toHaveValue('2')
   await page.getByLabel('New assignment replicas').fill('1')
   const replace = page.getByRole('button', { name: 'Replace revision 2' })
   await expect(page.locator('#assign-shortage')).toHaveText(/need 2 CPU/)
@@ -256,6 +258,7 @@ test('assignment controls refuse changes that exceed the machine capacity', asyn
   await expect(page.getByText('Machine capacity unknown: Runtime has not reported its resources in the last two minutes, so it checks them when it applies an assignment.')).toBeVisible()
   // Refreshing selects the app's latest revision again.
   await page.getByLabel('Catalog revision for machine').selectOption(r1)
+  await expect(page.getByLabel('New assignment replicas')).toHaveValue('2')
   await page.getByLabel('New assignment replicas').fill('2')
   await expect(replace).toBeEnabled()
   await page.getByLabel(`Replicas for ${r2}`).fill('5')
@@ -267,7 +270,10 @@ test('apps that use GPUs start only on GPUs the machine has', async ({ page }) =
   const roomy = { cpu_millicores: 64000, memory_bytes: 256 * 2 ** 30, ephemeral_storage_bytes: 500 * 2 ** 30 }
   const state = await setup(page, { ...roomy, gpus: 3 }, { count: 1, video: true })
   state.gpus = { usable: true }
-  const refresh = async () => { await page.getByRole('button', { name: 'Refresh assignments' }).click(); await expect(assign.or(save).first()).toBeVisible() }
+  // Both empty the field until the app's own number arrives, which could otherwise
+  // happen while the test fills it, and make 22 of 2.
+  const refresh = async () => { await page.getByRole('button', { name: 'Refresh assignments' }).click(); await expect(assign.or(save).first()).toBeVisible(); await expect(replicas).toHaveValue('2') }
+  const choose = async (id: string) => { await page.getByLabel('Catalog revision for machine').selectOption(id); await expect(replicas).toHaveValue('2') }
   const assign = page.getByRole('button', { name: 'Assign selected revision', exact: true }), save = page.getByRole('button', { name: 'Save replicas' })
   await page.getByLabel('Catalog app for machine').selectOption('whoami')
   await expect(page.getByText('Each instance uses 1 GPU, with its video encoder and decoder.')).toBeVisible()
@@ -306,7 +312,7 @@ test('apps that use GPUs start only on GPUs the machine has', async ({ page }) =
   await refresh()
   await expect(page.getByText('This machine has fewer GPUs than its apps need.')).toBeVisible()
   await expect(page.getByText('2 of 1 GPUs.')).toBeVisible()
-  await page.getByLabel('Catalog revision for machine').selectOption(r1)
+  await choose(r1)
   await replicas.fill('2')
   await expect(page.locator(`#replace-shortage-${r2}`)).toHaveText('Replacing revision 2: not enough resources on this machine. GPUs: the assignments need 2 and the machine has 1 for apps.')
   await expect(page.getByRole('button', { name: 'Replace revision 2' })).toBeDisabled()
@@ -318,7 +324,7 @@ test('apps that use GPUs start only on GPUs the machine has', async ({ page }) =
   await expect.poll(() => state.posts.length).toBe(2)
   await expect(page.getByText('This machine has fewer GPUs than its apps need.')).toHaveCount(0)
   // With enough for all, the same replacement is offered.
-  await page.getByLabel('Catalog revision for machine').selectOption(r1)
+  await choose(r1)
   await replicas.fill('1')
   await expect(page.getByRole('button', { name: 'Replace revision 2' })).toBeEnabled()
 })
@@ -423,6 +429,7 @@ test('an operator-denied assignment keeps its reservation when assigned again', 
   await page.getByRole('button', { name: 'Refresh assignments' }).click()
   await expect(page.getByText('App resource limits assigned: 1 CPU of 1.5 CPU')).toBeVisible()
   await page.getByLabel('Catalog app for machine').selectOption('whoami')
+  await expect(page.getByLabel('New assignment replicas')).toHaveValue('2')
   await page.getByLabel('New assignment replicas').fill('1')
   const assign = page.getByRole('button', { name: 'Assign selected revision', exact: true })
   await expect(assign).toBeEnabled()
@@ -460,6 +467,7 @@ for (const [prefix, checked] of [['0', false], ['f', true]] as const) {
     await expect(page.getByRole('button', { name: 'More assignments' })).toBeVisible()
     await page.getByLabel('Catalog app for machine').selectOption('whoami')
     await page.getByLabel('Catalog revision for machine').selectOption(r1)
+    await expect(page.getByLabel('New assignment replicas')).toHaveValue('2')
     await page.getByLabel('New assignment replicas').fill('2')
     const note = page.locator('#assign-shortage')
     if (checked) await expect(note).toHaveText(/need 2 CPU/)

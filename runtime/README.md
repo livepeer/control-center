@@ -183,6 +183,12 @@ The host administrator can prepare a host's NVIDIA GPUs for apps by turning GPU
 support on. Control Center then assigns apps that use GPUs to it; see
 [GPU capacity](../docs/app-registry.md#gpu-capacity).
 
+Consumer cards (GeForce) are untested: only an NVIDIA L4 was. NVIDIA also limits
+them to
+[12 video encoding sessions](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.1/nvenc-application-note/index.html)
+on a whole machine, which all its apps and cards share. See
+[what was not covered](../docs/gpu-validation.md#not-covered).
+
 Apps run in gVisor, whose GPU support accepts only the NVIDIA driver versions
 listed for its release in
 [`gvisor/nvidia-drivers.json`](gvisor/nvidia-drivers.json). Before turning it
