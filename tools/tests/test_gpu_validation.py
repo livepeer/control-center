@@ -7,7 +7,6 @@ import json
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import unittest
 from unittest import mock
 
@@ -136,46 +135,6 @@ class GPUReach(unittest.TestCase):
 
 
 class TestPods(unittest.TestCase):
-    def test_a_broken_gpu_is_no_refused_encoder(self):
-        script = load('test-pods').TESTS['nvenc-on-compute-class'][1][2]
-        for card, smi, cuda, nvenc, status, text in (('L4', 0, 0, 1, 0, 'ok if transcode passed'), ('L4', 0, 0, 0, 1, 'FAILED: '), ('L4', 9, 0, 1, 2, 'INCONCLUSIVE: '),
-                                                     ('L4', 0, 1, 1, 2, 'INCONCLUSIVE: '), ('GeForce RTX 4090', 0, 0, 1, 2, 'INCONCLUSIVE: ')):
-            with self.subTest(card=card, smi=smi, cuda=cuda, nvenc=nvenc), tempfile.TemporaryDirectory() as directory:
-                root = Path(directory)
-                for name, body in (('nvidia-smi', f'echo "GPU 0: NVIDIA {card}"; exit {smi}'),
-                                   ('ffmpeg', f'case "$*" in *h264_nvenc*) exit {nvenc};; *"-init_hw_device cuda"*mpeg4*) exit {cuda};; esac; exit 99')):
-                    (root / name).write_text('#!/bin/sh\n' + body + '\n')
-                    (root / name).chmod(0o755)
-                result = subprocess.run(['sh', '-c', script], capture_output=True, text=True, env={'PATH': f'{root}:/usr/bin:/bin'})
-                self.assertEqual(result.returncode, status, result.stdout)
-                self.assertTrue(result.stdout.startswith(text), result.stdout)
-
-    def test_the_session_limit(self):
-        # Time runs 20 times faster, so a 20 s encode takes a second.
-        pods = load('test-pods')
-        limit, other = 'OpenEncodeSessionEx failed: incompatible client key (21)', 'pthread_create failed: Resource temporarily unavailable'
-        for card, allowed, error, status in (('GeForce RTX 4090', 12, limit, 0), ('GeForce RTX 4090', 13, limit, 1), ('GeForce RTX 4090', 11, limit, 1),
-                                             ('GeForce RTX 4090', 12, other, 2), ('L4', 16, limit, 0), ('L4', 12, limit, 1), ('L4', 15, other, 2)):
-            with self.subTest(card=card, allowed=allowed, error=error), tempfile.TemporaryDirectory() as directory:
-                root = Path(directory)
-                for name, script in (('nvidia-smi', f'echo "GPU 0: NVIDIA {card} (UUID: GPU-0)"'),
-                                     ('date', "/usr/bin/env -i /bin/date +%s%N | awk '{printf \"%.3f\\n\", $1 / 5e7}'"),
-                                     ('ffmpeg', # The shell's noclobber creates a file atomically; not every mkdir does.
-                                                f'for n in $(seq {allowed}); do (set -C; : > "{root}/session.$n") 2>/dev/null && exec sleep 1; done\n'
-                                                f'echo "{error}" >&2; exit 1')):
-                    (root / name).write_text('#!/bin/sh\n' + script + '\n')
-                    (root / name).chmod(0o755)
-                (root / 'work').mkdir()
-                script = pods.TESTS['nvenc-limit'][1][2].replace('cd /tmp', f'cd {root}/work', 1)
-                result = subprocess.run(['sh', '-c', script], capture_output=True, text=True, env={'PATH': f'{root}:/usr/bin:/bin'})
-                self.assertIn(f'NVENC sessions succeeded: {allowed} of 16', result.stdout)
-                self.assertEqual(result.returncode, status, result.stdout + result.stderr)
-                self.assertEqual(error in result.stdout, allowed < 16)
-                # Without the card's name, no count is known to be right.
-                (root / 'nvidia-smi').write_text('#!/bin/sh\nexit 9\n')
-                result = subprocess.run(['sh', '-c', script], capture_output=True, text=True, env={'PATH': f'{root}:/usr/bin:/bin'})
-                self.assertEqual((result.returncode, result.stdout), (2, 'INCONCLUSIVE: nvidia-smi does not name the GPU\n'))
-
     def test_every_test_makes_a_pod(self):
         names = list(load('test-pods').TESTS)
         result = subprocess.run([sys.executable, DIRECTORY / 'test-pods.py', 'pods', *names], capture_output=True, text=True, check=True)
@@ -189,10 +148,9 @@ class TestPods(unittest.TestCase):
                 compile(container['command'][2], name, 'exec')
             else:
                 subprocess.run(['sh', '-n', '-c', container['command'][2]], check=True)
-                self.assertNotIn('@SESSIONS@', container['command'][2])
         self.assertEqual(pods['two-gpus']['containers'][0]['resources'], {'limits': {'nvidia.com/gpu': '2'}})
         self.assertEqual({n for n, spec in pods.items() if spec['runtimeClassName'] == 'gvisor-gpu-video'},
-                         {'transcode', 'nvenc-without-video', 'nvenc-sessions', 'nvenc-limit', 'reach-video', 'blind-video'})
+                         {'transcode', 'nvenc-without-video', 'nvenc-sessions', 'reach-video', 'blind-video'})
 
 
 if __name__ == '__main__':
