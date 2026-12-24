@@ -3,6 +3,7 @@ package gpumetrics
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -15,6 +16,20 @@ func write(t *testing.T, name, data string) {
 	}
 	if err := os.WriteFile(name, []byte(data), 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCopySelf(t *testing.T) {
+	out := t.TempDir()
+	for range 2 {
+		if err := CopySelf(out); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The copy runs, as this test's own program does.
+	list, err := exec.Command(filepath.Join(out, "livepeer-runtime"), "-test.list", "^TestCopySelf$").Output()
+	if err != nil || string(list) != "TestCopySelf\n" {
+		t.Fatal(string(list), err)
 	}
 }
 

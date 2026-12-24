@@ -30,6 +30,7 @@ type telemetryProbe struct {
 type telemetryContainer struct {
 	Name         string
 	Image        string
+	Command      []string
 	Args         []string
 	Ports        []map[string]any
 	VolumeMounts []struct {
@@ -318,7 +319,8 @@ func TestGPUMetricsOnlyOnGPUMachines(t *testing.T) {
 		!slices.Contains(spec.Containers[0].Args, "/etc/telemetry/gpu-exporter-config.yaml") {
 		t.Fatal("dcgm-exporter configuration", p, ports, config)
 	}
-	if spec.Containers[0].Image != spec.Containers[1].Image || !strings.Contains(string(files["system/telemetry/gpu-exporter.yaml"]), "image: {reference: '"+m.RuntimeImage+"', pullPolicy: IfNotPresent}") {
+	if spec.Containers[0].Image != spec.Containers[1].Image || !slices.Equal(driver.Args, []string{"gpu-driver-files", "/cdi", "/host", "/driver"}) ||
+		len(spec.Containers[1].Command) == 0 || spec.Containers[1].Command[0] != "/driver/livepeer-runtime" {
 		t.Fatal("encoder statistics need the exporter's image and Runtime's binary")
 	}
 	if n := strings.Count(string(files["system/telemetry/vmagent.yaml"]), "job_name: gpu\n"); n != 1 {

@@ -73,9 +73,10 @@ spec:
         - {name: driver, mountPath: /driver, readOnly: true}
         - {name: tmp, mountPath: /tmp}
       - name: encoder-metrics
-        # nvidia-smi needs a C library. This image has one, the Runtime image does not.
+        # nvidia-smi needs a C library. This image has one, the Runtime image does
+        # not, so the init container also copies Runtime's program.
         image: *dcgm-exporter
-        command: [/runtime/usr/local/bin/livepeer-runtime, gpu-encoder-metrics, --listen, ':9401', --nvidia-smi, /driver/nvidia-smi]
+        command: [/driver/livepeer-runtime, gpu-encoder-metrics, --listen, ':9401', --nvidia-smi, /driver/nvidia-smi]
         env: [{name: LD_LIBRARY_PATH, value: /driver}]
         ports:
         - {name: metrics-encoder, containerPort: 9401, protocol: TCP}
@@ -85,18 +86,15 @@ spec:
         securityContext: {privileged: true, readOnlyRootFilesystem: true}
         volumeMounts:
         - {name: driver, mountPath: /driver, readOnly: true}
-        - {name: runtime, mountPath: /runtime, readOnly: true}
       volumes:
       - name: cdi
         hostPath: {path: /var/run/cdi, type: DirectoryOrCreate}
       - name: root
         hostPath: {path: /, type: Directory}
-      - name: runtime
-        image: {reference: '@RUNTIME_IMAGE@', pullPolicy: IfNotPresent}
       - name: config
         configMap: {name: livepeer-telemetry-gpu-exporter}
       - name: driver
-        emptyDir: {sizeLimit: 64Mi}
+        emptyDir: {sizeLimit: 256Mi}
       - name: tmp
         emptyDir: {sizeLimit: 64Mi}
 ---

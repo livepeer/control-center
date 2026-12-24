@@ -88,6 +88,35 @@ func CopyDriverFiles(cdiDir, hostRoot, out string) error {
 	return nil
 }
 
+// CopySelf copies this program to out, for gpu-encoder-metrics to run in an
+// image that has the C library nvidia-smi needs.
+func CopySelf(out string) error {
+	name, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	source, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	defer source.Close()
+	return writeExecutable(filepath.Join(out, "livepeer-runtime"), source)
+}
+
+// writeExecutable replaces the file of an earlier try, which a restarted
+// container finds.
+func writeExecutable(target string, source io.Reader) error {
+	if err := os.Remove(target); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	file, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o555)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(file, source)
+	return errors.Join(err, file.Close())
+}
+
 // copyFromRoot copies a regular file by its absolute path on the host. The file
 // can be a link, such as Debian's to /etc/alternatives, whose target is a path
 // on the host as well.
@@ -117,16 +146,7 @@ func copyFromRoot(root *os.Root, name, target string) error {
 			return err
 		}
 		defer source.Close()
-		// A restarted container finds the file of an earlier try.
-		if err := os.Remove(target); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
-		}
-		file, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o555)
-		if err != nil {
-			return err
-		}
-		_, err = io.Copy(file, io.LimitReader(source, maxDriverFile))
-		return errors.Join(err, file.Close())
+		return writeExecutable(target, io.LimitReader(source, maxDriverFile))
 	}
 	return errors.New("too many links")
 }

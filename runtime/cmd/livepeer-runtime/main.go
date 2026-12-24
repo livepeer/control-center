@@ -67,7 +67,10 @@ func run(ctx context.Context, args []string) error {
 		if len(args) != 4 {
 			return errors.New("gpu-driver-files requires the CDI directory, the host's root and an output directory")
 		}
-		return gpumetrics.CopyDriverFiles(args[1], args[2], args[3])
+		if err := gpumetrics.CopyDriverFiles(args[1], args[2], args[3]); err != nil {
+			return err
+		}
+		return gpumetrics.CopySelf(args[3])
 	case "connector-start", "connector-probe":
 		return connectorCommand(ctx, args[0], args[1:])
 	default:

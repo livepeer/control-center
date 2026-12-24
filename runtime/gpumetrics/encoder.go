@@ -59,17 +59,18 @@ func NewEncoder(path string) *Encoder {
 		if exit := (*exec.ExitError)(nil); errors.As(err, &exit) && exit.ExitCode() == 14 {
 			err = nil
 		}
-		return out.Bytes(), err
+		return out.buffer.Bytes(), err
 	}}
 }
 
-type limited struct{ bytes.Buffer }
+// limited does not embed its buffer, whose ReadFrom would bypass the limit.
+type limited struct{ buffer bytes.Buffer }
 
 func (b *limited) Write(p []byte) (int, error) {
-	if b.Len()+len(p) > maxOutput {
+	if b.buffer.Len()+len(p) > maxOutput {
 		return 0, errors.New("nvidia-smi printed too much")
 	}
-	return b.Buffer.Write(p)
+	return b.buffer.Write(p)
 }
 
 // read returns one listing, which concurrent requests share. On a broken GPU

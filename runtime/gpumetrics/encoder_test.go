@@ -118,8 +118,8 @@ echo "0, ` + gpuA + `, 2, 30, 1000"
 	if code, body := run(list + "exit 9\n"); code != 503 || !strings.Contains(body, "exit status 9") {
 		t.Fatal(code, body)
 	}
-	if code, body := run("while :; do echo " + strings.Repeat("x", 1000) + "; done\n"); code != 503 {
-		t.Fatal(code, body)
+	if code, body := run("trap '' PIPE\nhead -c 1000000 /dev/zero | tr '\\0' x\nexit 0\n"); code != 503 || body != "nvidia-smi printed too much\n" {
+		t.Fatal("output not limited", code, body)
 	}
 	if code, _ := get(NewEncoder(filepath.Join(t.TempDir(), "missing"))); code != 503 {
 		t.Fatal(code)
