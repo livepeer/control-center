@@ -30,6 +30,11 @@ with recommendations on the decisions listed in #206. The files in
   freeing it. The next Pod's 21.3 GiB allocation, which must overlap it by at
   least 20.6 GiB, was all zeros.
 
+- **An app can use a GPU only through that GPU's device file.** gVisor does not
+  check which GPU an app asks the driver for, but the driver refuses every GPU
+  whose device file the app's sandbox does not hold open. This was tested on a
+  machine with one GPU; two apps on two GPUs are #241.
+
 ## Recommendations for #206
 
 | Decision | Recommendation |
@@ -153,6 +158,11 @@ plugin does not use it.
 | Driver capabilities | `nvenc-without-video`, `graphics-request` | NVENC worked although the container asked for `compute,utility` only, and asking for the disallowed `graphics` did not fail. With CDI, runsc uses only `nvproxy-allowed-driver-capabilities` (`runsc/boot/loader.go`, `vfs.go`); it reads the environment only on the legacy path (`runsc/container/container.go`). |
 | Real policy | server dry run in `livepeer-apps` | `livepeer-app-pods` rejected `gvisor-gpu`: "App Pods require the isolated runtime and unprivileged identity." It now admits it for GPU apps (#211). |
 
+These ran on the setup above, where `gvisor-gpu` allowed `video`. On the classes
+that Control Center delivers (03e26c4, gVisor release-20261207.4),
+`memory-write`, `memory-read`, `transcode` and `nvenc-without-video` gave the
+same results, the last two on `gvisor-gpu-video`.
+
 ### Legacy path
 
 `vectoradd`, NVIDIA's CUDA sample without the override, failed to start:
@@ -203,13 +213,17 @@ driver's rule, and on a sandbox getting only its own GPU's file.
 
 [`gpureach.py`](gpu-validation/gpureach.py) tests the rule. It makes these
 requests itself, for every GPU that the driver lists, since CUDA and
-`nvidia-smi` stop at the GPUs they were given. Results so far, on the L4 with
-driver 580.196.07:
+`nvidia-smi` stop at the GPUs they were given. Results on the L4 with driver
+580.196.07 and gVisor release-20261207.4:
 
 | Run | Result |
 | --- | --- |
-| `blind`, as an ordinary user on the host | GPU 0 usable with its device file open, and refused once that is closed: `NV_ERR_INSUFFICIENT_PERMISSIONS` (0x1b) |
-| `reach`, in an app Pod under `gvisor-gpu` | GPU 0 usable, so nvproxy passes these requests to the driver |
+| `blind`, in Pods under `gvisor-gpu` and `gvisor-gpu-video` | GPU 0 usable with its device file open, so nvproxy passes these requests to the driver, and refused once that is closed: `NV_ERR_INSUFFICIENT_PERMISSIONS` (0x1b) |
+| `blind`, as an ordinary user on the host | The same, so the refusal is the driver's |
+
+`blind` closes the only GPU's file to stand in for another app's GPU, whose file
+the sandbox never gets. It does not show that two apps on one machine each get
+only their own GPU's file; that needs a second GPU (#241).
 
 The driver's list itself is not limited to the app's GPUs (`nvidia_read_card_info`
 in the same file), so an app can learn how many GPUs a machine has and their PCI
@@ -238,18 +252,17 @@ Without it:
   NVIDIA limits GeForce cards to
   [12 NVENC sessions per system](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.1/nvenc-application-note/index.html),
   over all of a machine's cards, so apps on different cards share them.
-- **More than one GPU.** No machine with two GPUs was tested. The rule that
-  separates them is [tested on one](#reaching-another-gpu).
+- **More than one GPU: untested.** No machine with two GPUs was available. The
+  rule that separates them is [tested on one](#reaching-another-gpu); #241 tests
+  the rest.
 - **Upstream report.** runsc's `void` handling under Kubernetes CDI could be
   reported to gVisor.
 
-These tests are ready for such machines. They use the runtime classes that
-Control Center delivers, while the checks above ran NVENC on a `gvisor-gpu` that
-allowed `video`. Start Pods named together at once, except where it says so:
+These tests are ready for such machines. Start Pods named together at once,
+except where it says so:
 
 | Machine | Tests | Expected |
 | --- | --- | --- |
-| Any GPU | `blind`, then `blind-video` | The app's GPU usable, then every GPU refused |
 | Two GPUs | `hold`; once it logs `holding the GPU`, `reach`. The same with a new `hold` and `reach-video` | The two print different `/dev/nvidiaN` files; with the same one, they share a GPU and the test has failed, even if `reach` says `ok`. `reach` uses its own GPU and is refused the other. It finishes while `hold` still runs, which then finds its GPU memory unchanged |
 | Two GPUs | `memory-write probe`, then `memory-read memory-read` | Different UUIDs in each pair, so one of the last two reads the GPU that was written; no `0xA5` or nonzero byte in the last two |
 | Two GPUs | `two-gpus` | A CUDA context on both GPUs |
