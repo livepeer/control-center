@@ -1694,8 +1694,15 @@ write_host_configuration
 
     # A fake cluster for the GPU smoke test on the fake host in $HOST.
     SMOKE_CLUSTER = r"""gpu_sys() { printf '%s' "$HOST/sys"; }
-timeout() { shift 3; "$@"; }
+# nvidia-smi must run outside the host update's Job.
+systemd-run() {
+  [[ "$*" == '--quiet --wait --collect --pipe -p RuntimeMaxSec=30 -p TimeoutStopSec=5 -- nvidia-smi '* ]] || return 9
+  while [[ $1 != -- ]]; do shift; done
+  shift
+  VIA_SYSTEMD=1 "$@"
+}
 nvidia-smi() {
+  [[ -n ${VIA_SYSTEMD:-} ]] || return 9
   [[ "$*" == '--query-gpu=name,memory.total --format=csv,noheader,nounits' && $NVML != fail ]] || return 9
   printf '%s\n' "$NVML"
   return "$NVML_EXIT"
@@ -2040,7 +2047,7 @@ kube() {
         started = time.monotonic()
         result = self.shell('''set -euo pipefail
 GPU_LIST_WAIT=1
-timeout() { sh -c 'echo $$ > "$1"; exec sleep 60' sh "$PID"; }
+systemd-run() { sh -c 'echo $$ > "$1"; exec sleep 60' sh "$PID"; }
 kube() { echo annotated; }
 exec 9>>"$LOCK"
 flock -n 9
