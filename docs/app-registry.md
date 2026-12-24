@@ -80,7 +80,7 @@ Each instance gets its own GPUs, which no other app uses. The app runs in gVisor
 
 Runtime sets `NVIDIA_VISIBLE_DEVICES`, so a GPU app cannot set it, and ignores `NVIDIA_DRIVER_CAPABILITIES`. The definition cannot ask for a GPU model or an amount of GPU memory. An app that needs more memory than the GPU has fails when it runs.
 
-Discovery lists a GPU app with its machine's GPU, such as `"gpu": {"name": "NVIDIA L4", "vram_mb": 23034}`, so clients can find it with a `gpu` filter. The name is the one `nvidia-smi` prints, and `vram_mb` is the memory of one GPU in MiB. No UUID or serial number is listed. The machine reads both in its GPU smoke test. The app runs without them while the host has not passed one since it was updated to record them, or if its GPUs are of different models. Apps that use no GPU list none.
+Discovery lists a GPU app with its machine's GPU, such as `"gpu": {"name": "NVIDIA L4", "vram_mb": 23034}`, so clients can find it with a `gpu` filter. The name is the one `nvidia-smi` prints, and `vram_mb` is the memory of one GPU in MiB. No UUID or serial number is listed. Bootstrap and host updates read both on the machine. An app on a machine that has not recorded them yet, or whose GPUs are of different models, runs but lists no GPU. Neither do apps that use none.
 
 See [GPU capacity](#gpu-capacity) for the machines it can be assigned to.
 

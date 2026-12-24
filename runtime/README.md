@@ -290,10 +290,11 @@ gVisor, and finish whatever its outcome. They skip it when the new gVisor
 release does not support the driver, or when Kubernetes has no GPU to allocate
 after 2 minutes.
 
-A passed test also records the GPU's name and memory, as `nvidia-smi` prints
-them, in the node annotation `livepeer.io/gpu-model`, from which discovery
-lists GPU apps. A host with several GPU models gets none. Rerun bootstrap after
-replacing the GPUs with another model.
+Bootstrap and host updates also record the GPU's name and memory, as the host's
+`nvidia-smi` prints them, in the node annotation `livepeer.io/gpu-model`, from
+which discovery lists GPU apps. A host with several GPU models gets none. After
+replacing the GPUs with another model, rerun bootstrap; until then discovery
+lists the old one.
 
 Bootstrap records whether GPU support is off, offered or withdrawn, why it was
 withdrawn, and the last smoke test in `volumes/installed-software/gpu.json`,

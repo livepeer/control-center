@@ -8,8 +8,8 @@ import (
 	runner "github.com/livepeer/golang-runner"
 )
 
-// gpuAnnotation is where the host records its GPU model on the node, once its
-// GPU smoke test has read it (record_gpu_model in runtime/lib/gpu.sh).
+// gpuAnnotation is where bootstrap and host updates record the host's GPU model
+// on the node (record_gpu_model in runtime/lib/gpu.sh).
 const gpuAnnotation = "livepeer.io/gpu-model"
 
 // nodeGPU reads the GPU that apps advertise in discovery: the name NVML

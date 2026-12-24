@@ -1077,6 +1077,13 @@ upgrade_host_components "$root" "$fixture_node" v1.37.2+k3s1 "$image" "$repair_c
             'gvisor', 'flux', 'controllers', 'traefik', 'smoke', 'gpu-smoke', 'runtime', 'receipt',
         ])
         self.assertTrue(receipt.exists())
+        # A superseded update must not test, and withdraw, the GPUs.
+        superseded = task.replace('gvisor_smoke_test() { echo smoke; }',
+                                  'gvisor_smoke_test() { echo smoke; require_current_host_plan() { die "host upgrade was superseded"; }; }')
+        self.assertNotEqual(superseded, task)
+        result = self.shell(superseded, str(self.root), node, image, '{"items":[]}', '', 'ready')
+        self.assertIn('host upgrade was superseded', result.stderr)
+        self.assertEqual(result.stdout.splitlines()[-1], 'smoke')
 
         # GPU machines get this release's CDI hook and GPU handler settings,
         # but only once a bootstrap run has added the handlers.
@@ -1234,7 +1241,6 @@ dpkg-deb() { :; }
         device.mkdir(parents=True)
         (device / 'vendor').write_text('0x10de\n' if gpu else '0x1af4\n')
         (device / 'class').write_text('0x030200\n')
-        (device / 'device').write_text('0x27b8\n')
         if virtual:
             (device / 'physfn').mkdir()
         driver = host / 'sys/bus/pci/drivers/nvidia'
@@ -1687,6 +1693,10 @@ write_host_configuration
 
     # A fake cluster for the GPU smoke test on the fake host in $HOST.
     SMOKE_CLUSTER = r"""gpu_sys() { printf '%s' "$HOST/sys"; }
+timeout() { shift 3; "$@"; }
+nvidia-smi() {
+  [[ "$*" == '--query-gpu=name,memory.total --format=csv,noheader,nounits' && $NVML != fail ]] && printf '%s\n' "$NVML"
+}
 sleep() { SECONDS=$((SECONDS + $1)); }
 kube() {
   case "$*" in
@@ -1716,7 +1726,7 @@ kube() {
     SMOKE_PASSES = {'CLASSES': '1', 'GPUS': '1', 'PODS': '{"items":[]}', 'STATE': 'Succeeded ', 'MESSAGE': '', 'DELETE': '',
                     'IMAGE_READ': '', 'APPLY': '', 'STATES': '', 'NODES': '', 'ANNOTATE': '', 'PLUGIN_PODS': '{"items":[]}',
                     'IMAGE': 'nvcr.io/nvidia/k8s-device-plugin:v0.20.2@sha256:' + '7' * 64,
-                    'LOGS': 'NVIDIA L4, 23034, GPU-2dac94d7-63bd-0ee7-7a9f-a51339f8dea2'}
+                    'LOGS': 'GPU 0: NVIDIA L4 (UUID: GPU-2dac94d7)', 'NVML': 'NVIDIA L4, 23034'}
 
     def test_gpu_smoke_test(self):
         install = self.root / 'install'
@@ -1782,47 +1792,53 @@ kube() {
         self.assertIn("runtimeClassName: 'gvisor-gpu-video'\n", applied)
         self.assertEqual(applied.count('tolerations: [{key: nvidia.com/gpu, operator: Exists, effect: NoSchedule}]'), 2)
         self.assertNotIn('@', applied.replace(image, ''))
-        # The node says once which GPU the host has, without its UUID.
+        # The node says which GPU the host has, without its UUID.
         self.assertEqual(annotations.read_text(), 'livepeer.io/gpu-model={"name":"NVIDIA L4","memory_mib":23034}\n')
-        for changes, annotation in (
-                # GPUs that share the host's memory have none to report.
-                ({'LOGS': 'NVIDIA GH200, 96GB, [N/A], GPU-2dac94d7'}, '={"name":"NVIDIA GH200, 96GB"}'),
+        for listing, annotation in (
+                ('NVIDIA L4, 23034\nNVIDIA L4, 23034', '={"name":"NVIDIA L4","memory_mib":23034}'),
+                # Variants share a name, and some GPUs have no memory of their own.
+                ('NVIDIA GeForce RTX 3060, 12288\nNVIDIA GeForce RTX 3060, 8192', '={"name":"NVIDIA GeForce RTX 3060"}'),
+                ('NVIDIA GH200, 96GB, [N/A]', '={"name":"NVIDIA GH200, 96GB"}'),
                 # nvidia-smi can warn about a GPU that it lists.
-                ({'LOGS': listed + '\nWARNING: infoROM is corrupted at gpu 0000:00:03.0'},
-                 '={"name":"NVIDIA L4","memory_mib":23034}')):
-            result, log, offered, applied = run(**changes)
+                ('NVIDIA L4, 23034\nWARNING: infoROM is corrupted at gpu 0000:00:03.0', '={"name":"NVIDIA L4","memory_mib":23034}'),
+                # No name is right for every app on a mixed host.
+                ('NVIDIA A2, 15356\nNVIDIA A16, 15356', '-')):
+            result, log, offered, applied = run(True, NVML=listing)
+            self.assertEqual(result.returncode, 0, result.stderr)
             self.assertTrue(log.startswith('passed '), log)
             self.assertEqual(annotations.read_text(), f'livepeer.io/gpu-model{annotation}\n')
-        # The test sees one GPU, so it cannot name those of a mixed host.
-        second = Path(self.env['HOST']) / 'sys/bus/pci/devices/0000:00:04.0'
-        shutil.copytree(second.with_name('0000:00:03.0'), second, symlinks=True)
-        run()
-        self.assertIn('"name":"NVIDIA L4"', annotations.read_text())
-        (second / 'device').write_text('0x2684\n')
-        result, log, offered, applied = run()
-        self.assertTrue(log.startswith('passed '), log)
-        self.assertEqual(annotations.read_text(), 'livepeer.io/gpu-model-\n')
-        self.assertIn('warning: found 2 GPU models, so discovery does not name', result.stderr)
-        # A GPU that apps cannot use, such as one passed to a VM, does not count.
-        (second / 'driver').unlink()
-        run()
-        self.assertIn('"name":"NVIDIA L4"', annotations.read_text())
-        shutil.rmtree(second)
+            self.assertEqual('are of different models' in result.stderr, annotation == '-')
+        # Apps holding every GPU do not keep an earlier model on the node.
+        result, log, offered, applied = run(PODS=json.dumps({'items': [gpu_pod]}), NVML='NVIDIA H100 80GB HBM3, 81559')
+        self.assertTrue(log.startswith('skipped '), log)
+        self.assertIn('NVIDIA H100 80GB HBM3', annotations.read_text())
         # Only discovery needs the name.
-        result, log, offered, applied = run(True, ANNOTATE='fail')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue(log.startswith('passed '), log)
-        self.assertIn('warning: could not record the GPU model', result.stderr)
+        for changes, warning in (({'ANNOTATE': 'fail'}, 'could not record the GPU model'),
+                                 ({'NVML': 'fail'}, 'nvidia-smi did not name the GPUs'),
+                                 ({'NVML': 'No devices were found'}, 'nvidia-smi did not name the GPUs')):
+            result, log, offered, applied = run(True, **changes)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(log.startswith('passed '), log)
+            self.assertIn(f'warning: {warning}', result.stderr)
+            self.assertFalse(annotations.exists())
         result, log, offered, applied = run(PODS=json.dumps({'items': [unbound_pod, cpu_pod]}))
         self.assertTrue(log.startswith('passed '), log)
         # A Pod the kubelet rejected once is tried again.
         result, log, offered, applied = run(True, STATES='Failed UnexpectedAdmissionError ')
         self.assertTrue(log.startswith('passed '), (log, result.stderr))
         self.assertEqual(applied.count('runtimeClassName'), 3)
-        # So is one that failed once.
-        result, log, offered, applied = run(True, STATES='Failed ')
-        self.assertTrue(log.startswith('passed '), (log, result.stderr))
-        self.assertEqual(applied.count('runtimeClassName'), 3)
+        # So is one that failed once, also after rejections.
+        for states, pods in (('Failed ', 3), ('Failed UnexpectedAdmissionError ,Failed UnexpectedAdmissionError ,Failed ', 5)):
+            result, log, offered, applied = run(True, STATES=states)
+            self.assertTrue(log.startswith('passed '), (log, result.stderr))
+            self.assertEqual(applied.count('runtimeClassName'), pods)
+        # A second Pod that cannot run does not hide the failure of the first.
+        for second in ('Pending  Unschedulable', 'Failed UnexpectedAdmissionError '):
+            result, log, offered, applied = run(STATES='Failed ', STATE=second, LOGS='Failed to initialize NVML',
+                                                MESSAGE='0/1 nodes are available: 1 Insufficient nvidia.com/gpu.')
+            self.assertRegex(log, r'^failed \S+: nvidia-smi did not list a GPU under gvisor-gpu\n')
+            self.assertIn('Failed to initialize NVML', log)
+            self.assertEqual(offered, {'telemetry': 1})
         # Without GPU support, nothing runs.
         result, log, offered, applied = run(request='0', CLASSES='', IMAGE='')
         self.assertEqual((result.returncode, result.stderr, log, applied), (0, '', '', ''))
@@ -1974,7 +1990,7 @@ kube() {
             return result, (install / 'logs/gpu-smoke.log').read_text(), json.loads(features.read_text())['features']
 
         result, log, offered = run()
-        self.assertRegex(log, r'^passed 20\S+\ngvisor-gpu: NVIDIA L4, .*\ngvisor-gpu-video: NVIDIA L4, ')
+        self.assertRegex(log, r'^passed 20\S+\ngvisor-gpu: GPU 0: NVIDIA L4 .*\ngvisor-gpu-video: GPU 0: NVIDIA L4 ')
         self.assertNotIn('2026-12-22T00:00:00Z', log)
         self.assertEqual(offered, {'telemetry': 1, 'gpu': 1})
         self.assertEqual(json.loads(support.read_text())['smoke'], 'passed')
@@ -1986,7 +2002,6 @@ kube() {
             self.assertEqual(offered, {'telemetry': 1})
             record = json.loads(support.read_text())
             self.assertEqual((record['state'], record['reason']), ('withdrawn', 'smoke_failed'))
-            self.assertFalse((install / 'annotations').exists())
         # The new gVisor release does not support the driver, or Kubernetes has
         # no GPU: Control Center notices both, and an operator can fix them
         # without another run, so the host keeps offering GPUs.
@@ -2006,7 +2021,7 @@ kube() {
         for changes in ({'saved': False}, {'handlers': False}, {'offered': False}):
             result, log, offered = run(**changes)
             self.assertEqual((log, result.stderr), (earlier, ''), changes)
-            self.assertFalse((install / 'applied').exists())
+            self.assertFalse((install / 'applied').exists() or (install / 'annotations').exists())
         # An error in the test itself does not stop the update either.
         result, log, offered = run(script='gpu_smoke_record() { false; echo unreachable; }')
         self.assertIn('warning: the GPU smoke test stopped before it could record its outcome', result.stderr)

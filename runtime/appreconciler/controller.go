@@ -42,8 +42,9 @@ type Controller struct {
 	fault        string
 	recoverOwner bool
 	settled      bool // Owned by the reconciliation loop.
-	// gpu is the GPU model of the last node read, for safety. Owned by the
-	// reconciliation loop.
+	// gpu is the GPU model of the last node read, for safety. It is not saved:
+	// a Runtime that restarts during a Kubernetes outage lists no GPU until the
+	// outage ends. Owned by the reconciliation loop.
 	gpu *runner.GPU
 }
 

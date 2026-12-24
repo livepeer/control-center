@@ -417,6 +417,8 @@ upgrade_host_components() {
   CONFIG_URL='' render_template "$SCRIPT_DIR/config/traefik.yaml" "$INSTALL_DIR/k3s/server/manifests/livepeer-traefik-config.yaml"
   wait_traefik_release
   gvisor_smoke_test
+  # A failed test withdraws the GPUs, which a superseded release must not do.
+  require_current_host_plan
   update_gpu_smoke_test
   require_current_host_plan
   install -d -m 0755 "$INSTALL_DIR/volumes/installed-software"
