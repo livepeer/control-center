@@ -250,7 +250,7 @@ allowed `video`. Start Pods named together at once, except where it says so:
 | Machine | Tests | Expected |
 | --- | --- | --- |
 | Any GPU | `blind`, then `blind-video` | The app's GPU usable, then every GPU refused |
-| Two GPUs | `hold`; once it logs `holding the GPU`, `reach`. The same with a new `hold` and `reach-video` | `reach` uses its own GPU and is refused the other. It finishes while `hold` still runs, which then finds its GPU memory unchanged |
+| Two GPUs | `hold`; once it logs `holding the GPU`, `reach`. The same with a new `hold` and `reach-video` | The two print different `/dev/nvidiaN` files; with the same one, they share a GPU and the test has failed, even if `reach` says `ok`. `reach` uses its own GPU and is refused the other. It finishes while `hold` still runs, which then finds its GPU memory unchanged |
 | Two GPUs | `memory-write probe`, then `memory-read memory-read` | Different UUIDs in the first two; no `0xA5` or nonzero byte in the last two |
 | Two GPUs | `two-gpus` | Two CUDA devices |
 | GeForce | `probe`, `vectoradd-void`, `memory-write`, `memory-read`, `transcode`, `nvenc-sessions`, one at a time | As on the L4 |

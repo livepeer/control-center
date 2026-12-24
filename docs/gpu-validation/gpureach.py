@@ -13,6 +13,8 @@
 #
 # A second argument says how many GPUs the container asked for, 1 by default. It
 # must not have device files of more: the driver would let it use those as well.
+# One container cannot tell whether another was given the same GPU. For that,
+# compare its own device files with those that the other test prints.
 #
 # Only the driver's answer that permission is missing counts as a refusal; any
 # other error says nothing about the rule.
