@@ -2279,11 +2279,12 @@ stage_manifests
 install_machine_secret() { :; }
 bound=0
 enroll_secrets() { bound=1; }
+gvisor_smoke_url() { printf 'https://api.example/healthz'; }
 kube() {
   printf '%s\\n' "$*" >> "$INSTALL_DIR/cluster-steps"
   if [[ "$*" == 'get nodes -o name' ]]; then printf 'node/test-node'; fi
   if [[ "$*" == *'create secret generic'* ]]; then printf '{}'; fi
-  if [[ "$*" == 'apply -f -' ]]; then cat >/dev/null; fi
+  if [[ "$*" == *'apply -f -' ]]; then cat >/dev/null; fi
   if [[ "$*" == *'rollout status deployment/orchestrator'* ]]; then (( bound == 1 )); fi
 }
 bootstrap_cluster
