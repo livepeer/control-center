@@ -1,3 +1,5 @@
+import { SectionDetails } from './section-link'
+
 // Keep the loopback port fixed so it matches the registered OAuth redirect URI.
 const callbackPort = 3118
 const serverName = 'livepeer-control-center'
@@ -11,8 +13,7 @@ export function MCPAccess({ url: address, client_id: client, telemetry_enabled: 
   const antigravityConfig = JSON.stringify({
     mcpServers: { [serverName]: { serverUrl: address, oauth: { clientId: client } } },
   }, null, 2)
-  return <details className="machine-panel mcp-panel">
-    <summary>Connect to MCP</summary>
+  return <SectionDetails id="mcp" className="machine-panel mcp-panel" summary="Connect to MCP">
     <div className="mcp-body">
       <p>{telemetry ? 'Use one sign-in to check machine status, query metrics and logs, and manage app policy.' : 'Use one sign-in to check machine status and manage app policy.'}</p>
       <dl className="mcp-values">
@@ -36,5 +37,5 @@ export function MCPAccess({ url: address, client_id: client, telemetry_enabled: 
       <pre className="mcp-command" aria-label="Antigravity configuration"><code>{antigravityConfig}</code></pre>
       <p className="mcp-next">Choose <strong>Authenticate</strong> for <code>{serverName}</code> and paste the authorization code from your browser into Antigravity. In the CLI, run <code>/mcp</code> to open the server’s actions.</p>
     </div>
-  </details>
+  </SectionDetails>
 }

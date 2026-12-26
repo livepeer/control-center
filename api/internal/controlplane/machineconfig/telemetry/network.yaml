@@ -18,3 +18,18 @@ spec:
   - from:
     - podSelector: {matchLabels: {app: livepeer-telemetry-agent}}
     ports: [{protocol: TCP, port: 9100}]
+---
+# The App Reconciler's own policy admits only Flux. This one adds the agent's
+# vmagent, and goes away with telemetry. The port also serves app artifacts:
+# they hold no secret values, and the agent can read the Pods made from them.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: livepeer-app-reconciler-telemetry, namespace: flux-system}
+spec:
+  podSelector: {matchLabels: {app: livepeer-app-reconciler}}
+  policyTypes: [Ingress]
+  ingress:
+  - from:
+    - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: livepeer-telemetry}}
+      podSelector: {matchLabels: {app: livepeer-telemetry-agent}}
+    ports: [{protocol: TCP, port: 8080}]

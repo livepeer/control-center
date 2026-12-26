@@ -355,11 +355,62 @@ smoke_test() {
   gvisor_smoke_test
 }
 
+# The ranges that config/firewall.nft keeps gVisor Pods from, beside the host's
+# own networks.
+GVISOR_BLOCKED_IPV4='0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.0.2.0/24, 192.88.99.0/24, 192.168.0.0/16, 198.18.0.0/15, 198.51.100.0/24, 203.0.113.0/24, 224.0.0.0/4, 240.0.0.0/4'
+
+# gvisor_reaches tells whether the firewall lets gVisor Pods connect to the IPv4
+# address $1.
+gvisor_reaches() {
+  awk -v address="$1" -v blocked="$GVISOR_BLOCKED_IPV4" '
+    function number(ip, a) {split(ip, a, "."); return a[1]*16777216 + a[2]*65536 + a[3]*256 + a[4]}
+    BEGIN {
+      count = split(blocked, ranges, ", ")
+      for (i = 1; i <= count; i++) {
+        split(ranges[i], parts, "/"); size = 2^(32 - parts[2])
+        if (int(number(address) / size) == int(number(parts[1]) / size)) exit 1
+      }
+    }' && ! nft get element inet livepeer_bootstrap local_ipv4 "{ $1 }" >/dev/null 2>&1
+}
+
+# gvisor_smoke_target prints what the gVisor smoke test requests: the health
+# endpoint of the enrolled API, and for curl's --resolve the address that the
+# host finds for it. The firewall lets gVisor Pods reach only public addresses on
+# port 443, so an API that they cannot reach by design, such as one on a private
+# network, is replaced by a public site.
+gvisor_smoke_target() {
+  local api authority host addresses address
+  api=$(cat "$INSTALL_DIR/credentials/config-url")
+  [[ "$api" =~ ^https?://[a-zA-Z0-9/_.:-]+/v1/nodes/[a-z2-7]+/config$ ]] || die 'invalid saved configuration URL'
+  api=${api%/v1/nodes/*}
+  authority=${api#*://} authority=${authority%%/*}
+  if [[ "$api" == https://* && ( "$authority" != *:* || "$authority" == *:443 ) ]]; then
+    host=${authority%:443}
+    addresses=$(getent ahostsv4 "$host" | awk '!seen[$1]++ {print $1}') || addresses=''
+    # A name that does not resolve here is a failure for the test to report.
+    [[ -n "$addresses" ]] || { printf '%s/healthz' "$api"; return; }
+    for address in $addresses; do
+      if gvisor_reaches "$address"; then printf '%s/healthz %s:443:%s' "$api" "$host" "$address"; return; fi
+    done
+  fi
+  log "notice: the firewall keeps gVisor Pods from $api, so the gVisor smoke test requests https://example.com/ instead"
+  printf 'https://example.com/'
+}
+
 gvisor_smoke_test() {
+  local target url resolve='' output="$INSTALL_DIR/logs/gvisor-smoke.log"
+  target=$(gvisor_smoke_target)
+  url=${target%% *}
+  [[ "$target" != *' '* ]] || resolve=${target#* }
   kube -n livepeer delete pod/livepeer-gvisor-smoke --ignore-not-found --wait=true >/dev/null
-  kube -n livepeer apply -f "$SCRIPT_DIR/manifests/gvisor-smoke.yaml"
-  kube -n livepeer wait pod/livepeer-gvisor-smoke --for=jsonpath='{.status.phase}'=Succeeded --timeout=180s
-  kube -n livepeer logs livepeer-gvisor-smoke > "$INSTALL_DIR/logs/gvisor-smoke.log"
+  sed -e "s|@PROBE_URL@|$url|" -e "s|@PROBE_RESOLVE@|$resolve|" "$SCRIPT_DIR/manifests/gvisor-smoke.yaml" |
+    kube -n livepeer apply -f -
+  if ! kube -n livepeer wait pod/livepeer-gvisor-smoke --for=jsonpath='{.status.phase}'=Succeeded --timeout=180s; then
+    kube -n livepeer logs livepeer-gvisor-smoke > "$output" 2>&1 || true
+    log "error: the gVisor smoke test, which requests $url from a gVisor Pod, did not pass; see $output and the Pod livepeer-gvisor-smoke in the livepeer namespace"
+    return 1
+  fi
+  kube -n livepeer logs livepeer-gvisor-smoke > "$output"
   kube -n livepeer delete pod/livepeer-gvisor-smoke --wait=false >/dev/null
 }
 

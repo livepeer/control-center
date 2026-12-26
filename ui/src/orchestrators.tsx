@@ -4,6 +4,7 @@ import type { Session } from '@supabase/supabase-js'
 import { api, APIError } from './api'
 import { InvitationAcceptance, OrchestratorMembers } from './orchestrator-members'
 import { RetirementDialog, retiredOrchestratorsPath, retirementRecordURL } from './orchestrator-retirement'
+import { settleOrchestratorSection } from './section-link'
 
 type Orchestrator = { address: string; display_name: string }
 type Props = { session: Session; invitation: string | null; clearInvitation: () => void; header: (selector: ReactNode) => ReactNode; children: (address: string | null, authorityFailure: (error: unknown) => void) => ReactNode }
@@ -42,6 +43,7 @@ export function OrchestratorWorkspace({ session, invitation, clearInvitation, he
       const wanted = preferredSelection.current
       setSelected(current => list.find(o => o.address === wanted)?.address ?? (list.some(o => o.address === current) ? current : list.find(o => o.address === saved)?.address ?? list[0]?.address ?? null))
       if (list.some(o => o.address === wanted)) preferredSelection.current = null
+      else if (wanted) settleOrchestratorSection()
       setOrchestrators(list); setMode(config.mode); setProblem('')
     } catch (error) {
       if (!controller.signal.aborted) { setProblem(error instanceof Error ? error.message : 'Could not load orchestrators.') }

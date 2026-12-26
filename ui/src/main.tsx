@@ -1,4 +1,4 @@
-import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react'
+import React, { Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import ReactDOM from 'react-dom/client'
 import { createClient } from '@supabase/supabase-js'
 import type { Session, SupabaseClient } from '@supabase/supabase-js'
@@ -17,6 +17,7 @@ import { FleetPerformance, FleetTelemetry, MachineTelemetry } from './telemetry-
 import { AppAccess, appAccessPath, appAccessRequest } from './app-access'
 import { grafanaDashboard, type GrafanaDashboard } from './grafana'
 import { MCPAccess, type MCPConfig } from './mcp-access'
+import { SectionDetails, SectionHeading, awaitSection, sectionFragment } from './section-link'
 
 type AuthConfig = { supabase_url: string; supabase_publishable_key: string; mcp?: MCPConfig }
 type OperatorConfig = { public_api_url: string; secrets_url: string }
@@ -36,8 +37,8 @@ function orchestratorPerformanceView(pathname: string) {
 }
 
 function consolePage(destination: string) {
-  const path = destination.split('?')[0]
-  return fleetMachineView(path) || orchestratorMachineView(path) || orchestratorPerformanceView(path) || path === retiredOrchestratorsPath || path === adminOrchestratorsPath || path === orchestratorBlocklistPath || path === appAccessPath
+  const path = destination.split(/[?#]/)[0]
+  return (path === '/' && destination.includes('#')) || fleetMachineView(path) || orchestratorMachineView(path) || orchestratorPerformanceView(path) || path === retiredOrchestratorsPath || path === adminOrchestratorsPath || path === orchestratorBlocklistPath || path === appAccessPath
 }
 
 function rememberConsolePage(destination = '') {
@@ -96,7 +97,7 @@ function Login({ client, purpose }: { client: SupabaseClient; purpose?: string }
   }
   async function google() {
     setBusy(true); setProblem('')
-    rememberConsolePage(window.location.pathname + window.location.search)
+    rememberConsolePage(window.location.pathname + window.location.search + sectionFragment(window.location.hash))
     try {
       const { error } = await client.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: `${window.location.origin}/auth/callback` } })
       if (error) throw error
@@ -210,9 +211,6 @@ function MachineConsole({ session, address, authorityFailure }: { session: Sessi
   const [now, setNow] = useState(Date.now())
   const generation = useRef<AbortController | null>(null)
   useEffect(() => () => generation.current?.abort(), [])
-  const focusMachines = useCallback((heading: HTMLHeadingElement | null) => {
-    if (window.location.hash === '#machines' && new URLSearchParams(window.location.search).get('orchestrator_address') === address) heading?.focus()
-  }, [address])
   const generate = useCallback(async () => {
     generation.current?.abort()
     const controller = new AbortController(); generation.current = controller
@@ -244,9 +242,9 @@ function MachineConsole({ session, address, authorityFailure }: { session: Sessi
       <div className="breadcrumb">ORCHESTRATOR<ChevronRight size={12} /><span>OVERVIEW</span></div>
       <div className="page-heading"><div><span className="eyebrow green">YOUR COMPUTE, CONNECTED</span><h1>Let’s put your machines to work.</h1><p className="muted">Connect a machine. We’ll take care of the configuration.</p></div><a href="#machines" className="text-link">View machines<ArrowDown size={15} /></a></div>
       <div className="onboarding-grid">
-        <section className="connect-card" aria-labelledby="connect-title">
+        <section className="connect-card" aria-labelledby="connect">
           <div className="connect-heading"><span className="terminal-badge"><Terminal size={19} /></span><span>CONNECT A MACHINE</span><span className="step-pill">01 / 02</span></div>
-          <h2 id="connect-title">One command. You’re connected.</h2><p>Run this on your machine to enroll it with this orchestrator.</p>
+          <SectionHeading id="connect" level="h2">One command. You’re connected.</SectionHeading><p>Run this on your machine to enroll it with this orchestrator.</p>
           <div className="command-window"><div className="command-bar"><div className="window-dots"><i /><i /><i /></div><span>root@your-machine ~</span><span>POSIX SH</span></div><div className="command-body"><span className="prompt">$</span><code aria-label="Bootstrap command">{command || (busy ? 'Generating your command…' : 'Generate a command to get started.')}</code></div></div>
           {tokenProblem && <Notice>{tokenProblem}</Notice>}
           <div className="command-actions"><button className="button lime" onClick={copy} disabled={!enrollment || seconds === 0 || busy}>{copied ? <CheckCheck size={16} /> : <Copy size={16} />}{copied ? 'Command copied' : 'Copy command'}</button><button className="regenerate" onClick={generate} disabled={busy}><RefreshCw size={14} className={busy ? 'spin' : ''} />{seconds === 0 && enrollment ? 'Generate new token' : 'Refresh token'}</button><span className="expiry"><span className={`status-dot ${seconds > 0 ? 'active' : ''}`} />{enrollment ? seconds > 0 ? `Expires in ${Math.ceil(seconds / 60)} min` : 'Token expired' : 'One-hour enrollment window'}</span></div>
@@ -254,13 +252,13 @@ function MachineConsole({ session, address, authorityFailure }: { session: Sessi
         </section>
         <aside className="before-card"><span className="eyebrow">BEFORE YOU RUN</span><h3>A quick preflight.</h3><ol className="preflight-list"><li><span>1</span><div><strong>Start with a Linux machine</strong><p>Debian or Ubuntu · amd64<br />2 CPUs · 4 GB RAM · 10 GB free</p></div></li><li><span>2</span><div><strong>Prepare the host tools</strong><p>Install curl, jq, nftables and the other <a href="https://github.com/livepeer/control-center/blob/main/runtime/README.md#prerequisites">prerequisite packages</a>. The API and image registries must be reachable from the host and its pods.</p></div></li><li><span>3</span><div><strong>Run as root</strong><p>Run the command on the target host. See the <a href="https://github.com/livepeer/control-center/blob/main/runtime/README.md">sudo instructions</a> if needed.</p></div></li></ol><div className="preflight-note"><Terminal size={15} /><span>Your machine handles the setup.<br />Keep the terminal open until it finishes.</span></div></aside>
       </div>
-      <section id="machines" className="machines-section" aria-labelledby="machines-title"><div className="section-heading"><div><h2 id="machines-title" ref={focusMachines} tabIndex={-1}>Your machines<span className="count">{machines?.length ?? '—'}</span></h2><p className="muted">Every connected machine, in one place.</p></div><span className="auto-refresh"><span className="status-dot active" />Updates automatically</span></div>
+      <section className="machines-section" aria-labelledby="machines"><div className="section-heading"><div><SectionHeading id="machines" level="h2">Your machines<span className="count">{machines?.length ?? '—'}</span></SectionHeading><p className="muted">Every connected machine, in one place.</p></div><span className="auto-refresh"><span className="status-dot active" />Updates automatically</span></div>
         {machineProblem && <Notice>{machineProblem}</Notice>}
-        <div className="machine-panel">{machines === null ? <div className="empty-state"><RefreshCw size={22} className="spin" /><h3>Loading your machines…</h3></div> : machines.length === 0 ? <div className="empty-state"><div className="empty-icon"><Server size={25} /><span><Plus size={12} /></span></div><h3>Your first machine starts here.</h3><p>Run the command above. Your machine will appear<br />here as soon as enrollment succeeds.</p><a href="#connect-title" className="text-link">Ready when you are<ArrowRight size={15} /></a></div> : <div className="table-scroll"><table><thead><tr><th>MACHINE</th><th>WORK READINESS</th><th>ENROLLED / RETIRED</th><th>LAST BUNDLE REQUEST</th><th>RUNTIME</th></tr></thead><tbody>{machines.map(machine => <tr key={machine.node_id}><td><div className="machine-name"><span className="machine-glyph"><Server size={17} /></span><div><strong>{machine.hostname}</strong><code>{machine.node_id}</code></div></div></td><td><MachineReadinessBadge machine={machine} /><MachineGPUDriver machine={machine} /></td><td>{new Date(machine.created_at).toLocaleString()}</td><td>{machine.last_config_fetch_at ? new Date(machine.last_config_fetch_at).toLocaleString() : 'Awaiting first bundle request'}</td><td><a className="button fleet-action" href={`/orchestrators/${address}/machines/${machine.node_id}/status`} aria-label={`View status for ${machine.hostname}`}>View status</a></td></tr>)}</tbody></table></div>}</div>
+        <div className="machine-panel">{machines === null ? <div className="empty-state"><RefreshCw size={22} className="spin" /><h3>Loading your machines…</h3></div> : machines.length === 0 ? <div className="empty-state"><div className="empty-icon"><Server size={25} /><span><Plus size={12} /></span></div><h3>Your first machine starts here.</h3><p>Run the command above. Your machine will appear<br />here as soon as enrollment succeeds.</p><a href="#connect" className="text-link">Ready when you are<ArrowRight size={15} /></a></div> : <div className="table-scroll"><table><thead><tr><th>MACHINE</th><th>WORK READINESS</th><th>ENROLLED / RETIRED</th><th>LAST BUNDLE REQUEST</th><th>RUNTIME</th></tr></thead><tbody>{machines.map(machine => <tr key={machine.node_id}><td><div className="machine-name"><span className="machine-glyph"><Server size={17} /></span><div><strong>{machine.hostname}</strong><code>{machine.node_id}</code></div></div></td><td><MachineReadinessBadge machine={machine} /><MachineGPUDriver machine={machine} /></td><td>{new Date(machine.created_at).toLocaleString()}</td><td>{machine.last_config_fetch_at ? new Date(machine.last_config_fetch_at).toLocaleString() : 'Awaiting first bundle request'}</td><td><a className="button fleet-action" href={`/orchestrators/${address}/machines/${machine.node_id}/status`} aria-label={`View status for ${machine.hostname}`}>View status</a></td></tr>)}</tbody></table></div>}</div>
         <p className="table-note">Open View status to check work readiness, deployment, apps, tunnel provisioning and discovery, with the machine's metrics and logs. Runtime reporting alone does not mean a node can receive work.</p>
-        {!!machines?.length && <details className="machine-panel fleet-panel" onToggle={event => setFleetOpen(event.currentTarget.open)}><summary>Fleet metrics</summary>
+        {!!machines?.length && <SectionDetails id="fleet-metrics" className="machine-panel fleet-panel" summary="Fleet metrics" onToggle={event => setFleetOpen(event.currentTarget.open)}>
           {fleetOpen && <Suspense fallback={<p className="muted" role="status">Loading fleet metrics…</p>}><FleetTelemetry session={session} address={address} machines={machines} authorityFailure={authorityFailure} /></Suspense>}
-        </details>}
+        </SectionDetails>}
         {!!machines?.length && <p className="performance-entry"><a className="button fleet-action" href={`/orchestrators/${address}/performance`}>View app performance<ArrowRight size={15} aria-hidden="true" /></a><span className="table-note">Calls, failures and latency by app and machine, with the sessions behind them.</span></p>}
         {!!machines?.length && <p className="performance-entry"><GrafanaLink dashboard="lp-fleet" variables={{ orchestrator: address }}>Open in Grafana</GrafanaLink>{grafanaDashboard('lp-fleet', {}) && <span className="table-note">Your fleet's dashboards, where you can also build your own from your metrics and logs.</span>}</p>}
       </section>
@@ -270,6 +268,8 @@ function MachineConsole({ session, address, authorityFailure }: { session: Sessi
 
 function Dashboard({ client, session, invitation, dismissInvitation, mcp }: { client: SupabaseClient; session: Session; invitation: string | null; dismissInvitation: () => void; mcp?: MCPConfig }) {
   const [logoutProblem, setLogoutProblem] = useState('')
+  // What the person did to sign in does not count. Runs before the sections' effects.
+  useLayoutEffect(awaitSection, [])
   const machineView = fleetMachineView(window.location.pathname)
   const orchestratorMachine = orchestratorMachineView(window.location.pathname)
   const performancePage = orchestratorPerformanceView(window.location.pathname)

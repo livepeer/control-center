@@ -3,6 +3,7 @@ import type { Session } from '@supabase/supabase-js'
 import { api as requestAPI, APIError } from './api'
 import { b64, saveServicePin, sealUploadKey, servicePin, verifyServiceResponse } from './secret-crypto'
 import type { ServiceKeys, ServiceTrust } from './secret-crypto'
+import { SectionHeading } from './section-link'
 
 type Secret = { orchestrator_address: string; secret_id: string; name: string; key: string; version_id: string; revision: number; deleted: boolean }
 type Reference = { name: string; secret: string; key: string }
@@ -221,7 +222,7 @@ export function OperatorSecrets({session, origin, address, authorityFailure}: {s
  }
  const inventoryGroups = [...new Set((secrets ?? []).map(secret => secret.name))].sort()
  return <section className="machines-section operator-secrets" aria-label="Operator secrets">
-  <div className="section-heading"><div><h2>Secrets and app access</h2><p className="muted">Choose an app and secret group, then manage its key/value entries. Values stay hidden.</p></div><button className="button" disabled={busy || loading} onClick={() => void refresh()}>Refresh secrets</button></div>
+  <div className="section-heading"><div><SectionHeading id="secrets" level="h2">Secrets and app access</SectionHeading><p className="muted">Choose an app and secret group, then manage its key/value entries. Values stay hidden.</p></div><button className="button" disabled={busy || loading} onClick={() => void refresh()}>Refresh secrets</button></div>
   {loadProblem && <div className="notice error" role="alert">{loadProblem} Refresh to try again.</div>}
   {problem && <div className="notice error" role="alert">{problem}</div>}
   {message && <div className="notice success" role="status">{message}</div>}

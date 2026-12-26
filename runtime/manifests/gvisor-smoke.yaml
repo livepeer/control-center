@@ -1,3 +1,7 @@
+# The gVisor smoke test requests one URL from a gVisor Pod and checks the
+# server's certificate. Bootstrap fills in the URL and the address that the host
+# finds for its name (gvisor_smoke_target). The DNS servers are the only ones
+# the firewall lets gVisor Pods use, as for apps.
 apiVersion: v1
 kind: Pod
 metadata:
@@ -14,18 +18,39 @@ spec:
   restartPolicy: Never
   containers:
   - name: smoke
-    image: busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
+    image: curlimages/curl:8.24.0@sha256:7e4453d5b75226300a567e6b7b865d8c0da503d1550bbf5cd57849d69c8d9d4c
+    env: [{name: PROBE_URL, value: '@PROBE_URL@'}, {name: PROBE_RESOLVE, value: '@PROBE_RESOLVE@'}]
     command:
     - sh
     - -ec
     - |
-      dmesg | grep -q 'Starting gVisor'
-      for attempt in $(seq 1 20); do
-        if nslookup example.com &&
-          wget -T 3 --no-check-certificate -qO- https://example.com >/dev/null; then
+      dmesg | grep -q 'Starting gVisor' || { echo 'this Pod does not run under gVisor'; exit 1; }
+      # Stop before bootstrap stops waiting, but outlast an API restart.
+      end=$(($(date +%s) + 140)) resolve=
+      while [ "$(date +%s)" -lt "$end" ]; do
+        # Apps resolve names with public DNS, so it must answer, even if the
+        # request does not need it. One of the two servers is enough: the
+        # lookup gives each 2 s, within the 5 s for both.
+        if ! timeout 5 nslookup -timeout=2 -retry=2 -type=a example.com >/dev/null 2>&1; then
+          echo 'public DNS does not answer'
+          sleep 2
+          continue
+        fi
+        # curl exits 0 for any HTTP status, and follows no redirect.
+        code=0
+        status=$(curl -q -4 -sS --proto '=https' --max-time 8 $resolve -o /dev/null -w '%{http_code}' "$PROBE_URL") || code=$?
+        if [ "$code $status" = '0 200' ]; then
           echo gvisor-ok
           exit 0
         fi
+        # 6: public DNS does not have the name, such as one that only the
+        # operator's own DNS has.
+        if [ "$code" = 6 ] && [ -z "$resolve" ] && [ -n "$PROBE_RESOLVE" ]; then
+          echo "public DNS does not resolve $PROBE_URL; using the host's answer, $PROBE_RESOLVE"
+          resolve="--resolve $PROBE_RESOLVE"
+          continue
+        fi
+        echo "$PROBE_URL: HTTP status $status, curl exit code $code"
         sleep 2
       done
       exit 1

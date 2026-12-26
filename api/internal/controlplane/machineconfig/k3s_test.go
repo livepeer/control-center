@@ -1,10 +1,14 @@
 package machineconfig
 
 import (
+	"bytes"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -216,5 +220,73 @@ func TestUnpairedRuntimeDoesNotIssueAutomaticK3sPlan(t *testing.T) {
 				t.Fatal("a held plan must retain the verified retry image and cordon toleration")
 			}
 		})
+	}
+}
+
+// A drain runs before K3s is replaced, against the minor that the host upgrades
+// from, and kubectl supports API servers at most one minor away. Hosts upgrade
+// within the pinned minor or from the one before it.
+func TestK3sDrainClientSupportsUpgradePath(t *testing.T) {
+	pin, err := os.ReadFile("../../../../runtime/config/k3s-upgrade-image")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const key = "SYSTEM_UPGRADE_JOB_KUBECTL_IMAGE"
+	type configMap struct {
+		Kind     string
+		Metadata struct{ Name, Namespace string }
+		Data     map[string]string
+	}
+	files := bundleFiles(t, telemetryDesired())
+	var controller struct {
+		Patches []struct {
+			Target struct{ Kind, Name string }
+			Patch  string
+		}
+	}
+	if err := yaml.Unmarshal(files["system/upgrade-controller/kustomization.yaml"], &controller); err != nil {
+		t.Fatal(err)
+	}
+	var pinned configMap
+	for _, patch := range controller.Patches {
+		if patch.Target.Kind != "ConfigMap" {
+			continue
+		}
+		if err := yaml.Unmarshal([]byte(patch.Patch), &pinned); err != nil {
+			t.Fatal(err)
+		}
+		if patch.Target.Name != pinned.Metadata.Name {
+			t.Fatal("the patch names another ConfigMap than its target", patch.Target.Name, pinned.Metadata.Name)
+		}
+	}
+	// Kustomize ignores a patch without a target, which would leave the
+	// upstream manifest's image in place.
+	upstream := 0
+	decoder := yaml.NewDecoder(bytes.NewReader(files["system/upgrade-controller/suc.yaml"]))
+	for {
+		var object configMap
+		if err := decoder.Decode(&object); err == io.EOF {
+			break
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		if object.Kind == "ConfigMap" && object.Metadata == pinned.Metadata && object.Data[key] != "" {
+			upstream++
+		}
+	}
+	if upstream != 1 {
+		t.Fatalf("the kubectl image is patched into %d ConfigMaps of the controller, want 1", upstream)
+	}
+	client := regexp.MustCompile(`^rancher/kubectl:v1\.(\d+)\.\d+@sha256:[0-9a-f]{64}$`).FindStringSubmatch(pinned.Data[key])
+	target := regexp.MustCompile(`^v1\.(\d+)\.`).FindStringSubmatch(string(pin))
+	if client == nil || target == nil {
+		t.Fatal("cannot read the pinned releases", pinned.Data[key], string(pin))
+	}
+	kubectl, _ := strconv.Atoi(client[1])
+	k3s, _ := strconv.Atoi(target[1])
+	for _, server := range []int{k3s - 1, k3s} {
+		if kubectl < server-1 || kubectl > server+1 {
+			t.Errorf("kubectl 1.%d cannot drain a 1.%d host that upgrades to 1.%d", kubectl, server, k3s)
+		}
 	}
 }

@@ -10,9 +10,11 @@ from pathlib import Path
 import re
 import shutil
 import signal
+import ssl
 import subprocess
 import tarfile
 import tempfile
+import textwrap
 import threading
 import time
 import sys
@@ -2277,11 +2279,12 @@ stage_manifests
 install_machine_secret() { :; }
 bound=0
 enroll_secrets() { bound=1; }
+gvisor_smoke_target() { printf 'https://api.example/healthz'; }
 kube() {
   printf '%s\\n' "$*" >> "$INSTALL_DIR/cluster-steps"
   if [[ "$*" == 'get nodes -o name' ]]; then printf 'node/test-node'; fi
   if [[ "$*" == *'create secret generic'* ]]; then printf '{}'; fi
-  if [[ "$*" == 'apply -f -' ]]; then cat >/dev/null; fi
+  if [[ "$*" == *'apply -f -' ]]; then cat >/dev/null; fi
   if [[ "$*" == *'rollout status deployment/orchestrator'* ]]; then (( bound == 1 )); fi
 }
 bootstrap_cluster
@@ -2341,6 +2344,207 @@ write_host_configuration
         management = next(r for r in resources if r['kind'] == 'Kustomization')
         self.assertFalse(management['spec']['wait'])
         self.assertNotIn('dependsOn', management['spec'])
+
+
+class GvisorSmokeTests(TempTest):
+    shell = ShellTests.shell
+    manifest = PROJECT / 'manifests/gvisor-smoke.yaml'
+
+    def setUp(self):
+        super().setUp()
+        for directory in ('credentials', 'logs'):
+            (self.root / directory).mkdir()
+
+    def enroll(self, api):
+        (self.root / 'credentials/config-url').write_text(f'{api}/v1/nodes/{"a" * 26}/config\n')
+
+    def test_blocked_ranges_match_the_firewall(self):
+        # The firewall's rule is the one that applies; the script only predicts it.
+        rules = (PROJECT / 'config/firewall.nft').read_text()
+        dropped, = re.findall(r'chain gvisor_egress \{.*?ip daddr \{ ([^}]+) \} drop', rules, re.S)
+        self.assertIn(f"GVISOR_BLOCKED_IPV4='{dropped}'\n", SCRIPT.read_text())
+
+    def test_requests_the_enrolled_api_when_the_firewall_allows_it(self):
+        task = '''INSTALL_DIR="$1" resolved="$2"
+getent() {
+  local address type
+  [[ "$*" == "ahostsv4 api.example" ]] || { echo "unexpected lookup: $*" >&2; return 1; }
+  [[ -n "$resolved" ]] || return 2
+  for address in $resolved; do
+    for type in 'STREAM api.example' DGRAM RAW; do printf '%-15s %s\\n' "$address" "$type"; done
+  done
+}
+nft() { [[ "$*" == 'get element inet livepeer_bootstrap local_ipv4 { 11.22.33.7 }' ]]; }
+gvisor_smoke_target
+'''
+        public = 'https://example.com/'
+        for api, resolved, want in (
+            ('https://api.example', '8.8.8.8', 'https://api.example/healthz api.example:443:8.8.8.8'),
+            ('https://api.example:443', '8.8.8.8', 'https://api.example:443/healthz api.example:443:8.8.8.8'),
+            ('https://api.example/control/plane', '8.8.8.8', 'https://api.example/control/plane/healthz api.example:443:8.8.8.8'),
+            # One public address is enough.
+            ('https://api.example', '10.1.2.3 8.8.8.8', 'https://api.example/healthz api.example:443:8.8.8.8'),
+            # Just outside the blocked ranges.
+            ('https://api.example', '172.32.0.1', 'https://api.example/healthz api.example:443:172.32.0.1'),
+            ('https://api.example', '100.128.0.1', 'https://api.example/healthz api.example:443:100.128.0.1'),
+            # A name that does not resolve must fail the test, not skip the API.
+            ('https://api.example', '', 'https://api.example/healthz'),
+            ('https://api.example', '172.31.255.255', public),
+            ('https://api.example:443', '172.31.255.255', public),
+            ('https://api.example', '100.71.105.52', public),
+            ('https://api.example', '192.168.1.5', public),
+            ('https://api.example', '255.255.255.255', public),
+            # The host's own networks.
+            ('https://api.example', '11.22.33.7', public),
+            ('https://api.example:8443', '8.8.8.8', public),
+            ('http://api.example', '8.8.8.8', public),
+        ):
+            with self.subTest(api=api, resolved=resolved):
+                self.enroll(api)
+                result = self.shell(task, str(self.root), resolved)
+                self.assertEqual((result.returncode, result.stdout), (0, want), result.stderr)
+                self.assertEqual('keeps gVisor Pods from' in result.stderr, want == public)
+                self.assertNotIn('unexpected lookup', result.stderr)
+        (self.root / 'credentials/config-url').write_text('https://api.example/|e id|/v1/nodes/a/config\n')
+        result = self.shell(task, str(self.root), '8.8.8.8')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('invalid saved configuration URL', result.stderr)
+
+    def test_applies_the_probe_and_keeps_the_reason_for_a_failure(self):
+        task = '''INSTALL_DIR="$1" phase="$2" printed="${3:-https://api.example/healthz api.example:443:8.8.8.8}"
+gvisor_smoke_target() { printf '%s' "$printed"; }
+kube() {
+  case "$*" in
+    *"apply -f -") cat > "$INSTALL_DIR/applied.yaml";;
+    *" wait "*) [[ "$phase" == Succeeded ]];;
+    *" logs "*) echo "probe $phase";;
+    *" delete "*) echo "delete $phase" >> "$INSTALL_DIR/deleted";;
+    *) return 1;;
+  esac
+}
+gvisor_smoke_test
+echo continued
+'''
+        self.assertNotIn('continued', self.shell(task, str(self.root), 'Failed').stdout)
+        self.assertEqual((self.root / 'logs/gvisor-smoke.log').read_text(), 'probe Failed\n')
+        result = self.shell(task, str(self.root), 'Failed')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('requests https://api.example/healthz from a gVisor Pod, did not pass', result.stderr)
+        # The failed Pod stays for diagnosis until the next run.
+        self.assertEqual((self.root / 'deleted').read_text(), 'delete Failed\n' * 2)
+        result = self.shell(task, str(self.root), 'Succeeded')
+        self.assertEqual((result.returncode, result.stdout), (0, 'continued\n'), result.stderr)
+        self.assertEqual((self.root / 'logs/gvisor-smoke.log').read_text(), 'probe Succeeded\n')
+        for target, url, resolve in (
+            ('https://api.example/healthz api.example:443:8.8.8.8', 'https://api.example/healthz', 'api.example:443:8.8.8.8'),
+            ('https://example.com/', 'https://example.com/', ''),
+        ):
+            self.assertEqual(self.shell(task, str(self.root), 'Succeeded', target).returncode, 0)
+            applied = (self.root / 'applied.yaml').read_text()
+            self.assertEqual(applied, self.manifest.read_text().replace('@PROBE_URL@', url).replace('@PROBE_RESOLVE@', resolve))
+            self.assertIn(f"{{name: PROBE_URL, value: '{url}'}}, {{name: PROBE_RESOLVE, value: '{resolve}'}}", applied)
+        # Outside gVisor, or with cluster DNS, the test would show nothing about apps.
+        self.assertIn('  runtimeClassName: gvisor\n  dnsPolicy: None\n', applied)
+
+    def test_probe_ends_before_bootstrap_stops_waiting(self):
+        probe = self.manifest.read_text()
+        window, = map(int, re.findall(r'date \+%s\) \+ (\d+)\)\)', probe))
+        request, = map(int, re.findall(r'--max-time (\d+) ', probe))
+        pause = max(map(int, re.findall(r'sleep (\d+)\n', probe)))
+        lookup, server = map(int, re.search(r'timeout (\d+) nslookup -timeout=(\d+) ', probe).groups())
+        function = SCRIPT.read_text().split('\ngvisor_smoke_test() {')[1].split('\n}\n')[0]
+        wait, = map(int, re.findall(r'--timeout=(\d+)s', function))
+        # The rest is for the image pull and the Pod's start.
+        self.assertLessEqual(window + lookup + request + pause, wait - 20)
+        self.assertGreaterEqual(window, 120)
+        # Both DNS servers get their turn.
+        servers, = re.findall(r'nameservers: \[([^]]+)\]', probe)
+        self.assertLess(len(servers.split(',')) * server, lookup)
+
+    def probe(self, url, env, kernel='Starting gVisor...', dns=True):
+        """Runs the Pod's own script, without gVisor and with a clock that gains
+        20 seconds at each look instead of its pauses."""
+        script = self.manifest.read_text().split('    - |\n')[1].split('    resources:')[0]
+        tools = self.root / 'tools'
+        tools.mkdir(exist_ok=True)
+        clock = self.root / 'clock'
+        clock.write_text('0')
+        for name, body in (('dmesg', f"echo '{kernel}'"), ('sleep', ':'),
+                           ('timeout', 'shift; exec "$@"'),  # macOS has none.
+                           ('nslookup', f'[ "$*" = "-timeout=2 -retry=2 -type=a example.com" ] && {str(dns).lower()}'),
+                           ('date', f'now=$(($(cat {clock}) + 20)); echo "$now" | tee {clock}')):
+            (tools / name).write_text(f'#!/bin/sh\n{body}\n')
+            (tools / name).chmod(0o755)
+        environment = {'PATH': f'{tools}:{self.env["PATH"]}', 'PROBE_URL': url, 'PROBE_RESOLVE': '', 'NO_PROXY': '*', **env}
+        return subprocess.run(['sh', '-ec', textwrap.dedent(script)], env=environment, text=True, capture_output=True)
+
+    def test_probe_needs_a_trusted_certificate_and_http_200(self):
+        restarting = [503, 503]
+
+        class API(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                status = {'/healthz': 200, '/moved': 302}.get(self.path, 503)
+                if self.path == '/restarting':
+                    status = restarting.pop() if restarting else 200
+                self.send_response(status)
+                self.send_header('Location', '/healthz')
+                self.send_header('Content-Length', '0')
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        certificate, key = self.root / 'cert.pem', self.root / 'key.pem'
+        subprocess.run(['openssl', 'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes',
+                        '-days', '1', '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost,DNS:api.invalid',
+                        '-keyout', str(key), '-out', str(certificate)], check=True, capture_output=True)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(certificate, key)
+        server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), API)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+        server.handle_error = lambda *args: None  # The probe refuses connections on purpose.
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        trusted = {'CURL_CA_BUNDLE': str(certificate)}
+        api = f'https://localhost:{server.server_port}'
+
+        plain = self.stack.enter_context(serve(API))
+        unknown = f'https://api.invalid:{server.server_port}/healthz'
+        resolved = {'PROBE_RESOLVE': f'api.invalid:{server.server_port}:127.0.0.1'}
+
+        result = self.probe(f'{api}/healthz', trusted)
+        self.assertEqual((result.returncode, result.stdout), (0, 'gvisor-ok\n'), result.stderr)
+        # An API that restarts is tried again.
+        result = self.probe(f'{api}/restarting', trusted)
+        self.assertEqual((result.returncode, result.stdout.count('HTTP status 503')), (0, 2), result.stderr)
+        # Public DNS need not have the name, but the certificate still counts.
+        result = self.probe(unknown, {**trusted, **resolved})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("using the host's answer", result.stdout)
+        # Without public DNS, apps cannot resolve names, so the test must fail,
+        # also for an API that is reached without it, such as this one.
+        for url in (unknown, f'{api}/healthz'):
+            result = self.probe(url, {**trusted, **resolved}, dns=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(set(result.stdout.splitlines()), {'public DNS does not answer'})
+        for name, url, env, reason in (
+            ('untrusted certificate', f'{api}/healthz', {}, 'certificate'),
+            ('certificate for another host', f'https://127.0.0.1:{server.server_port}/healthz', trusted, 'certificate'),
+            ('unavailable', f'{api}/other', trusted, 'HTTP status 503'),
+            ('redirect', f'{api}/moved', trusted, 'HTTP status 302'),
+            ('no TLS', f'{plain}/healthz', trusted, 'curl exit code 1\n'),
+            ('unknown name', unknown, trusted, 'curl exit code 6\n'),
+            ('unknown name, untrusted certificate', unknown, resolved, 'certificate'),
+        ):
+            with self.subTest(name):
+                result = self.probe(url, env)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn('gvisor-ok', result.stdout)
+                self.assertIn(reason, result.stdout + result.stderr)
+        result = self.probe(f'{api}/healthz', trusted, kernel='Linux version 6.8')
+        self.assertEqual((result.returncode, result.stdout), (1, 'this Pod does not run under gVisor\n'))
 
 
 if __name__ == '__main__':

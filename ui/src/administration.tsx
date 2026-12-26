@@ -8,6 +8,7 @@ import { MachineStatus, MachineGPUDriver, MachineReadinessBadge, type MachineRea
 import { MachineTelemetry } from './telemetry-lazy'
 import { adminOrchestratorsPath } from './orchestrator-retirement'
 import { orchestratorBlocklistPath } from './orchestrator-blocklist'
+import { SectionHeading } from './section-link'
 
 type Grant = { grant_id: string; email: string; user_id: string | null; current_email: string | null; revision: number; state: 'pending' | 'bound' | 'account_missing' }
 type FleetMachine = MachineReadinessSummary & { node_id: string; hostname: string; orchestrator_address: string; k3s_version: string; created_at: string }
@@ -35,8 +36,6 @@ export function Administration({ session, machineView }: { session: Session; mac
   const refreshing = useRef(false)
   const mounted = useRef(true)
   const refresh = useRef<() => void>(() => {})
-  const administrationHeading = useRef<HTMLHeadingElement>(null)
-  const fleetHeading = useRef<HTMLHeadingElement>(null)
 
   function invalidate(next: Capability) {
     version.current++
@@ -83,31 +82,6 @@ export function Administration({ session, machineView }: { session: Session; mac
       window.clearInterval(timer); document.removeEventListener('visibilitychange', visible)
     }
   }, [session.access_token, session.user.id])
-
-  useEffect(() => {
-    if (capability !== 'admin') return
-    const fragment = window.location.hash
-    const heading = fragment === '#administration-title' ? administrationHeading.current : fragment === '#machine-fleet' ? fleetHeading.current : null
-    if (!heading) return
-    heading.focus({ preventScroll: true })
-    heading.scrollIntoView({ behavior: 'instant' })
-    if (fragment !== '#administration-title') return
-    // The workspace above Administration can load after this heading mounts.
-    const observer = new ResizeObserver(() => {
-      const bounds = heading.getBoundingClientRect()
-      if (bounds.top < 0 || bounds.bottom > window.innerHeight) {
-        heading.scrollIntoView({ behavior: 'instant' })
-      }
-    })
-    const events = new AbortController()
-    const stop = () => { observer.disconnect(); events.abort() }
-    heading.addEventListener('blur', stop, { signal: events.signal })
-    for (const event of ['wheel', 'pointerdown', 'keydown']) {
-      window.addEventListener(event, stop, { capture: true, passive: true, signal: events.signal })
-    }
-    observer.observe(document.body)
-    return stop
-  }, [capability])
 
   async function change(path: string, method: string, body?: unknown) {
     if (mutating.current || capability !== 'admin') return
@@ -157,7 +131,7 @@ export function Administration({ session, machineView }: { session: Session; mac
 
   if (capability !== 'admin') return capability === 'unavailable' ? <div className="notice error" role="alert">{accessUnavailable}</div> : null
   return <section className="administration" aria-labelledby="administration-title">
-    <div className="section-heading"><div><h2 id="administration-title" ref={administrationHeading} tabIndex={-1}>Administration</h2><p className="muted">Manage administrator access and view the machine fleet.</p></div><div className="administration-links"><a className="button fleet-action" href={adminOrchestratorsPath}>Orchestrators</a><a className="button fleet-action" href={orchestratorBlocklistPath}>Blocklist</a></div></div>
+    <div className="section-heading"><div><SectionHeading id="administration-title" level="h2">Administration</SectionHeading><p className="muted">Manage administrator access and view the machine fleet.</p></div><div className="administration-links"><a className="button fleet-action" href={adminOrchestratorsPath}>Orchestrators</a><a className="button fleet-action" href={orchestratorBlocklistPath}>Blocklist</a></div></div>
     {problem && <div className="notice error" role="alert">{problem}</div>}
     {message && <div className="notice success" role="status">{message}</div>}
     <div className="admin-access">
@@ -170,7 +144,7 @@ export function Administration({ session, machineView }: { session: Session; mac
       <ul className="admin-list">{grants.map(grant => <li key={grant.grant_id}><div><strong>{grant.current_email || grant.email}</strong><span className="muted">{grant.user_id === session.user.id ? 'You' : grant.state === 'pending' ? 'Pending verified sign-in' : grant.state === 'account_missing' ? 'Account deleted or unavailable' : 'Administrator'}</span>{grant.user_id && <code>{grant.user_id}</code>}</div><button className="button" disabled={busy || grant.user_id === session.user.id} title={grant.user_id === session.user.id ? 'Another administrator must revoke your access.' : undefined} onClick={() => void change(`/api/admin/administrators/${grant.grant_id}`, 'DELETE')}>Revoke</button></li>)}</ul>
     </div>
     <Catalog session={session} authorityFailure={error => { invalidate(error.status === 503 ? 'unavailable' : 'ordinary'); setAccessProblem(error.message) }} />
-    <h3 id="machine-fleet" ref={fleetHeading} tabIndex={-1}>Machine fleet <span className="count">{machines.length}</span></h3>
+    <SectionHeading id="machine-fleet" level="h3">Machine fleet <span className="count">{machines.length}</span></SectionHeading>
     <div className="machine-panel table-scroll">
       <table><thead><tr><th>MACHINE</th><th>ORCHESTRATOR</th><th>K3S VERSION</th><th>LAST BUNDLE REQUEST</th><th>APPS</th><th>RUNTIME</th></tr></thead>
         <tbody>{machines.map(machine => {
