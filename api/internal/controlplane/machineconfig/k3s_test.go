@@ -1,6 +1,8 @@
 package machineconfig
 
 import (
+	"bytes"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -229,16 +231,56 @@ func TestK3sDrainClientSupportsUpgradePath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := telemetryDesired()
-	controller := string(bundleFiles(t, m)["system/upgrade-controller/kustomization.yaml"])
-	images := regexp.MustCompile(`(?m)^\s*SYSTEM_UPGRADE_JOB_KUBECTL_IMAGE: (.*)$`).FindAllStringSubmatch(controller, -1)
-	if len(images) != 1 {
-		t.Fatal("want one kubectl image for drains", images)
+	const key = "SYSTEM_UPGRADE_JOB_KUBECTL_IMAGE"
+	type configMap struct {
+		Kind     string
+		Metadata struct{ Name, Namespace string }
+		Data     map[string]string
 	}
-	client := regexp.MustCompile(`^rancher/kubectl:v1\.(\d+)\.\d+@sha256:[0-9a-f]{64}$`).FindStringSubmatch(images[0][1])
+	files := bundleFiles(t, telemetryDesired())
+	var controller struct {
+		Patches []struct {
+			Target struct{ Kind, Name string }
+			Patch  string
+		}
+	}
+	if err := yaml.Unmarshal(files["system/upgrade-controller/kustomization.yaml"], &controller); err != nil {
+		t.Fatal(err)
+	}
+	var pinned configMap
+	for _, patch := range controller.Patches {
+		if patch.Target.Kind != "ConfigMap" {
+			continue
+		}
+		if err := yaml.Unmarshal([]byte(patch.Patch), &pinned); err != nil {
+			t.Fatal(err)
+		}
+		if patch.Target.Name != pinned.Metadata.Name {
+			t.Fatal("the patch names another ConfigMap than its target", patch.Target.Name, pinned.Metadata.Name)
+		}
+	}
+	// Kustomize ignores a patch without a target, which would leave the
+	// upstream manifest's image in place.
+	upstream := 0
+	decoder := yaml.NewDecoder(bytes.NewReader(files["system/upgrade-controller/suc.yaml"]))
+	for {
+		var object configMap
+		if err := decoder.Decode(&object); err == io.EOF {
+			break
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		if object.Kind == "ConfigMap" && object.Metadata == pinned.Metadata && object.Data[key] != "" {
+			upstream++
+		}
+	}
+	if upstream != 1 {
+		t.Fatalf("the kubectl image is patched into %d ConfigMaps of the controller, want 1", upstream)
+	}
+	client := regexp.MustCompile(`^rancher/kubectl:v1\.(\d+)\.\d+@sha256:[0-9a-f]{64}$`).FindStringSubmatch(pinned.Data[key])
 	target := regexp.MustCompile(`^v1\.(\d+)\.`).FindStringSubmatch(string(pin))
 	if client == nil || target == nil {
-		t.Fatal("cannot read the pinned releases", images[0][1], string(pin))
+		t.Fatal("cannot read the pinned releases", pinned.Data[key], string(pin))
 	}
 	kubectl, _ := strconv.Atoi(client[1])
 	k3s, _ := strconv.Atoi(target[1])
