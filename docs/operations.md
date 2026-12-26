@@ -131,7 +131,8 @@ After a start, the API first compares every machine with its release. Until that
 - **What does not wait:** a change that concerns one machine and drains it anyway. These are a credential refresh, an installer run or an incomplete host update, which must be verified before the machine serves again, and a new tunnel address. The machine takes the release at the same time.
 - **`CloudflareBaseDomain`** gives every machine a new address, so changing it drains the whole fleet at once, also with `"staged"`, and takes the release along.
 - **A newer release** needs new admissions. Machines that already update go on, to the newest release.
-- **What a stage does not cover:** every release still restarts the App Reconciler, the connector and the telemetry agents on all machines at once, without a drain.
+- **What a stage does not cover:** a release with new machine images restarts the App Reconciler, the connector and the telemetry agents on all machines at once, without a drain.
+- **A release that changes nothing on machines,** such as one for the console only, reuses the Runtime, connector and Node images of an earlier commit. Then no machine drains or restarts anything, and none waits.
 - **Changing to `"automatic"`,** or removing the setting, drains every machine that waits, at once.
 - **Rollback:** the rollout state needs no database migration. To go back to a release without `MachineRollout`, remove the setting in the same deployment that changes the images, not before. Machines that still wait keep running, because that is the workload they serve. Machines that were already updated drain back, all at once.
 

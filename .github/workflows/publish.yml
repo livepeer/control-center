@@ -14,6 +14,11 @@ name: Publish images
 # an image that a deployment may have pinned. A tag is built only when GHCR
 # answers that it does not exist (.github/scripts/image-ref.sh), and callers
 # serialize runs for the same commit.
+#
+# The machine images (runtime, connector and node) are also tagged with a digest
+# of their inputs. A commit that changes none of them tags the earlier image
+# instead of building another, because machines drain and restart when these
+# images change. Their revision label then names the commit that built them.
 
 on:
   workflow_call:
@@ -81,6 +86,11 @@ jobs:
           GHCR_SCOPE: pull,push
         run: |
           image=$(.github/scripts/image-ref.sh "$NAME" "$COMMIT")
+          if [[ $NAME == runtime ]]; then
+            inputs=inputs-$(.github/scripts/image-inputs.sh runtime)
+            [[ -n $image ]] || image=$(.github/scripts/reuse-image.sh runtime "$COMMIT" "$inputs")
+            echo "inputs=$REGISTRY/controlcenter-runtime:$inputs" >> "$GITHUB_OUTPUT"
+          fi
           echo "image=$image" >> "$GITHUB_OUTPUT"
       - name: Build and push
         if: steps.existing.outputs.image == ''
@@ -94,7 +104,9 @@ jobs:
           # One plain manifest per tag, which deployment verification expects.
           provenance: false
           sbom: false
-          tags: ${{ env.REGISTRY }}/controlcenter-${{ matrix.image.name }}:sha-${{ env.COMMIT }}
+          tags: |
+            ${{ env.REGISTRY }}/controlcenter-${{ matrix.image.name }}:sha-${{ env.COMMIT }}
+            ${{ steps.existing.outputs.inputs }}
           build-args: |
             VERSION=${{ env.COMMIT }}
             COMMIT=${{ env.COMMIT }}
@@ -181,11 +193,20 @@ jobs:
           upstream=$(python3 tools/upgrade-node.py --resolve-upstream)
           connector=$(GHCR_SCOPE=pull,push .github/scripts/image-ref.sh connector "$COMMIT")
           node=$(GHCR_SCOPE=pull,push .github/scripts/image-ref.sh node "$COMMIT")
+          connector_inputs=inputs-$(.github/scripts/image-inputs.sh connector "$runtime")
+          # The labels name the Node release, so they count as inputs.
+          node_inputs=inputs-$(.github/scripts/image-inputs.sh node "$runtime" "$(jq -er .version <<<"$upstream")" \
+            "$(jq -er .commit <<<"$upstream")" "$(jq -er .image <<<"$upstream")")
+          export GHCR_SCOPE=pull,push
+          [[ -n $connector ]] || connector=$(.github/scripts/reuse-image.sh connector "$COMMIT" "$connector_inputs")
+          [[ -n $node ]] || node=$(.github/scripts/reuse-image.sh node "$COMMIT" "$node_inputs")
           jq -r '"node_version=\(.version)", "node_commit=\(.commit)", "node_image=\(.image)"' <<<"$upstream" >> "$GITHUB_OUTPUT"
           {
             echo "runtime=$runtime"
             echo "connector=$connector"
             echo "node=$node"
+            echo "connector_inputs=$REGISTRY/controlcenter-connector:$connector_inputs"
+            echo "node_inputs=$REGISTRY/controlcenter-node:$node_inputs"
           } >> "$GITHUB_OUTPUT"
       - name: Build and push connector
         if: steps.inputs.outputs.connector == ''
@@ -197,7 +218,9 @@ jobs:
           push: true
           provenance: false
           sbom: false
-          tags: ${{ env.REGISTRY }}/controlcenter-connector:sha-${{ env.COMMIT }}
+          tags: |
+            ${{ env.REGISTRY }}/controlcenter-connector:sha-${{ env.COMMIT }}
+            ${{ steps.inputs.outputs.connector_inputs }}
           build-args: |
             RUNTIME_IMAGE=${{ steps.inputs.outputs.runtime }}
           labels: |
@@ -232,6 +255,7 @@ jobs:
           RUNTIME: ${{ steps.inputs.outputs.runtime }}
           NODE_VERSION: ${{ steps.inputs.outputs.node_version }}
           NODE_COMMIT: ${{ steps.inputs.outputs.node_commit }}
+          NODE_INPUTS: ${{ steps.inputs.outputs.node_inputs }}
         run: |
           node=$REGISTRY/controlcenter-node:sha-$COMMIT
           docker image inspect "$node" | jq -e '.[0] | .Os == "linux" and .Architecture == "amd64"
@@ -259,6 +283,8 @@ jobs:
             exit 1
           fi
           docker push "$node"
+          docker tag "$node" "$NODE_INPUTS"
+          docker push "$NODE_INPUTS"
 
   release:
     name: Record release
