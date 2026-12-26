@@ -15,6 +15,28 @@ var (
 // The state of a machine that waits in a staged rollout; see State.Waiting.
 const waitingMachines = `COALESCE(rollout->>'waiting_digest','')<>'' AND rollout->>'lifecycle'='active' AND rollout->>'drain_requested' IS DISTINCT FROM 'true'`
 
+// UpdateState names where an active machine stands with the workload that
+// Control Center wants it to run.
+func (s State) UpdateState() string {
+	switch {
+	case s.Lifecycle != "active":
+		return ""
+	case s.DrainRequested:
+		return "updating"
+	case s.Waiting() && s.AdmittedDigest == s.WaitingDigest:
+		return "admitted"
+	case s.Waiting() && s.PausedDigest == s.WaitingDigest:
+		return "paused"
+	case s.Waiting():
+		return "waiting"
+	case s.HeldOrchestrator != "":
+		// Such as a machine that was offline when the release arrived.
+		return "unverified"
+	default:
+		return "current"
+	}
+}
+
 // Admit lets waiting machines update to the workload that each waits for, and
 // returns those that were not admitted before. A later workload needs another
 // admission, unless the machine has started to drain by then.

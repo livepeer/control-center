@@ -102,6 +102,45 @@ COMMIT;
 
 Confirm one row was inserted. Correct `DefaultAdminEmail` and restart. A fresh grant is seeded only if no active grants remain.
 
+## Update machines in stages
+
+A release can change what runs on machines: the Node, K3s, or the host components. A machine then drains, updates and takes work again. `MachineRollout` in `config.toml` decides when:
+
+- `"automatic"` (default): every machine drains as soon as the release is deployed.
+- `"staged"`: machines keep their workload and go on taking work until an administrator admits them.
+
+With `"staged"`, under **Administration**, **Machine fleet**:
+
+1. Choose a few machines to update first and select **Update selected**.
+2. Wait until they are up to date, ready, and run their apps.
+3. Update the others in groups with **Update next**, or select more machines.
+4. **Pause** takes back the machines that have not started to drain. Machines that already update finish. **Resume** gives them back.
+
+| State | Meaning |
+| --- | --- |
+| Up to date | Runs the workload of this release |
+| Waiting | Serves its previous workload until it is admitted |
+| Admitted | Starts to drain with the next configuration pass (`ConfigReconcileInterval`), or when it is online |
+| Paused | Was admitted before the pause |
+| Updating | Drains or installs the release. Sessions can keep a machine draining up to `DrainTimeout` |
+| Unverified | Did not report when the release arrived, so its state is unknown until it does |
+
+- **What waits:** a release, and changed fleet settings such as the onchain template. Keep the RPC secret files that the previous template names until no machine waits.
+- **What does not wait:** a change to one machine that drains it anyway, such as a credential refresh or another tunnel address. The machine takes the release at the same time.
+- **A newer release** needs new admissions. Machines that already update go on, to the newest release.
+- **What a stage does not cover:** every release still restarts the App Reconciler, the connector and the telemetry agents on all machines at once, without a drain.
+- **Rollback:** the rollout state needs no database migration. Remove `MachineRollout` before deploying a release that does not know it. Machines that still wait on the earlier release keep running.
+
+The API behind it, for administrators. `revision` is `rollout.revision` in `GET /api/admin/overview`, where every machine has its `update` state:
+
+```text
+POST /api/admin/rollout/admit   {"revision":"<REVISION>","node_ids":["<NODE_ID>"]}
+POST /api/admin/rollout/pause   {"revision":"<REVISION>"}
+POST /api/admin/rollout/resume  {"revision":"<REVISION>"}
+```
+
+`control_machine_updates{state}` in `/metrics` counts the machines in each state. Machines that stay in `waiting` run an older release than Control Center, so do not leave a rollout unfinished.
+
 ## Operate onchain payments
 
 Onchain is the default ([deployment install](../deploy/README.md#install)). Control Center fills in each claimed address as recipient on registration and reconciles template updates automatically. Advertised onchain apps require a positive USD `hour` or `fixed` price ([app registry](app-registry.md#write-a-definition)).

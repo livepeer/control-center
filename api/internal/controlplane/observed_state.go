@@ -513,6 +513,33 @@ type observedMachineSummary struct {
 	GPUDriverVersion string                   `json:"gpu_driver_version,omitempty"`
 	GPUSandbox       *gpuSandbox              `json:"gpu_sandbox,omitempty"`
 	GPUStatus        *machineconfig.GPUStatus `json:"gpu_status,omitempty"`
+	// Update is for administrators, who admit machines in a staged rollout.
+	Update *machineUpdate `json:"update,omitempty"`
+}
+
+type machineUpdate struct {
+	State  string     `json:"state"`
+	Reason string     `json:"reason,omitempty"`
+	Since  *time.Time `json:"since,omitempty"`
+}
+
+func newMachineUpdate(rollout []byte) (*machineUpdate, error) {
+	if rollout == nil {
+		return nil, nil
+	}
+	var state machineconfig.State
+	if err := json.Unmarshal(rollout, &state); err != nil {
+		return nil, err
+	}
+	update := &machineUpdate{State: state.UpdateState()}
+	if update.State == "" {
+		return nil, nil
+	}
+	if update.State == "updating" {
+		update.Reason = state.RolloutReason
+		update.Since = timePointer(state.DrainStartedAt)
+	}
+	return update, nil
 }
 
 func (s *Server) observedMachineList(ctx context.Context, owner string, admin bool) ([]observedMachineSummary, error) {
@@ -544,6 +571,12 @@ func (s *Server) observedMachineList(ctx context.Context, owner string, admin bo
 		if admin {
 			m.OrchestratorAddress = &ownerAddress
 			m.InstallDir = ""
+			if !m.Terminal {
+				var err error
+				if m.Update, err = newMachineUpdate(facts.rollout); err != nil {
+					return nil, err
+				}
+			}
 		}
 		view, route, err := s.composeMachineObservation(Machine{NodeID: m.NodeID, Hostname: m.Hostname, Terminal: m.Terminal}, facts, time.Now().UTC())
 		if err != nil {

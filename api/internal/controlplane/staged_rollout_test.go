@@ -2,6 +2,7 @@ package controlplane
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -242,5 +243,130 @@ func TestWaitingMachineCanStillBeRemoved(t *testing.T) {
 	requireNoError(t, s.reconcile(t.Context()))
 	if count(t, s, `SELECT count(*) FROM lpcc.machines`) != 0 {
 		t.Fatal("removal of a waiting machine did not complete")
+	}
+}
+
+func TestAdmissionEndsWithItsRelease(t *testing.T) {
+	s, c := activeOnchainMachine(t)
+	node := c["node_id"]
+	release(t, s, "d")
+	_, err := changeRollout(t, s, func(tx *sql.Tx) ([]string, error) { return s.configs.Admit(t.Context(), tx, []string{node}) })
+	requireNoError(t, err)
+	// Another release arrives before the machine starts, and is taken back.
+	release(t, s, "e")
+	release(t, s, "d")
+	if state := rolloutState(t, s, node); !state.Waiting() || state.AdmittedDigest != "" {
+		t.Fatal("an admission outlived its release")
+	}
+}
+
+func TestRolloutAdministration(t *testing.T) {
+	s, c := activeOnchainMachine(t)
+	node := c["node_id"]
+	previous := buildRevision
+	buildRevision = "revision-b"
+	t.Cleanup(func() { buildRevision = previous })
+	adminA(t, s)
+	overview := func() (mode string, update machineUpdate) {
+		t.Helper()
+		var body struct {
+			Rollout  machineRollout
+			Machines []struct{ Update *machineUpdate }
+		}
+		w := request(t, s, "GET", "/api/admin/overview", "session-a", nil)
+		requireStatus(t, w, 200)
+		requireNoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+		if len(body.Machines) != 1 || body.Machines[0].Update == nil || body.Rollout.Revision != "revision-b" {
+			t.Fatal("overview lacks the rollout", w.Body.String())
+		}
+		return body.Rollout.Mode, *body.Machines[0].Update
+	}
+	post := func(action, session string, body map[string]any) (int, string) {
+		t.Helper()
+		w := request(t, s, "POST", "/api/admin/rollout/"+action, session, body)
+		return w.Code, w.Body.String()
+	}
+	expect := func(want string) {
+		t.Helper()
+		if _, update := overview(); update.State != want {
+			t.Fatalf("machine is %q, want %q", update.State, want)
+		}
+		if text := s.machineUpdateMetricsText(t.Context()); !strings.Contains(text, `control_machine_updates{state="`+want+`"} 1`+"\n") {
+			t.Fatal("metric for "+want, text)
+		}
+	}
+	if mode, _ := overview(); mode != "automatic" {
+		t.Fatal("default mode", mode)
+	}
+	expect("current")
+	release(t, s, "d")
+	expect("waiting")
+	if mode, _ := overview(); mode != "staged" {
+		t.Fatal("staged mode", mode)
+	}
+
+	chosen := map[string]any{"revision": "revision-b", "node_ids": []string{node}}
+	all := map[string]any{"revision": "revision-b"}
+	for _, tc := range []struct {
+		name, action, session string
+		body                  map[string]any
+		code                  int
+		want                  string
+	}{
+		{"another user", "admit", "session-b", chosen, 403, ""},
+		{"signed out", "pause", "", all, 401, ""},
+		{"page from before the deployment", "admit", "session-a", map[string]any{"revision": "revision-a", "node_ids": []string{node}}, 409, "rollout_changed"},
+		{"no machine", "admit", "session-a", all, 400, "machines_required"},
+		{"unknown machine", "admit", "session-a", map[string]any{"revision": "revision-b", "node_ids": []string{node, "unknown"}}, 409, "machine_not_waiting"},
+		{"pause with machines", "pause", "session-a", chosen, 400, "machines_not_allowed"},
+		{"nothing to pause", "pause", "session-a", all, 202, `{"node_ids":[]}`},
+	} {
+		if code, body := post(tc.action, tc.session, tc.body); code != tc.code || !strings.Contains(body, tc.want) {
+			t.Fatal(tc.name, code, body)
+		}
+		expect("waiting")
+	}
+
+	audited := func(action string) int {
+		t.Helper()
+		var n int
+		requireNoError(t, s.db.QueryRow(`SELECT count(*) FROM lpcc.admin_audit_events WHERE action=$1 AND target_kind='machine' AND target_id=$2 AND outcome='success'`, action, node).Scan(&n))
+		return n
+	}
+	for _, step := range []struct{ action, state string }{{"admit", "admitted"}, {"admit", "admitted"}, {"pause", "paused"}, {"resume", "admitted"}} {
+		body := all
+		if step.action == "admit" {
+			body = chosen
+		}
+		if code, text := post(step.action, "session-a", body); code != 202 {
+			t.Fatal(step.action, code, text)
+		}
+		expect(step.state)
+		if step.state == "paused" {
+			if code, text := post("admit", "session-a", chosen); code != 409 || !strings.Contains(text, "rollout_paused") {
+				t.Fatal("admit while paused", code, text)
+			}
+		}
+		if n := audited("rollout." + step.action); n != 1 {
+			t.Fatalf("%s was audited %d times for the machine, want once", step.action, n)
+		}
+	}
+	requireNoError(t, s.reconcile(t.Context()))
+	expect("updating")
+	if _, update := overview(); update.Reason != "drain_pending" || update.Since == nil {
+		t.Fatal("updating machine", update)
+	}
+	// Owners do not see how the fleet is updated.
+	if w := request(t, s, "GET", "/api/machines?orchestrator_address="+orchA, "session-a", nil); w.Code != 200 || strings.Contains(w.Body.String(), `"update"`) {
+		t.Fatal("owner list", w.Code, w.Body.String())
+	}
+}
+
+func TestMachineRolloutSetting(t *testing.T) {
+	for value, valid := range map[string]bool{"": true, "automatic": true, "staged": true, "manual": false} {
+		err := (&Params{Mode: "offchain", MachineRollout: value}).PreValidate()
+		if refused := err != nil && strings.Contains(err.Error(), "MachineRollout"); refused == valid {
+			t.Fatalf("%q: %v", value, err)
+		}
 	}
 }

@@ -126,7 +126,8 @@ func (s *Server) administration(w http.ResponseWriter, r *http.Request) {
 		IsAdmin        bool                     `json:"is_admin"`
 		Administrators []AdministratorGrant     `json:"administrators"`
 		Machines       []observedMachineSummary `json:"machines"`
-	}{user, yes, []AdministratorGrant{}, []observedMachineSummary{}}
+		Rollout        *machineRollout          `json:"rollout,omitempty"`
+	}{user, yes, []AdministratorGrant{}, []observedMachineSummary{}, nil}
 	if yes {
 		result.Administrators, err = s.administratorGrants(r.Context())
 		if err == nil {
@@ -136,6 +137,7 @@ func (s *Server) administration(w http.ResponseWriter, r *http.Request) {
 			s.respondError(w, err)
 			return
 		}
+		result.Rollout = s.machineRollout()
 	}
 	respond(w, 200, result)
 }
