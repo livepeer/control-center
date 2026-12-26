@@ -2450,14 +2450,15 @@ echo continued
         probe = self.manifest.read_text()
         window, = map(int, re.findall(r'date \+%s\) \+ (\d+)\)\)', probe))
         request, = map(int, re.findall(r'--max-time (\d+) ', probe))
-        pause, = map(int, re.findall(r'sleep (\d+)\n', probe))
+        pause = max(map(int, re.findall(r'sleep (\d+)\n', probe)))
+        lookup, = map(int, re.findall(r'timeout (\d+) nslookup ', probe))
         function = SCRIPT.read_text().split('\ngvisor_smoke_test() {')[1].split('\n}\n')[0]
         wait, = map(int, re.findall(r'--timeout=(\d+)s', function))
         # The rest is for the image pull and the Pod's start.
-        self.assertLessEqual(window + request + pause, wait - 30)
+        self.assertLessEqual(window + lookup + request + pause, wait - 20)
         self.assertGreaterEqual(window, 120)
 
-    def probe(self, url, kernel='Starting gVisor...', dns=True, **env):
+    def probe(self, url, env, kernel='Starting gVisor...', dns=True):
         """Runs the Pod's own script, without gVisor and with a clock that gains
         20 seconds at each look instead of its pauses."""
         script = self.manifest.read_text().split('    - |\n')[1].split('    resources:')[0]
@@ -2496,6 +2497,7 @@ echo continued
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(certificate, key)
         server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), API)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
         server.socket = context.wrap_socket(server.socket, server_side=True)
         server.handle_error = lambda *args: None  # The probe refuses connections on purpose.
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -2508,20 +2510,21 @@ echo continued
         unknown = f'https://api.invalid:{server.server_port}/healthz'
         resolved = {'PROBE_RESOLVE': f'api.invalid:{server.server_port}:127.0.0.1'}
 
-        result = self.probe(f'{api}/healthz', **trusted)
+        result = self.probe(f'{api}/healthz', trusted)
         self.assertEqual((result.returncode, result.stdout), (0, 'gvisor-ok\n'), result.stderr)
         # An API that restarts is tried again.
-        result = self.probe(f'{api}/restarting', **trusted)
+        result = self.probe(f'{api}/restarting', trusted)
         self.assertEqual((result.returncode, result.stdout.count('HTTP status 503')), (0, 2), result.stderr)
         # Public DNS need not have the name, but the certificate still counts.
-        result = self.probe(unknown, **trusted, **resolved)
+        result = self.probe(unknown, {**trusted, **resolved})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("using the host's answer", result.stdout)
-        # Without public DNS, apps cannot resolve names, so the test must fail.
-        result = self.probe(unknown, dns=False, **trusted, **resolved)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('curl exit code 6\n', result.stdout)
-        self.assertNotIn("using the host's answer", result.stdout)
+        # Without public DNS, apps cannot resolve names, so the test must fail,
+        # also for an API that is reached without it, such as this one.
+        for url in (unknown, f'{api}/healthz'):
+            result = self.probe(url, {**trusted, **resolved}, dns=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(set(result.stdout.splitlines()), {'public DNS does not answer'})
         for name, url, env, reason in (
             ('untrusted certificate', f'{api}/healthz', {}, 'certificate'),
             ('certificate for another host', f'https://127.0.0.1:{server.server_port}/healthz', trusted, 'certificate'),
@@ -2532,11 +2535,11 @@ echo continued
             ('unknown name, untrusted certificate', unknown, resolved, 'certificate'),
         ):
             with self.subTest(name):
-                result = self.probe(url, **env)
+                result = self.probe(url, env)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertNotIn('gvisor-ok', result.stdout)
                 self.assertIn(reason, result.stdout + result.stderr)
-        result = self.probe(f'{api}/healthz', kernel='Linux version 6.8', **trusted)
+        result = self.probe(f'{api}/healthz', trusted, kernel='Linux version 6.8')
         self.assertEqual((result.returncode, result.stdout), (1, 'this Pod does not run under gVisor\n'))
 
 

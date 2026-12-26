@@ -235,6 +235,24 @@ for (const method of ['password', 'google']) test(`a section link survives ${met
   await expect(panel.locator('summary')).toBeFocused()
 })
 
+for (const [old, id, heading] of [['connect-title', 'connect', 'One command. You’re connected.'], ['machines-title', 'machines', /^Your machines/]] as const) test(`#${old}, from before, still leads to its section`, async ({ page }) => {
+  await open(page, `/?orchestrator_address=${alpha}#${old}`)
+  await expect(page.getByRole('heading', { name: heading })).toBeFocused()
+  await expect(page).toHaveURL(`/?orchestrator_address=${alpha}#${id}`)
+  await page.evaluate(() => { window.location.hash = 'mcp' })
+  await expect(page.locator('details#mcp')).toHaveAttribute('open', '')
+  await page.evaluate(hash => { window.location.hash = hash }, old)
+  await expect(page.getByRole('heading', { name: heading })).toBeFocused()
+  await expect(page).toHaveURL(`/?orchestrator_address=${alpha}#${id}`)
+})
+
+test('a fragment from before survives google sign-in', async ({ page }) => {
+  await open(page, '/#connect-title', false)
+  await page.getByRole('button', { name: 'Continue with Google' }).click()
+  await expect(page.getByRole('heading', { name: 'One command. You’re connected.' })).toBeFocused()
+  await expect(page).toHaveURL('/#connect')
+})
+
 test('sign-in keeps no other fragment', async ({ page }) => {
   await open(page, '/#unknown=value', false)
   await page.getByRole('button', { name: 'Continue with Google' }).click()

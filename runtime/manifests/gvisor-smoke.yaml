@@ -28,6 +28,13 @@ spec:
       # Stop before bootstrap stops waiting, but outlast an API restart.
       end=$(($(date +%s) + 140)) resolve=
       while [ "$(date +%s)" -lt "$end" ]; do
+        # Apps resolve names with public DNS, so it must answer, even if the
+        # request does not need it.
+        if ! timeout 5 nslookup -type=a example.com >/dev/null 2>&1; then
+          echo 'public DNS does not answer'
+          sleep 2
+          continue
+        fi
         # curl exits 0 for any HTTP status, and follows no redirect.
         code=0
         status=$(curl -q -4 -sS --proto '=https' --max-time 8 $resolve -o /dev/null -w '%{http_code}' "$PROBE_URL") || code=$?
@@ -35,11 +42,9 @@ spec:
           echo gvisor-ok
           exit 0
         fi
-        # 6: the name did not resolve. If public DNS works, it does not have
-        # the name, such as one that only the operator's own DNS has. If it
-        # does not work, apps cannot resolve names either, so keep trying.
-        if [ "$code" = 6 ] && [ -z "$resolve" ] && [ -n "$PROBE_RESOLVE" ] &&
-          nslookup -type=a example.com >/dev/null 2>&1; then
+        # 6: public DNS does not have the name, such as one that only the
+        # operator's own DNS has.
+        if [ "$code" = 6 ] && [ -z "$resolve" ] && [ -n "$PROBE_RESOLVE" ]; then
           echo "public DNS does not resolve $PROBE_URL; using the host's answer, $PROBE_RESOLVE"
           resolve="--resolve $PROBE_RESOLVE"
           continue

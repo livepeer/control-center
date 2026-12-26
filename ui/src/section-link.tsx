@@ -16,6 +16,14 @@ const sections = {
 } as const
 type SectionID = keyof typeof sections
 
+// Fragments that led to a section before, which people may have kept.
+const renamed: Record<string, SectionID> = { '#connect-title': 'connect', '#machines-title': 'machines' }
+function renameFragment() {
+  if (Object.hasOwn(renamed, window.location.hash)) window.history.replaceState(window.history.state, '', `#${renamed[window.location.hash]}`)
+}
+renameFragment()
+window.addEventListener('hashchange', renameFragment, { capture: true })
+
 /** The URL's fragment if it names a section, and '' for any other, such as an invitation's token. */
 export function sectionFragment(fragment: string) {
   return fragment.startsWith('#') && Object.hasOwn(sections, fragment.slice(1)) ? fragment : ''
