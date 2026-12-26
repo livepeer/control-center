@@ -29,8 +29,9 @@ spec:
       end=$(($(date +%s) + 140)) resolve=
       while [ "$(date +%s)" -lt "$end" ]; do
         # Apps resolve names with public DNS, so it must answer, even if the
-        # request does not need it.
-        if ! timeout 5 nslookup -type=a example.com >/dev/null 2>&1; then
+        # request does not need it. One of the two servers is enough: the
+        # lookup gives each 2 s, within the 5 s for both.
+        if ! timeout 5 nslookup -timeout=2 -retry=2 -type=a example.com >/dev/null 2>&1; then
           echo 'public DNS does not answer'
           sleep 2
           continue

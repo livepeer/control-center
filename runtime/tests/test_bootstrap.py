@@ -2451,12 +2451,15 @@ echo continued
         window, = map(int, re.findall(r'date \+%s\) \+ (\d+)\)\)', probe))
         request, = map(int, re.findall(r'--max-time (\d+) ', probe))
         pause = max(map(int, re.findall(r'sleep (\d+)\n', probe)))
-        lookup, = map(int, re.findall(r'timeout (\d+) nslookup ', probe))
+        lookup, server = map(int, re.search(r'timeout (\d+) nslookup -timeout=(\d+) ', probe).groups())
         function = SCRIPT.read_text().split('\ngvisor_smoke_test() {')[1].split('\n}\n')[0]
         wait, = map(int, re.findall(r'--timeout=(\d+)s', function))
         # The rest is for the image pull and the Pod's start.
         self.assertLessEqual(window + lookup + request + pause, wait - 20)
         self.assertGreaterEqual(window, 120)
+        # Both DNS servers get their turn.
+        servers, = re.findall(r'nameservers: \[([^]]+)\]', probe)
+        self.assertLess(len(servers.split(',')) * server, lookup)
 
     def probe(self, url, env, kernel='Starting gVisor...', dns=True):
         """Runs the Pod's own script, without gVisor and with a clock that gains
@@ -2467,7 +2470,8 @@ echo continued
         clock = self.root / 'clock'
         clock.write_text('0')
         for name, body in (('dmesg', f"echo '{kernel}'"), ('sleep', ':'),
-                           ('nslookup', f'[ "$*" = "-type=a example.com" ] && {str(dns).lower()}'),
+                           ('timeout', 'shift; exec "$@"'),  # macOS has none.
+                           ('nslookup', f'[ "$*" = "-timeout=2 -retry=2 -type=a example.com" ] && {str(dns).lower()}'),
                            ('date', f'now=$(($(cat {clock}) + 20)); echo "$now" | tee {clock}')):
             (tools / name).write_text(f'#!/bin/sh\n{body}\n')
             (tools / name).chmod(0o755)
