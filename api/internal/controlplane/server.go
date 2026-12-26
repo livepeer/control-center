@@ -78,7 +78,10 @@ type Server struct {
 	// which run apart from the slower per-machine configuration pass.
 	fleetRefreshWake chan struct{}
 	configPass       passTimer
-	activeCheck      func(context.Context, string) (bool, error)
+	// rolloutChecked is set once a pass has compared the machines with this
+	// process's release, unlike configPass, which also times a pass that failed.
+	rolloutChecked atomic.Bool
+	activeCheck    func(context.Context, string) (bool, error)
 }
 
 func New(db *sql.DB, p Params, logger *slog.Logger) *Server {

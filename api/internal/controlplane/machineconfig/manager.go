@@ -233,6 +233,17 @@ const machineReconcileTimeout = 30 * time.Second
 // reports and the tunnel workers.
 const machineReconcileWorkers = 4
 
+// PartialError is a pass that went over the fleet but failed for some machines.
+type PartialError struct {
+	Failed, Machines int
+	Last             error
+}
+
+func (e *PartialError) Error() string {
+	return fmt.Sprintf("%d of %d machines failed: %v", e.Failed, e.Machines, e.Last)
+}
+func (e *PartialError) Unwrap() error { return e.Last }
+
 func reconcileEach(ctx context.Context, machines []Machine, timeout time.Duration, workers int, reconcile func(context.Context, Machine) error, logger *slog.Logger) error {
 	failures := make([]error, len(machines))
 	var group errgroup.Group
@@ -268,8 +279,11 @@ func reconcileEach(ctx context.Context, machines []Machine, timeout time.Duratio
 			last = err
 		}
 	}
+	if failed == len(machines) && failed > 0 {
+		return fmt.Errorf("all %d machines failed: %w", failed, last)
+	}
 	if failed > 0 {
-		return fmt.Errorf("%d of %d machines failed: %w", failed, len(machines), last)
+		return &PartialError{Failed: failed, Machines: len(machines), Last: last}
 	}
 	return nil
 }

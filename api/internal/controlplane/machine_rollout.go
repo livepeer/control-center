@@ -16,10 +16,10 @@ import (
 type machineRollout struct {
 	Mode     string `json:"mode"`
 	Revision string `json:"revision"`
-	// Checked is whether this process has finished a pass over the machines.
-	// Until then, their update states can be those from before its release. A
-	// machine that the pass could not compare loses an admission made for the
-	// earlier state, so it cannot update by mistake.
+	// Checked is whether this process has gone over the machines. Until then,
+	// their update states can be those from before its release. A machine that
+	// failed in that pass loses an admission made for the earlier state, so it
+	// cannot update by mistake.
 	Checked bool `json:"checked"`
 }
 
@@ -28,7 +28,7 @@ func (s *Server) machineRollout() *machineRollout {
 	if mode == "" {
 		mode = "automatic"
 	}
-	return &machineRollout{Mode: mode, Revision: buildRevision, Checked: s.configPass.last.Load() != nil}
+	return &machineRollout{Mode: mode, Revision: buildRevision, Checked: s.rolloutChecked.Load()}
 }
 
 // rolloutInput names the release that the administrator saw, so that a page

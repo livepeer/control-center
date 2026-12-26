@@ -26,9 +26,9 @@ func release(t *testing.T, s *Server, digit string) {
 	} else {
 		s.configs = s.newConfigurationManager()
 	}
-	s.configPass = passTimer{}
+	s.rolloutChecked.Store(false)
 	requireNoError(t, s.reconcile(t.Context()))
-	s.configPass.record(time.Now(), time.Now())
+	s.rolloutChecked.Store(true)
 }
 
 func rolloutState(t *testing.T, s *Server, node string) machineconfig.State {
@@ -306,11 +306,11 @@ func TestRolloutAdministration(t *testing.T) {
 	expect("current")
 	release(t, s, "d")
 	expect("waiting")
-	s.configPass = passTimer{}
+	s.rolloutChecked.Store(false)
 	if code, body := post("admit", "session-a", map[string]any{"revision": "revision-b", "node_ids": []string{node}}); code != 409 || !strings.Contains(body, "rollout_unchecked") {
 		t.Fatal("admitted a machine before it was compared with the release", code, body)
 	}
-	s.configPass.record(time.Now(), time.Now())
+	s.rolloutChecked.Store(true)
 	if mode, _ := overview(); mode != "staged" {
 		t.Fatal("staged mode", mode)
 	}
@@ -689,21 +689,32 @@ func TestFirstEndpointDoesNotWait(t *testing.T) {
 	}
 }
 
-// Until the first pass has ended, no machine can be admitted.
-func TestReconcilerRecordsItsPass(t *testing.T) {
+// Until a pass has gone over the machines, no machine can be admitted.
+func TestRolloutIsCheckedByACompletedPass(t *testing.T) {
 	s, _ := activeOnchainMachine(t)
-	s.configPass = passTimer{}
 	s.params.ConfigReconcileInterval = time.Hour
+	// The pass fails before it reads the fleet.
+	execSQL(t, s.db, `ALTER TABLE lpcc.enrollments RENAME COLUMN install_dir TO unavailable`)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() { defer close(done); s.Reconcile(ctx) }()
-	for deadline := time.Now().Add(20 * time.Second); !s.machineRollout().Checked; time.Sleep(20 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("the reconciler did not record its pass")
+	defer func() { cancel(); <-done }()
+	wait := func(what string, reached func() bool) {
+		t.Helper()
+		for deadline := time.Now().Add(20 * time.Second); !reached(); time.Sleep(20 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("timed out waiting for " + what)
+			}
 		}
 	}
-	cancel()
-	<-done
+	wait("the failed pass", func() bool { return s.configPass.last.Load() != nil })
+	time.Sleep(100 * time.Millisecond)
+	if s.machineRollout().Checked {
+		t.Fatal("a pass that read no machine counts as a comparison")
+	}
+	execSQL(t, s.db, `ALTER TABLE lpcc.enrollments RENAME COLUMN unavailable TO install_dir`)
+	s.reconcileWake <- struct{}{}
+	wait("the completed pass", func() bool { return s.machineRollout().Checked })
 }
 
 func TestSilentAdmittedMachineCanBePaused(t *testing.T) {
