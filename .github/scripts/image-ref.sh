@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # Usage: image-ref.sh NAME COMMIT
+#        image-ref.sh NAME inputs-DIGEST
 #
 # Prints ghcr.io/livepeer/controlcenter-NAME@sha256:... for the tag
-# sha-COMMIT. It prints nothing only when GHCR answers that the tag or package
+# sha-COMMIT or inputs-DIGEST (image-inputs.sh). It prints nothing only when GHCR answers that the tag or package
 # does not exist. Any other answer, including an authorization failure, is an
 # error, so a failed lookup is never mistaken for a missing tag and a publish
 # never replaces an existing one. Fails unless the tag is a single linux/amd64
-# image manifest built from COMMIT.
+# image manifest built from COMMIT. A machine image can come from an earlier
+# commit with the same inputs, which its io.livepeer.image.inputs label names.
 #
 # Authenticates with GHCR_USER and GHCR_TOKEN when set, anonymously otherwise.
 # GHCR_SCOPE is the access to request: pull (the default), or pull,push in a
@@ -15,17 +17,24 @@
 set -euo pipefail
 
 usage() {
-  echo "::error::usage: image-ref.sh NAME COMMIT" >&2
+  echo "::error::usage: image-ref.sh NAME COMMIT|inputs-DIGEST" >&2
   exit 2
 }
 [[ $# -eq 2 ]] || usage
 name=$1
-commit=$2
+case $1 in runtime | connector | node) machine=1 ;; *) machine='' ;; esac
+if [[ $2 =~ ^[0-9a-f]{40}$ ]]; then
+  commit=$2 tag=sha-$2
+elif [[ $machine && $2 =~ ^inputs-[0-9a-f]{64}$ ]]; then
+  commit='' tag=$2
+else
+  usage
+fi
 scope=${GHCR_SCOPE:-pull}
-[[ $name =~ ^[a-z]+$ && $commit =~ ^[0-9a-f]{40}$ && $scope =~ ^pull(,push)?$ ]] || usage
+[[ $name =~ ^[a-z]+$ && $scope =~ ^pull(,push)?$ ]] || usage
 
 repository=livepeer/controlcenter-$name
-reference=ghcr.io/$repository:sha-$commit
+reference=ghcr.io/$repository:$tag
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -57,7 +66,7 @@ printf 'Authorization: Bearer %s\n' "$token" > "$work/bearer"
 accept='application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json'
 accept+=', application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json'
 status=$(request --header @"$work/bearer" --header "Accept: $accept" --output "$work/manifest" \
-  --write-out '%{http_code}' "https://ghcr.io/v2/$repository/manifests/sha-$commit") ||
+  --write-out '%{http_code}' "https://ghcr.io/v2/$repository/manifests/$tag") ||
   fail "the manifest request failed"
 case $status in
   200) ;;
@@ -86,7 +95,11 @@ status=$(request --location --header @"$work/bearer" --output "$work/config" --w
 [[ $status == 200 ]] || fail "the config blob answered HTTP $status"
 [[ sha256:$(sha256sum "$work/config" | cut -d' ' -f1) == "$config" ]] ||
   fail "the config blob does not match its digest"
-jq -e --arg commit "$commit" '.os == "linux" and .architecture == "amd64"
-  and .config.Labels["org.opencontainers.image.revision"] == $commit' "$work/config" >/dev/null ||
-  fail "is not a linux/amd64 build of $commit"
+jq -e --arg commit "$commit" --arg machine "$machine" --arg tag "$tag" '.os == "linux" and .architecture == "amd64"
+  and (.config.Labels // {} | .["io.livepeer.image.inputs"] as $inputs |
+    if $commit == "" then "inputs-\($inputs)" == $tag
+    else .["org.opencontainers.image.revision"] == $commit or
+      ($machine != "" and ($inputs | strings | test("^[0-9a-f]{64}$")))
+    end)' "$work/config" >/dev/null ||
+  fail "is not a linux/amd64 build of ${commit:-these inputs}"
 echo "ghcr.io/$repository@$digest"

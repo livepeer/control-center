@@ -102,6 +102,51 @@ COMMIT;
 
 Confirm one row was inserted. Correct `DefaultAdminEmail` and restart. A fresh grant is seeded only if no active grants remain.
 
+## Update machines in stages
+
+A release can change what runs on machines: the Node, K3s, or the host components. A machine then drains, updates and takes work again. `MachineRollout` in `config.toml` decides when:
+
+- `"automatic"` (default): every machine drains as soon as the release is deployed.
+- `"staged"`: machines keep their workload and go on taking work until an administrator admits them.
+
+With `"staged"`, under **Administration**, **Machine fleet**:
+
+1. Tick a few machines and select **Update selected**. **Select next** ticks the first machines in the list that wait and report. It updates nothing by itself.
+2. Wait until they are up to date, ready, and run their apps.
+3. Tick and update the others in groups.
+4. **Pause** takes back admitted machines that have not started to drain. That is a short time for a machine that is online. Machines that already update finish. Nothing can be updated until **Resume**, also after a newer release. With no admitted machine, there is nothing to pause: no other machine starts by itself.
+
+| State | Meaning |
+| --- | --- |
+| Up to date | Runs the workload of this release |
+| Waiting | Serves its previous workload until it is admitted |
+| Admitted | Drains with the next configuration pass, or when it is online again |
+| Paused | Was admitted before the pause |
+| Updating | Drains or installs the release. Sessions can keep a machine draining up to `DrainTimeout` |
+| Unverified | Does not report, so it is unknown which workload it should get. It can be admitted once it reports |
+
+After a start, the API first goes over the machines to compare them with its release. Until that pass ends, the states are those from before, and no machine can be admitted.
+
+- **What waits:** a release, and changed fleet settings such as the onchain template. Keep the RPC secret files that the previous template names until every machine is up to date: a machine that waits, drains or does not report can still need them.
+- **What does not wait:** a change that concerns one machine and drains it anyway. These are a credential refresh, a new tunnel address, and host components that must be verified before the machine serves again: after an installer run, an incomplete host update, or when they belong to another release than the one last verified there, such as on a restored disk. The machine takes the release at the same time.
+- **`CloudflareBaseDomain`** gives every machine a new address, so changing it drains the whole fleet at once, also with `"staged"`, and takes the release along.
+- **Restoring the database** from a backup made before the last finished updates drains the machines that were updated since, also with `"staged"`, because it no longer knows their host release.
+- **A newer release** that changes what a machine runs needs a new admission, also for a machine that was admitted and does not report: it waits when it is back. A release that changes nothing for the machine keeps its admission. A paused rollout stays paused until **Resume**, which gives back only admissions to what the machines still wait for, or until none of the paused machines waits any more, such as after its removal. Machines that already update go on, to the newest release.
+- **What a stage does not cover:** a release with new machine images restarts the App Reconciler, the connector and the telemetry agents on all machines at once, without a drain.
+- **A release that changes nothing on machines,** such as one for the console only, reuses the Runtime, connector and Node images of an earlier commit. Then no machine drains or restarts anything, and none waits.
+- **Changing to `"automatic"`,** or removing the setting, drains every machine that waits, at once.
+- **Rollback:** the rollout state needs no database migration. To go back to a release without `MachineRollout`, remove the setting in the same deployment that changes the images, not before. Machines that still wait keep running, because that is the workload they serve. Machines that were already updated drain back, all at once.
+
+The API behind it, for administrators. `revision` is `rollout.revision` in `GET /api/admin/overview`, where every machine has its `update` state:
+
+```text
+POST /api/admin/rollout/admit   {"revision":"<REVISION>","node_ids":["<NODE_ID>"]}
+POST /api/admin/rollout/pause   {"revision":"<REVISION>"}
+POST /api/admin/rollout/resume  {"revision":"<REVISION>"}
+```
+
+`control_machine_updates{state}` in `/metrics` counts the machines in each state. Machines that stay in `waiting` run an older release than Control Center, so do not leave a rollout unfinished.
+
 ## Operate onchain payments
 
 Onchain is the default ([deployment install](../deploy/README.md#install)). Control Center fills in each claimed address as recipient on registration and reconciles template updates automatically. Advertised onchain apps require a positive USD `hour` or `fixed` price ([app registry](app-registry.md#write-a-definition)).

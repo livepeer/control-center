@@ -187,6 +187,7 @@ func (s *Server) enrollmentMetrics(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, databasePoolMetricsText(s.db.Stats()))
 	}
 	io.WriteString(w, s.configPass.metricsText())
+	io.WriteString(w, s.machineUpdateMetricsText(r.Context()))
 	io.WriteString(w, s.telemetryMetricsText())
 	io.WriteString(w, s.mcpMetricsText())
 	s.writeMachineExchangeMetrics(w)

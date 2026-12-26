@@ -41,6 +41,23 @@ type State struct {
 	UnconfirmedForcedDigest string    `json:"unconfirmed_forced_digest,omitempty"`
 	ApprovedConfigDigest    string    `json:"approved_config_digest,omitempty"`
 	RolloutReason           string    `json:"rollout_reason,omitempty"`
+	// WaitingDigest is the workload that a machine waits to be admitted to in
+	// a staged rollout. The Held fields then keep the published workload, which
+	// goes on serving.
+	WaitingDigest string `json:"waiting_digest,omitempty"`
+	// AdmittedDigest is the workload that an administrator let the machine
+	// update to. It outlives a release that wants the same workload, and no
+	// other. PausedDigest is an admission that a pause took back; the machine
+	// stays paused until the rollout resumes, also when it waits for another
+	// workload by then.
+	AdmittedDigest string `json:"admitted_digest,omitempty"`
+	PausedDigest   string `json:"paused_digest,omitempty"`
+}
+
+// Waiting reports whether the machine serves its published workload until an
+// administrator admits it to a newer one. Unlike a drain, this leaves it ready.
+func (s State) Waiting() bool {
+	return s.WaitingDigest != "" && s.HeldOrchestrator != "" && !s.DrainRequested && s.Lifecycle == "active"
 }
 
 func InitialState(terminal bool) State {
@@ -71,20 +88,23 @@ type Desired struct {
 	OnchainError           error
 	OnchainReady           bool
 	Machine
-	Apps                    *schema.AppAssignmentSetV1
-	State                   State
-	Exposure                *Exposure
-	Connector               ConnectorConfig
-	ControlAPIURL           string
-	RuntimeImage            string
-	NodeDrainTimeout        *time.Duration
-	NodeImage               string
-	K3sUpgrade              bool
-	K3sUpgradeImage         string
-	K3sObserved             bool
-	HostUpgrade             bool
-	HostRepairKey           string
-	HostReceiptKey          string
+	Apps             *schema.AppAssignmentSetV1
+	State            State
+	Exposure         *Exposure
+	Connector        ConnectorConfig
+	ControlAPIURL    string
+	RuntimeImage     string
+	NodeDrainTimeout *time.Duration
+	NodeImage        string
+	K3sUpgrade       bool
+	K3sUpgradeImage  string
+	K3sObserved      bool
+	HostUpgrade      bool
+	HostRepairKey    string
+	HostReceiptKey   string
+	// HostInvalidated is whether the machine's host components need to be
+	// verified again; see hostInvalidated.
+	HostInvalidated         bool
 	StopSignals             bool
 	AppPayload              *appbundle.Payload
 	AppsError               string

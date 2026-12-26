@@ -29,9 +29,12 @@ type Config struct {
 	K3sRelease        string
 	K3sUpgradeImage   string
 	StopSignals       bool
-	Telemetry         bool
-	TelemetryAppLogs  bool
-	TelemetryMaxBody  int64
+	// StagedRollout keeps machines on their published workload until an
+	// administrator admits them to a newer one.
+	StagedRollout    bool
+	Telemetry        bool
+	TelemetryAppLogs bool
+	TelemetryMaxBody int64
 }
 
 type Dependencies struct {
@@ -164,6 +167,7 @@ func (s *Manager) Render(m Machine, state State, exposure *Exposure, o Observati
 		d.HostReceiptKey = acceptedHostReceipt(d, r.Software, state.HostReceiptKey)
 		if d.K3sObserved && d.HostUpgrade {
 			d.HostRepairKey = hostRepairKey(d, r)
+			d.HostInvalidated = hostInvalidated(r.Software, state.HostReceiptKey)
 		}
 	}
 	// The latest report decides capability regardless of age: host features
@@ -179,9 +183,13 @@ func (s *Manager) Render(m Machine, state State, exposure *Exposure, o Observati
 		d.ReportError = e
 	}
 	if p.Onchain() && s.store.DB != nil {
+		// A draining machine is ready once it runs its target. A waiting one
+		// serves the workload that it is held on.
 		target := d
-		target.State.HeldOrchestrator, target.State.HeldUpgradePlan = "", ""
-		d.OnchainReady = e == nil && !r.ClockUncertain && time.Since(ObservationTime(r, at)) <= s.config.StatusTTL && r.Ready && r.Onchain != nil && r.Onchain.Ready && r.Onchain.Applied && r.Onchain.Generation == p.Generation && r.ConfigDigest == Digest(target)
+		if !state.Waiting() {
+			target.State.HeldOrchestrator, target.State.HeldUpgradePlan = "", ""
+		}
+		d.OnchainReady = e == nil && !r.ClockUncertain && time.Since(ObservationTime(r, at)) <= s.config.StatusTTL && r.Ready && r.Onchain != nil && r.Onchain.Ready && r.Onchain.Applied && r.Onchain.Generation == effectiveOnchain(target).Generation && r.ConfigDigest == Digest(target)
 	}
 	return d
 }
@@ -225,6 +233,17 @@ const machineReconcileTimeout = 30 * time.Second
 // reports and the tunnel workers.
 const machineReconcileWorkers = 4
 
+// PartialError is a pass that went over the fleet but failed for some machines.
+type PartialError struct {
+	Failed, Machines int
+	Last             error
+}
+
+func (e *PartialError) Error() string {
+	return fmt.Sprintf("%d of %d machines failed: %v", e.Failed, e.Machines, e.Last)
+}
+func (e *PartialError) Unwrap() error { return e.Last }
+
 func reconcileEach(ctx context.Context, machines []Machine, timeout time.Duration, workers int, reconcile func(context.Context, Machine) error, logger *slog.Logger) error {
 	failures := make([]error, len(machines))
 	var group errgroup.Group
@@ -252,16 +271,25 @@ func reconcileEach(ctx context.Context, machines []Machine, timeout time.Duratio
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	// Retired machines have nothing left to compare, so they do not count as
+	// success.
 	var failed int
 	var last error
-	for _, err := range failures {
+	allFailed := true
+	for i, err := range failures {
 		if err != nil {
 			failed++
 			last = err
 		}
+		if !machines[i].Terminal {
+			allFailed = allFailed && err != nil
+		}
+	}
+	if failed > 0 && allFailed {
+		return fmt.Errorf("%d of %d machines failed, among them every enrolled one: %w", failed, len(machines), last)
 	}
 	if failed > 0 {
-		return fmt.Errorf("%d of %d machines failed: %w", failed, len(machines), last)
+		return &PartialError{Failed: failed, Machines: len(machines), Last: last}
 	}
 	return nil
 }

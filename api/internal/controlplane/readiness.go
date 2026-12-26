@@ -93,6 +93,9 @@ func (v machineObservation) readinessEvidence() *machineReadinessEvidence {
 		}
 	}
 	if desired := v.Onchain.Desired; desired.Mode == "onchain" {
+		if v.heldOnchainGeneration != 0 {
+			desired.Generation = v.heldOnchainGeneration
+		}
 		e.Onchain = &readinessObservation{State: "unverified"}
 		if o := runtime.Onchain; runtime.currentAt(now) && o != nil && o.Mode == "onchain" && o.Generation == desired.Generation {
 			state, reason := "pending", "onchain_pending"
