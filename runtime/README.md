@@ -347,9 +347,11 @@ for dependencies, remote execution and cleanup.
 
 Bootstrap and host updates must pass the gVisor smoke test, recorded in
 `logs/gvisor-smoke.log`. From a gVisor Pod, it requests `/healthz` of the
-enrolled API and checks the certificate. gVisor Pods reach only public addresses
-on TCP `443` and resolve names with `1.1.1.1`. For an API on another port or a
-private address, or over HTTP, the test requests `https://example.com/` instead.
+enrolled API and checks the certificate. gVisor Pods resolve names with
+`1.1.1.1` and reach only public addresses on TCP `443`. A name that public DNS
+does not have is tried at the address that the host finds for it. For an API
+over HTTP, on another port, or at an address that is private or on one of the
+host's own networks, the test requests `https://example.com/` instead.
 On GPU hosts, the GPU smoke test is recorded in `logs/gpu-smoke.log`.
 
 See the [end-to-end harness](../docs/development.md#end-to-end-tests) for host and fleet checks.

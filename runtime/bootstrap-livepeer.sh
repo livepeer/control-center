@@ -373,22 +373,24 @@ gvisor_reaches() {
     }' && ! nft get element inet livepeer_bootstrap local_ipv4 "{ $1 }" >/dev/null 2>&1
 }
 
-# gvisor_smoke_url prints what the gVisor smoke test requests: the health
-# endpoint of the enrolled API. The firewall lets gVisor Pods reach only public
-# addresses on port 443, so an API that they cannot reach by design, such as one
-# on a private network, is replaced by a public site.
-gvisor_smoke_url() {
-  local api authority addresses address
+# gvisor_smoke_target prints what the gVisor smoke test requests: the health
+# endpoint of the enrolled API, and for curl's --resolve the address that the
+# host finds for it. The firewall lets gVisor Pods reach only public addresses on
+# port 443, so an API that they cannot reach by design, such as one on a private
+# network, is replaced by a public site.
+gvisor_smoke_target() {
+  local api authority host addresses address
   api=$(cat "$INSTALL_DIR/credentials/config-url")
   [[ "$api" =~ ^https?://[a-zA-Z0-9/_.:-]+/v1/nodes/[a-z2-7]+/config$ ]] || die 'invalid saved configuration URL'
   api=${api%/v1/nodes/*}
   authority=${api#*://} authority=${authority%%/*}
   if [[ "$api" == https://* && ( "$authority" != *:* || "$authority" == *:443 ) ]]; then
-    addresses=$(getent ahostsv4 "${authority%:443}" | awk '!seen[$1]++ {print $1}') || addresses=''
+    host=${authority%:443}
+    addresses=$(getent ahostsv4 "$host" | awk '!seen[$1]++ {print $1}') || addresses=''
     # A name that does not resolve here is a failure for the test to report.
     [[ -n "$addresses" ]] || { printf '%s/healthz' "$api"; return; }
     for address in $addresses; do
-      if gvisor_reaches "$address"; then printf '%s/healthz' "$api"; return; fi
+      if gvisor_reaches "$address"; then printf '%s/healthz %s:443:%s' "$api" "$host" "$address"; return; fi
     done
   fi
   log "notice: the firewall keeps gVisor Pods from $api, so the gVisor smoke test requests https://example.com/ instead"
@@ -396,13 +398,16 @@ gvisor_smoke_url() {
 }
 
 gvisor_smoke_test() {
-  local url output="$INSTALL_DIR/logs/gvisor-smoke.log"
-  url=$(gvisor_smoke_url)
+  local target url resolve='' output="$INSTALL_DIR/logs/gvisor-smoke.log"
+  target=$(gvisor_smoke_target)
+  url=${target%% *}
+  [[ "$target" != *' '* ]] || resolve=${target#* }
   kube -n livepeer delete pod/livepeer-gvisor-smoke --ignore-not-found --wait=true >/dev/null
-  sed "s|@PROBE_URL@|$url|" "$SCRIPT_DIR/manifests/gvisor-smoke.yaml" | kube -n livepeer apply -f -
+  sed -e "s|@PROBE_URL@|$url|" -e "s|@PROBE_RESOLVE@|$resolve|" "$SCRIPT_DIR/manifests/gvisor-smoke.yaml" |
+    kube -n livepeer apply -f -
   if ! kube -n livepeer wait pod/livepeer-gvisor-smoke --for=jsonpath='{.status.phase}'=Succeeded --timeout=180s; then
     kube -n livepeer logs livepeer-gvisor-smoke > "$output" 2>&1 || true
-    log "error: the gVisor smoke test did not get HTTP 200 from $url; see $output"
+    log "error: the gVisor smoke test, which requests $url from a gVisor Pod, did not pass; see $output and the Pod livepeer-gvisor-smoke in the livepeer namespace"
     return 1
   fi
   kube -n livepeer logs livepeer-gvisor-smoke > "$output"
