@@ -30,6 +30,8 @@ export function Administration({ session, machineView }: { session: Session; mac
   const [selected, setSelected] = useState<string[]>([])
   const [rolloutNotice, setRolloutNotice] = useState<RolloutNotice | null>(null)
   const shownRevision = useRef('')
+  const selection = useRef(selected)
+  selection.current = selected
   const [email, setEmail] = useState('')
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState('')
@@ -94,8 +96,8 @@ export function Administration({ session, machineView }: { session: Session; mac
     if (next) shownRevision.current = next.revision
     const waiting = new Set(fleet.filter(canUpdate).map(machine => machine.node_id))
     setRollout(next)
-    setSelected(selection => changed ? [] : selection.every(node => waiting.has(node)) ? selection : selection.filter(node => waiting.has(node)))
-    if (changed) setRolloutNotice({ kind: 'success', text: 'Control Center was updated, so the selection was cleared.' })
+    setSelected(nodes => changed ? [] : nodes.every(node => waiting.has(node)) ? nodes : nodes.filter(node => waiting.has(node)))
+    if (changed) setRolloutNotice({ kind: 'success', text: `Control Center was updated.${selection.current.length ? ' The selection was cleared.' : ''}` })
   }
 
   // finished and failed show the result where the person acted.

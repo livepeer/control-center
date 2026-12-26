@@ -89,6 +89,8 @@ test('a second click updates and resumes nothing', async ({ page }) => {
   const select = page.getByRole('button', { name: 'Select next' })
   await select.click(); await select.click()
   const twice = async (name: RegExp | string) => {
+    // The mouse reaches only what is in view.
+    await page.locator('.machine-rollout').evaluate(panel => panel.scrollIntoView({ block: 'center', behavior: 'instant' }))
     const box = (await page.getByRole('button', { name }).boundingBox())!
     for (let click = 0; click < 2; click++) {
       await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
@@ -103,9 +105,43 @@ test('a second click updates and resumes nothing', async ({ page }) => {
   expect(fleet.posted.map(post => post.action)).toEqual(['admit', 'pause'])
 })
 
+for (const width of [390, 480, 560, 1280]) test(`a notice does not move the buttons at ${width} px`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 900 })
+  await open(page, [{ hostname: 'alpha', state: 'admitted' }, ...waiting('bravo')])
+  // Within the panel: what is above it on the page can still load.
+  const place = () => page.getByRole('button', { name: 'Pause' }).evaluate(button => Math.round(button.getBoundingClientRect().top - button.closest('.machine-rollout')!.getBoundingClientRect().top))
+  // The web font changes the height of the text when it arrives.
+  await page.waitForFunction(() => document.fonts.status === 'loaded')
+  const before = await place()
+  await page.getByRole('button', { name: 'Pause' }).click()
+  await expect(page.getByText('Paused. No further machine will start to update.')).toBeVisible()
+  expect(await place()).toBe(before)
+})
+
+test('one request runs at a time', async ({ page }) => {
+  const fleet = await open(page, waiting('alpha', 'bravo'))
+  fleet.latency = 700
+  await page.getByLabel('Select alpha').check()
+  await update(page).dblclick()
+  await expect(update(page)).toBeDisabled()
+  await expect(page.getByLabel('Select bravo')).toBeDisabled()
+  await expect(row(page, 'alpha').getByText('Admitted')).toBeVisible()
+  expect(fleet.posted).toHaveLength(1)
+})
+
+test('a deployment leaves the focus where it is', async ({ page }) => {
+  const fleet = await open(page, waiting('alpha'))
+  await page.evaluate(() => (document.activeElement as HTMLElement).blur())
+  fleet.revision = 'revision-c'
+  await refresh(page)
+  await expect(page.getByText('Control Center was updated.', { exact: true })).toBeVisible()
+  expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true)
+})
+
 test('pause takes back admitted machines and blocks new ones until resume', async ({ page }) => {
-  await open(page, [{ hostname: 'alpha', state: 'updating', reason: 'drain_pending', since: '2026-12-01T09:00:00Z' }, { hostname: 'bravo', state: 'admitted' }, ...waiting('charlie')])
+  await open(page, [{ hostname: 'alpha', state: 'updating', reason: 'drain_pending', since: '2026-12-01T09:00:00Z' }, { hostname: 'bravo', state: 'admitted' }, ...waiting('charlie'), { hostname: 'delta', state: 'updating', reason: 'onchain_startup_pending' }])
   await expect(row(page, 'alpha').getByText('Draining', { exact: true })).toBeVisible()
+  await expect(row(page, 'delta').getByText('Node is starting')).toBeVisible()
   await expect(row(page, 'alpha').getByText(/^Drain started .*Dec/)).toBeVisible()
   const pause = page.getByRole('button', { name: 'Pause' }), resume = page.getByRole('button', { name: 'Resume' })
   await expect(resume).toBeDisabled()
@@ -157,7 +193,7 @@ test('a deployment clears the selection', async ({ page }) => {
   // Refused, because the deployment happened after the last refresh.
   fleet.revision = 'revision-c'
   await update(page).click()
-  await expect(page.getByText('Control Center was updated, so the selection was cleared.')).toBeVisible()
+  await expect(page.getByText('Control Center was updated. The selection was cleared.')).toBeVisible()
   await expect(page.getByText('revision-c')).toBeVisible()
   await expect(update(page)).toBeDisabled()
   await expect(page.getByLabel('Select alpha')).not.toBeChecked()
@@ -181,6 +217,7 @@ test('an unconfirmed update says so next to the buttons', async ({ page }) => {
   await update(page).focus()
   await page.keyboard.press('Enter')
   const alert = page.getByRole('alert')
+  await expect(page.locator('.machine-rollout [aria-live]')).toBeFocused()
   await expect(alert).toHaveText('Could not confirm the change. Check the list before you try again.')
   await expect(alert).toBeInViewport()
   await expect(page.getByLabel('Select alpha')).toBeChecked()
