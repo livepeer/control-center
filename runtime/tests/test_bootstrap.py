@@ -2457,7 +2457,7 @@ echo continued
         self.assertLessEqual(window + request + pause, wait - 30)
         self.assertGreaterEqual(window, 120)
 
-    def probe(self, url, kernel='Starting gVisor...', **env):
+    def probe(self, url, kernel='Starting gVisor...', dns=True, **env):
         """Runs the Pod's own script, without gVisor and with a clock that gains
         20 seconds at each look instead of its pauses."""
         script = self.manifest.read_text().split('    - |\n')[1].split('    resources:')[0]
@@ -2466,6 +2466,7 @@ echo continued
         clock = self.root / 'clock'
         clock.write_text('0')
         for name, body in (('dmesg', f"echo '{kernel}'"), ('sleep', ':'),
+                           ('nslookup', f'[ "$*" = "-type=a example.com" ] && {str(dns).lower()}'),
                            ('date', f'now=$(($(cat {clock}) + 20)); echo "$now" | tee {clock}')):
             (tools / name).write_text(f'#!/bin/sh\n{body}\n')
             (tools / name).chmod(0o755)
@@ -2516,6 +2517,11 @@ echo continued
         result = self.probe(unknown, **trusted, **resolved)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("using the host's answer", result.stdout)
+        # Without public DNS, apps cannot resolve names, so the test must fail.
+        result = self.probe(unknown, dns=False, **trusted, **resolved)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('curl exit code 6\n', result.stdout)
+        self.assertNotIn("using the host's answer", result.stdout)
         for name, url, env, reason in (
             ('untrusted certificate', f'{api}/healthz', {}, 'certificate'),
             ('certificate for another host', f'https://127.0.0.1:{server.server_port}/healthz', trusted, 'certificate'),
