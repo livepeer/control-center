@@ -11,8 +11,14 @@
 # listed without need only costs a rebuild; one that is missing would keep a
 # change from the machines, so new directories count until excluded here.
 # NAME: the runtime/services Dockerfile of that image and the given values,
-# such as the images it starts from.
+# such as the images it starts from. Those Dockerfiles copy no other file.
 set -euo pipefail
+
+# Raise this to rebuild the machine images without another change: when
+# publish.yml builds or labels them differently, or for a newer base image.
+# Every machine then drains with the next release.
+recipe=1
+
 cd -- "$(git rev-parse --show-toplevel)"
 
 fail() {
@@ -41,4 +47,4 @@ case ${1:-} in
     ;;
   *) fail "unknown machine image '${1:-}'" ;;
 esac
-printf '%s %s\n' "$1" "$list" | sha256sum | cut -d' ' -f1
+printf '%s %s %s\n' "$recipe" "$1" "$list" | sha256sum | cut -d' ' -f1

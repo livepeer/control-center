@@ -16,8 +16,10 @@ import (
 type machineRollout struct {
 	Mode     string `json:"mode"`
 	Revision string `json:"revision"`
-	// Checked is whether this process has compared every machine with its
-	// release. Until then, their update states can be those from before.
+	// Checked is whether this process has finished a pass over the machines.
+	// Until then, their update states can be those from before its release. A
+	// machine that the pass could not compare loses an admission made for the
+	// earlier state, so it cannot update by mistake.
 	Checked bool `json:"checked"`
 }
 

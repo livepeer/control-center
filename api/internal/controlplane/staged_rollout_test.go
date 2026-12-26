@@ -685,3 +685,92 @@ func TestFirstEndpointDoesNotWait(t *testing.T) {
 		t.Fatalf("a new machine is %q", state.UpdateState())
 	}
 }
+
+// Until the first pass has ended, no machine can be admitted.
+func TestReconcilerRecordsItsPass(t *testing.T) {
+	s, _ := activeOnchainMachine(t)
+	s.configPass = passTimer{}
+	s.params.ConfigReconcileInterval = time.Hour
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); s.Reconcile(ctx) }()
+	for deadline := time.Now().Add(20 * time.Second); !s.machineRollout().Checked; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the reconciler did not record its pass")
+		}
+	}
+	cancel()
+	<-done
+}
+
+func TestSilentAdmittedMachineCanBePaused(t *testing.T) {
+	s, c := pinnedMachine(t)
+	node := c["node_id"]
+	pinRuntime(s, "2")
+	release(t, s, "d")
+	reportOnchainPodReady(t, s, c, "node-pod", "a", receipt("1"))
+	requireNoError(t, s.reconcile(t.Context()))
+	admitOnly := func() ([]string, error) {
+		return changeRollout(t, s, func(tx *sql.Tx) ([]string, error) { return s.configs.Admit(t.Context(), tx, []string{node}) })
+	}
+	if nodes, err := admitOnly(); err != nil || len(nodes) != 1 {
+		t.Fatal("admit", nodes, err)
+	}
+	execSQL(t, s.db, `UPDATE lpcc.machine_reports SET received_at=now()-interval '1 hour',report=jsonb_set(report,'{observed_at}',to_jsonb(now()-interval '1 hour')),observation=NULL WHERE node_id=$1`, node)
+	requireNoError(t, s.reconcile(t.Context()))
+	expect := func(want string) {
+		t.Helper()
+		if state := rolloutState(t, s, node); state.UpdateState() != want || state.RolloutReason != "lifecycle_observation_failed" || state.DrainRequested {
+			t.Fatalf("the machine is %q (%s), want %q", state.UpdateState(), state.RolloutReason, want)
+		}
+	}
+	expect("admitted")
+	if nodes, err := admitOnly(); err != nil || len(nodes) != 0 {
+		t.Fatal("admitted a machine twice", nodes, err)
+	}
+	if nodes, err := changeRollout(t, s, func(tx *sql.Tx) ([]string, error) { return s.configs.PauseRollout(t.Context(), tx) }); err != nil || len(nodes) != 1 {
+		t.Fatal("pause", nodes, err)
+	}
+	expect("paused")
+	if _, err := admitOnly(); !errors.Is(err, machineconfig.ErrRolloutPaused) {
+		t.Fatal("a paused silent machine does not hold the rollout", err)
+	}
+	if nodes, err := changeRollout(t, s, func(tx *sql.Tx) ([]string, error) { return s.configs.ResumeRollout(t.Context(), tx) }); err != nil || len(nodes) != 1 {
+		t.Fatal("resume", nodes, err)
+	}
+	expect("admitted")
+	reportOnchainPodReady(t, s, c, "node-pod", "a", receipt("1"))
+	requireNoError(t, s.reconcile(t.Context()))
+	if !rolloutState(t, s, node).DrainRequested {
+		t.Fatal("an admitted machine did not start when it reported again")
+	}
+}
+
+// A machine whose first host update is not verified yet has work to finish.
+func TestMachineThatStillInstallsTakesTheRelease(t *testing.T) {
+	k3s, image, digest := buildK3sRelease, buildK3sUpgradeImage, buildRuntimeDigest
+	t.Cleanup(func() { buildK3sRelease, buildK3sUpgradeImage, buildRuntimeDigest = k3s, image, digest })
+	buildK3sRelease, buildK3sUpgradeImage = "v1.37.2+k3s1", "rancher/k3s-upgrade@sha256:"+strings.Repeat("9", 64)
+	s := newTestServer(t)
+	pinRuntime(s, "1")
+	s.params.MachineRollout = "staged"
+	s.configs = s.newConfigurationManager()
+	c := enroll(t, s, ownerA, strings.Repeat("a", 64))
+	report := func() {
+		t.Helper()
+		m, _ := publishedMachineConfiguration(t, s, c["node_id"])
+		r := currentReport(t, s, c["node_id"], machineconfig.Report{NodeID: c["node_id"], CredentialVersion: 1, Component: "runtime", Generation: m.Generation, ConfigDigest: m.ConfigDigest, K3sVersion: "v1.37.2+k3s1", Ready: true, Reason: "ready"})
+		requireStatus(t, request(t, s, "POST", "/v1/nodes/"+c["node_id"]+"/status", c["token"], r), 200)
+		requireNoError(t, s.reconcile(t.Context()))
+	}
+	report()
+	if m, _ := publishedMachineConfiguration(t, s, c["node_id"]); !m.DrainRequested || m.DrainTarget != "" {
+		t.Fatal("fixture", m.DrainRequested, m.DrainTarget)
+	}
+	pinRuntime(s, "2")
+	release(t, s, "d")
+	report()
+	if state := rolloutState(t, s, c["node_id"]); state.WaitingDigest != "" || !state.DrainRequested {
+		t.Fatalf("a machine that still installs is %q", state.UpdateState())
+	}
+}

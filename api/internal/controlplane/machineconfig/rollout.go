@@ -184,7 +184,7 @@ func (s *Manager) mustWait(m Machine, state State, old appliedWorkload, desired 
 	// A machine that already updates goes on, to the newest workload. A
 	// published drain without a target is that of a host update in progress;
 	// any other has ended if the state no longer asks for it.
-	if state.DrainRequested || state.ApplyingConfigDigest != "" || old.DrainRequested && old.DrainTarget == "" {
+	if state.DrainRequested || old.DrainRequested && old.DrainTarget == "" {
 		return false
 	}
 	// Somebody ran the installer on the machine, or its host components are
@@ -196,7 +196,7 @@ func (s *Manager) mustWait(m Machine, state State, old appliedWorkload, desired 
 	if old.Onchain.Onchain() && state.ApprovedConfigDigest == "" {
 		return false
 	}
-	return sameWorkloadCredential(old.manifest, m) && sameWorkloadEndpoints(old.manifest, desired)
+	return !changedForMachine(old.manifest, desired)
 }
 
 func (s *State) stopWaiting() {

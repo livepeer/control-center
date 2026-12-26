@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -10,7 +11,8 @@ import unittest
 
 SCRIPTS = Path(__file__).resolve().parents[2] / '.github/scripts'
 COMMIT, EARLIER = 'a' * 40, 'b' * 40
-INPUTS = 'inputs-' + 'c' * 64
+DIGEST = 'c' * 64
+INPUTS = 'inputs-' + DIGEST
 
 
 class ImageInputs(unittest.TestCase):
@@ -67,6 +69,15 @@ class ImageInputs(unittest.TestCase):
         seen.add(self.inputs('runtime'))
         self.assertEqual(len(seen), 12)
 
+    def test_a_raised_recipe_rebuilds_every_machine_image(self):
+        script = (SCRIPTS / 'image-inputs.sh').read_text()
+        self.assertEqual(len(re.findall(r'^recipe=\d+$', script, re.M)), 1)
+        raised = self.root / 'image-inputs.sh'
+        raised.write_text(re.sub(r'^recipe=\d+$', 'recipe=1000', script, flags=re.M))
+        for args in (('runtime',), ('connector', 'runtime@1'), ('node', 'runtime@1')):
+            result = subprocess.run(['bash', raised, *args], cwd=self.root, env=self.env, text=True, capture_output=True, check=True)
+            self.assertNotEqual(result.stdout, self.inputs(*args))
+
     def test_uncommitted_changes_do_not_count(self):
         before = self.inputs('runtime')
         self.write('runtime/lib/gpu.sh', 'changed')
@@ -92,15 +103,22 @@ class ImageInputs(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(result.stdout, '')
 
-    def test_the_repository_lists_every_file_that_the_dockerfile_copies(self):
+    def test_the_fingerprint_covers_what_the_dockerfiles_copy(self):
         repository = SCRIPTS.parents[1]
-        allowed = [line[1:] for line in (repository / 'runtime/Dockerfile.dockerignore').read_text().splitlines()
-                   if line.startswith('!') and not line.endswith('/')]
         script = (SCRIPTS / 'image-inputs.sh').read_text()
-        self.assertIn('files go.mod go.sum schema secrets runtime |', script)
-        for pattern in allowed:
-            self.assertIn(pattern.split('/')[0], ('go.mod', 'go.sum', 'schema', 'secrets', 'runtime'))
-            self.assertFalse(pattern.startswith(('runtime/tests/', 'runtime/services/')) or pattern.endswith('.md'), pattern)
+        listed = set(re.search(r'list=\$\(files ([^|]+) \|', script)[1].split())
+        copied = set()
+        for line in (repository / 'runtime/Dockerfile').read_text().splitlines():
+            if re.match(r'(COPY|ADD) ', line) and '--from=' not in line:
+                copied.update(word.removeprefix('./').split('/')[0] for word in line.split()[1:-1])
+        self.assertEqual(copied, listed)
+        # The script leaves these out, so the build must not see them either.
+        ignored = (repository / 'runtime/Dockerfile.dockerignore').read_text().splitlines()[-4:]
+        self.assertEqual(ignored, ['**/*_test.go', '**/*.md', 'runtime/tests', 'runtime/services'])
+        # The other Dockerfiles can copy no file: only they count themselves.
+        for name in ('node', 'tunnel'):
+            rules = (repository / f'runtime/services/Dockerfile.{name}.dockerignore').read_text().splitlines()
+            self.assertEqual([rule for rule in rules if rule and not rule.startswith('#')], ['**'])
 
 
 @unittest.skipUnless(shutil.which('jq'), 'the scripts use jq')
@@ -116,7 +134,9 @@ class ImageReference(unittest.TestCase):
 import json, os, pathlib, sys
 args, root = sys.argv[1:], pathlib.Path(os.environ['REGISTRY_ROOT'])
 output, url = args[args.index('--output') + 1], args[-1]
-if url.startswith('https://ghcr.io/token'):
+if os.environ.get('BROKEN') and '/manifests/' + os.environ['BROKEN'] in url:
+    status, body = 500, b'{}'
+elif url.startswith('https://ghcr.io/token'):
     status, body = 200, b'{"token":"fixture"}'
 else:
     _, _, _, _, _, image, kind, name = url.split('/')
@@ -126,8 +146,13 @@ else:
 pathlib.Path(output).write_bytes(body)
 print(status, end='')
 '''), ('docker', '''#!/usr/bin/env python3
-import os, pathlib, sys
+import json, os, pathlib, sys
 args, root = sys.argv[1:], pathlib.Path(os.environ['REGISTRY_ROOT'])
+if args[:3] == ['buildx', 'imagetools', 'inspect']:
+    image, digest = args[3].removeprefix('ghcr.io/livepeer/').split('@')
+    manifest = json.loads((root / image / 'manifests' / digest.replace(':', '-')).read_bytes())
+    print((root / image / 'blobs' / manifest['config']['digest'].replace(':', '-')).read_text())
+    sys.exit()
 assert args[:4] == ['buildx', 'imagetools', 'create', '--prefer-index=false'] and args[4] == '--tag', args
 image, tag = args[5].removeprefix('ghcr.io/livepeer/').split(':')
 digest = args[6].split('@')[1].replace(':', '-')
@@ -141,9 +166,10 @@ data = (root / image / 'manifests' / digest).read_bytes()
         self.env = {**os.environ, 'PATH': f'{self.root / "bin"}:{os.environ["PATH"]}', 'REGISTRY_ROOT': str(self.root / 'registry')}
         self.env.pop('GHCR_TOKEN', None)
 
-    def publish(self, name, revision, *tags):
+    def publish(self, name, revision, *tags, inputs=DIGEST):
         store = self.root / 'registry' / f'controlcenter-{name}'
-        config = json.dumps({'os': 'linux', 'architecture': 'amd64', 'config': {'Labels': {'org.opencontainers.image.revision': revision}}}).encode()
+        config = json.dumps({'os': 'linux', 'architecture': 'amd64', 'config': {'Labels': {
+            'org.opencontainers.image.revision': revision, **({'io.livepeer.image.inputs': inputs} if inputs else {})}}}).encode()
         manifest = json.dumps({'mediaType': 'application/vnd.oci.image.manifest.v1+json',
                                'config': {'digest': 'sha256:' + hashlib.sha256(config).hexdigest()}}).encode()
         digest = hashlib.sha256(manifest).hexdigest()
@@ -167,8 +193,14 @@ data = (root / image / 'manifests' / digest).read_bytes()
             self.assertNotEqual(result.returncode, 0)
             self.assertIn(f'is not a linux/amd64 build of {COMMIT}', result.stderr)
             self.assertNotEqual(self.run_script('image-ref.sh', name, INPUTS).returncode, 0)
-        self.publish('runtime', 'unknown', 'sha-' + COMMIT)
-        self.assertNotEqual(self.run_script('image-ref.sh', 'runtime', COMMIT).returncode, 0)
+        for inputs in (None, 'unknown'):
+            self.publish('runtime', EARLIER, 'sha-' + COMMIT, inputs=inputs)
+            self.assertNotEqual(self.run_script('image-ref.sh', 'runtime', COMMIT).returncode, 0)
+        # Images from before the label come from their commit.
+        reference = self.publish('runtime', COMMIT, 'sha-' + COMMIT, inputs=None)
+        self.assertEqual(self.run_script('image-ref.sh', 'runtime', COMMIT).stdout, reference)
+        self.publish('runtime', EARLIER, INPUTS, inputs='d' * 64)
+        self.assertNotEqual(self.run_script('image-ref.sh', 'runtime', INPUTS).returncode, 0)
 
     def test_reuse_keeps_the_digest(self):
         missing = self.run_script('reuse-image.sh', 'runtime', COMMIT, INPUTS)
@@ -177,6 +209,26 @@ data = (root / image / 'manifests' / digest).read_bytes()
         reused = self.run_script('reuse-image.sh', 'runtime', COMMIT, INPUTS)
         self.assertEqual((reused.returncode, reused.stdout), (0, reference), reused.stderr)
         self.assertEqual(self.run_script('image-ref.sh', 'runtime', COMMIT).stdout, reference)
+
+    def test_a_missing_inputs_tag_is_repaired(self):
+        # The publish of COMMIT stopped between its two tags.
+        reference = self.publish('runtime', COMMIT, 'sha-' + COMMIT)
+        result = self.run_script('reuse-image.sh', 'runtime', COMMIT, INPUTS)
+        self.assertEqual((result.returncode, result.stdout), (0, reference), result.stderr)
+        self.assertEqual(self.run_script('image-ref.sh', 'runtime', INPUTS).stdout, reference)
+
+    def test_an_image_without_the_label_gets_no_inputs_tag(self):
+        reference = self.publish('runtime', COMMIT, 'sha-' + COMMIT, inputs=None)
+        self.assertEqual(self.run_script('reuse-image.sh', 'runtime', COMMIT, INPUTS).stdout, reference)
+        lookup = self.run_script('image-ref.sh', 'runtime', INPUTS)
+        self.assertEqual((lookup.returncode, lookup.stdout), (0, ''), lookup.stderr)
+
+    def test_a_registry_error_is_not_a_missing_image(self):
+        self.publish('runtime', EARLIER, INPUTS)
+        for broken in (INPUTS, 'sha-' + COMMIT):
+            result = self.run_script('reuse-image.sh', 'runtime', COMMIT, INPUTS, BROKEN=broken)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, '')
 
     def test_reuse_fails_when_the_registry_holds_another_image(self):
         self.publish('runtime', EARLIER, INPUTS)

@@ -68,16 +68,12 @@ func (s *Manager) prepareApps(ctx context.Context, m *Desired, lookupErr error) 
 	if m.Apps != nil {
 		m.RequestedAppsGeneration = m.Apps.Generation
 	}
-	served := m.Onchain
-	if m.State.Waiting() {
-		served = effectiveOnchain(*m)
-	}
 	p := appbundle.Unavailable()
 	err := lookupErr
 	if err == nil && m.Apps != nil {
 		for _, a := range m.Apps.Entries {
 			if a.Revision != nil && a.Desired == "present" {
-				if e := served.Compatible(a.Revision.Definition); e != nil {
+				if e := m.Onchain.Compatible(a.Revision.Definition); e != nil {
 					err = e
 					break
 				}

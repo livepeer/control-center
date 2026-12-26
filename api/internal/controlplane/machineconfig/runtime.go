@@ -28,10 +28,32 @@ func sameWorkloadEndpoints(heldManifest string, desired Desired) bool {
 		strings.Contains(heldManifest, fmt.Sprintf("\n    ProxyURLTemplate = %q\n", proxy))
 }
 
-// The bundle's metadata can already name a credential that the held workload
-// has not applied, so this reads the manifest too.
-func sameWorkloadCredential(heldManifest string, m Machine) bool {
-	return strings.Contains(heldManifest, fmt.Sprintf("livepeer.io/credential-version: '%d'\n", m.CredentialVersion))
+var (
+	manifestCredential = regexp.MustCompile(`livepeer\.io/credential-version:\s*['"]?(\d+)`)
+	manifestServiceURL = regexp.MustCompile(`(?m)^\s*ServiceURL\s*=\s*"([^"]*)"`)
+	manifestProxyURL   = regexp.MustCompile(`(?m)^\s*ProxyURLTemplate\s*=\s*"([^"]*)"`)
+)
+
+// changedForMachine reports whether the machine's own credential or addresses
+// differ from those in its published manifest. An earlier release rendered that
+// manifest, so a value that cannot be found there says nothing: taking it for a
+// change would let every machine past a staged rollout at once. The bundle's
+// metadata can already name values that the workload has not applied.
+func changedForMachine(manifest string, desired Desired) bool {
+	service, proxy := workloadEndpoints(desired)
+	for _, value := range []struct {
+		pattern *regexp.Regexp
+		want    string
+	}{
+		{manifestCredential, fmt.Sprint(desired.CredentialVersion)},
+		{manifestServiceURL, service},
+		{manifestProxyURL, proxy},
+	} {
+		if found := value.pattern.FindStringSubmatch(manifest); found != nil && found[1] != value.want {
+			return true
+		}
+	}
+	return false
 }
 
 func templateValues(m Desired) *strings.Replacer {

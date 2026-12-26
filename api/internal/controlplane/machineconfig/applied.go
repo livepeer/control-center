@@ -60,7 +60,9 @@ func (w appliedWorkload) hold(state *State) {
 	state.HeldOnchain = onchainJSON(w.Onchain)
 	if state.HeldUpgradePlan == "" {
 		state.HeldUpgradePlan = w.upgradePlan
-		state.HeldDrainRequested = w.DrainRequested
+		// Only a host update in progress asks for a drain without a target.
+		// Any other drain is the state's to ask for, and can have ended.
+		state.HeldDrainRequested = w.DrainRequested && w.DrainTarget == ""
 	}
 }
 

@@ -8,8 +8,7 @@
 # error, so a failed lookup is never mistaken for a missing tag and a publish
 # never replaces an existing one. Fails unless the tag is a single linux/amd64
 # image manifest built from COMMIT. A machine image can come from an earlier
-# commit with the same inputs; the API image, which always comes from COMMIT,
-# names the Runtime image that belongs to it.
+# commit with the same inputs, which its io.livepeer.image.inputs label names.
 #
 # Authenticates with GHCR_USER and GHCR_TOKEN when set, anonymously otherwise.
 # GHCR_SCOPE is the access to request: pull (the default), or pull,push in a
@@ -96,8 +95,11 @@ status=$(request --location --header @"$work/bearer" --output "$work/config" --w
 [[ $status == 200 ]] || fail "the config blob answered HTTP $status"
 [[ sha256:$(sha256sum "$work/config" | cut -d' ' -f1) == "$config" ]] ||
   fail "the config blob does not match its digest"
-jq -e --arg commit "$commit" --arg machine "$machine" '.os == "linux" and .architecture == "amd64"
-  and (.config.Labels["org.opencontainers.image.revision"] | strings |
-    . == $commit or ($machine != "" and test("^[0-9a-f]{40}$")))' "$work/config" >/dev/null ||
-  fail "is not a linux/amd64 build of ${commit:-this repository}"
+jq -e --arg commit "$commit" --arg machine "$machine" --arg tag "$tag" '.os == "linux" and .architecture == "amd64"
+  and (.config.Labels // {} | .["io.livepeer.image.inputs"] as $inputs |
+    if $commit == "" then "inputs-\($inputs)" == $tag
+    else .["org.opencontainers.image.revision"] == $commit or
+      ($machine != "" and ($inputs | strings | test("^[0-9a-f]{64}$")))
+    end)' "$work/config" >/dev/null ||
+  fail "is not a linux/amd64 build of ${commit:-these inputs}"
 echo "ghcr.io/$repository@$digest"
