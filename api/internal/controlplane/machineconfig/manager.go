@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"github.com/livepeer/control-center/api/internal/controlplane/machineapps"
+	"github.com/livepeer/control-center/runtime/contract"
 	"github.com/livepeer/control-center/runtime/onchain"
 	"github.com/livepeer/control-center/schema"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -167,6 +169,9 @@ func (s *Manager) Render(m Machine, state State, exposure *Exposure, o Observati
 		d.HostReceiptKey = acceptedHostReceipt(d, r.Software, state.HostReceiptKey)
 		if d.K3sObserved && d.HostUpgrade {
 			d.HostRepairKey = hostRepairKey(d, r)
+			d.HostInvalidated = slices.ContainsFunc(r.Software, func(item contract.SoftwareIdentity) bool {
+				return item.Scope == "installed" && (item.Component == "host-components-missing" || item.Component == "host-components-repair")
+			})
 		}
 	}
 	// The latest report decides capability regardless of age: host features

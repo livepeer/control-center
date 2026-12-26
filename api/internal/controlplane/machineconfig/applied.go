@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/livepeer/control-center/runtime/artifact"
+	"github.com/livepeer/control-center/runtime/onchain"
 )
 
 type appliedWorkload struct {
@@ -48,6 +49,8 @@ func (w appliedWorkload) wait(state *State, digest string) {
 		state.AdmittedDigest, state.PausedDigest = "", ""
 	}
 	state.WaitingDigest = digest
+	// The published bundle can still ask for a drain that has ended.
+	state.HeldDrainRequested = false
 	state.PendingConfigDigest = ""
 	state.RolloutReason = ""
 }
@@ -59,4 +62,14 @@ func (w appliedWorkload) hold(state *State) {
 		state.HeldUpgradePlan = w.upgradePlan
 		state.HeldDrainRequested = w.DrainRequested
 	}
+}
+
+// HeldOnchainGeneration returns the onchain settings that a waiting machine
+// serves, or 0 for a machine that is meant to run the current ones.
+func (s State) HeldOnchainGeneration() int64 {
+	var held onchain.Config
+	if !s.Waiting() || json.Unmarshal([]byte(s.HeldOnchain), &held) != nil {
+		return 0
+	}
+	return held.Generation
 }

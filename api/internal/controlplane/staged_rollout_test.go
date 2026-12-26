@@ -1,13 +1,19 @@
 package controlplane
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/livepeer/control-center/api/internal/controlplane/machineconfig"
+	"github.com/livepeer/control-center/api/internal/controlplane/tunnel"
+	"github.com/livepeer/control-center/runtime/contract"
 )
 
 // release makes the API start with another Node image, as a deployment does.
@@ -20,7 +26,9 @@ func release(t *testing.T, s *Server, digit string) {
 	} else {
 		s.configs = s.newConfigurationManager()
 	}
+	s.configPass = passTimer{}
 	requireNoError(t, s.reconcile(t.Context()))
+	s.configPass.record(time.Now(), time.Now())
 }
 
 func rolloutState(t *testing.T, s *Server, node string) machineconfig.State {
@@ -180,9 +188,6 @@ func TestPausedRolloutStartsNoFurtherMachine(t *testing.T) {
 	if err != nil || len(sources) != 1 || !sources[0].Ready {
 		t.Fatal("a waiting machine left discovery", sources, err)
 	}
-	if !strings.Contains(s.tunnels.Metrics(t.Context()), "control") {
-		t.Fatal("no tunnel metrics")
-	}
 
 	// Admitted, but not yet picked up by a reconciliation.
 	admitOnly := func(nodes ...string) error {
@@ -301,6 +306,11 @@ func TestRolloutAdministration(t *testing.T) {
 	expect("current")
 	release(t, s, "d")
 	expect("waiting")
+	s.configPass = passTimer{}
+	if code, body := post("admit", "session-a", map[string]any{"revision": "revision-b", "node_ids": []string{node}}); code != 409 || !strings.Contains(body, "rollout_unchecked") {
+		t.Fatal("admitted a machine before it was compared with the release", code, body)
+	}
+	s.configPass.record(time.Now(), time.Now())
 	if mode, _ := overview(); mode != "staged" {
 		t.Fatal("staged mode", mode)
 	}
@@ -368,5 +378,310 @@ func TestMachineRolloutSetting(t *testing.T) {
 		if refused := err != nil && strings.Contains(err.Error(), "MachineRollout"); refused == valid {
 			t.Fatalf("%q: %v", value, err)
 		}
+	}
+}
+
+// The pinned machines are onchain under an API with the pins that a published
+// build has, so releases carry a host update. pinnedMachine serves already.
+func enrolledPinnedMachine(t *testing.T) (*Server, map[string]string) {
+	t.Helper()
+	k3s, image, digest := buildK3sRelease, buildK3sUpgradeImage, buildRuntimeDigest
+	t.Cleanup(func() { buildK3sRelease, buildK3sUpgradeImage, buildRuntimeDigest = k3s, image, digest })
+	buildK3sRelease, buildK3sUpgradeImage = "v1.37.2+k3s1", "rancher/k3s-upgrade@sha256:"+strings.Repeat("9", 64)
+	s := newTestServer(t)
+	onchainSettings(t, s)
+	pinRuntime(s, "1")
+	s.params.MachineRollout = "staged"
+	s.configs = s.newConfigurationManager()
+	return s, enroll(t, s, ownerA, strings.Repeat("a", 64))
+}
+
+func pinnedMachine(t *testing.T) (*Server, map[string]string) {
+	t.Helper()
+	s, c := enrolledPinnedMachine(t)
+	reportOnchainPodReady(t, s, c, "node-pod", "a", receipt("1"))
+	requireNoError(t, s.reconcile(t.Context()))
+	reportOnchainPodReady(t, s, c, "node-pod", "a", receipt("1"))
+	requireNoError(t, s.reconcile(t.Context()))
+	if m := onchainMetadata(t, s, c["node_id"]); !m.OnchainActive || m.DrainRequested {
+		t.Fatal("the machine does not serve before the release", rolloutState(t, s, c["node_id"]))
+	}
+	return s, c
+}
+
+func pinRuntime(s *Server, digit string) {
+	buildRuntimeDigest = "sha256:" + strings.Repeat(digit, 64)
+	s.params.RuntimeImage = "registry.invalid/runtime@" + buildRuntimeDigest
+}
+
+func receipt(digit string) contract.SoftwareIdentity {
+	at := time.Now().UTC().Add(-time.Minute)
+	return contract.SoftwareIdentity{Component: "host-components", Scope: "installed", Version: strings.Repeat(digit, 64), RecordedAt: &at}
+}
+
+func bundleFile(t *testing.T, s *Server, node, name string) string {
+	t.Helper()
+	var data []byte
+	requireNoError(t, s.db.QueryRow(`SELECT bundle FROM lpcc.machine_configs WHERE node_id=$1`, node).Scan(&data))
+	return archiveFiles(t, data)[name]
+}
+
+func TestStagedHostUpdateWaitsAndFinishes(t *testing.T) {
+	s, c := pinnedMachine(t)
+	node := c["node_id"]
+	plan := bundleFile(t, s, node, "upgrade-plan/plan.yaml")
+	if !strings.Contains(plan, strings.Repeat("1", 64)) {
+		t.Fatal("the fixture has no host update plan")
+	}
+	pinRuntime(s, "2")
+	release(t, s, "d")
+	reportOnchainPodReady(t, s, c, "node-pod", "a", receipt("1"))
+	requireNoError(t, s.reconcile(t.Context()))
+	if m := onchainMetadata(t, s, node); m.DrainRequested || !m.OnchainActive || bundleFile(t, s, node, "upgrade-plan/plan.yaml") != plan {
+		t.Fatal("a waiting machine got the host update", m.DrainRequested, m.OnchainActive)
+	}
+	admit(t, s, node)
+	reportRuntime(t, s, c, "runner", true)
+	requireNoError(t, s.reconcile(t.Context()))
+	if !strings.Contains(bundleFile(t, s, node, "upgrade-plan/plan.yaml"), strings.Repeat("2", 64)) {
+		t.Fatal("the drained machine did not get the host update")
+	}
+	// Node is ready before the host update has recorded its receipt.
+	reportOnchainPodReady(t, s, c, "updated-pod", "c", receipt("1"))
+	requireNoError(t, s.reconcile(t.Context()))
+	if onchainMetadata(t, s, node).OnchainActive || rolloutState(t, s, node).UpdateState() != "updating" {
+		t.Fatal("the machine serves before its host update is verified")
+	}
+	// A newer release must not leave it there.
+	pinRuntime(s, "3")
+	release(t, s, "e")
+	if state := rolloutState(t, s, node); state.WaitingDigest != "" || !state.DrainRequested {
+		t.Fatal("a newer release stopped the host update")
+	}
+	reportRuntime(t, s, c, "runner", true)
+	requireNoError(t, s.reconcile(t.Context()))
+	reportOnchainPodReady(t, s, c, "newest-pod", "d", receipt("3"))
+	requireNoError(t, s.reconcile(t.Context()))
+	if m := onchainMetadata(t, s, node); !m.OnchainActive || m.DrainRequested || rolloutState(t, s, node).UpdateState() != "current" {
+		t.Fatal("the machine did not finish on the newest release")
+	}
+}
+
+func TestSilentMachineIsNotAdmitted(t *testing.T) {
+	s, c := pinnedMachine(t)
+	node := c["node_id"]
+	silence := func() {
+		execSQL(t, s.db, `UPDATE lpcc.machine_reports SET received_at=now()-interval '1 hour',report=jsonb_set(report,'{observed_at}',to_jsonb(now()-interval '1 hour')),observation=NULL WHERE node_id=$1`, node)
+		requireNoError(t, s.reconcile(t.Context()))
+	}
+	for _, digit := range []string{"d", "e"} {
+		silence()
+		pinRuntime(s, map[string]string{"d": "2", "e": "3"}[digit])
+		release(t, s, digit)
+		if state := rolloutState(t, s, node); state.UpdateState() != "unverified" || state.DrainRequested {
+			t.Fatalf("a silent machine is %q", state.UpdateState())
+		}
+		if _, err := changeRollout(t, s, func(tx *sql.Tx) ([]string, error) { return s.configs.Admit(t.Context(), tx, []string{node}) }); !errors.Is(err, machineconfig.ErrMachineNotWaiting) {
+			t.Fatal("admitted a machine that does not report", err)
+		}
+		reportOnchainPodReady(t, s, c, "node-pod", "a", receipt("1"))
+		requireNoError(t, s.reconcile(t.Context()))
+		if state := rolloutState(t, s, node); state.UpdateState() != "waiting" || !onchainMetadata(t, s, node).OnchainActive {
+			t.Fatalf("a machine that reports again is %q", state.UpdateState())
+		}
+	}
+}
+
+// What concerns one machine does not wait for the rollout.
+func TestStagedRolloutLetsSingleMachineChangesPass(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(t *testing.T, s *Server, c map[string]string)
+	}{
+		{"invalidated host", func(t *testing.T, s *Server, c map[string]string) {
+			broken := receipt("1")
+			broken.Component = "host-components-repair"
+			reportOnchainPodReady(t, s, c, "node-pod", "a", broken)
+		}},
+		{"missing host receipt", func(t *testing.T, s *Server, c map[string]string) {
+			reportOnchainPodReady(t, s, c, "node-pod", "a", contract.SoftwareIdentity{Component: "host-components-missing", Scope: "installed"})
+		}},
+		{"credential refresh", func(t *testing.T, s *Server, c map[string]string) {
+			execSQL(t, s.db, `UPDATE lpcc.machines SET credential_version=2 WHERE node_id=$1`, c["node_id"])
+			execSQL(t, s.db, `UPDATE lpcc.enrollments SET credential_version=2 WHERE node_id=$1`, c["node_id"])
+			requireNoError(t, s.reconcile(t.Context()))
+			execSQL(t, s.db, `UPDATE lpcc.machine_reports SET credential_version=2,received_at=now(),report=jsonb_set(jsonb_set(report,'{credential_version}','2'),'{observed_at}',to_jsonb(now())) WHERE node_id=$1`, c["node_id"])
+		}},
+	} {
+		for _, outstanding := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, release outstanding %t", tc.name, outstanding), func(t *testing.T) {
+				s, c := pinnedMachine(t)
+				if outstanding {
+					pinRuntime(s, "2")
+					release(t, s, "d")
+					if !rolloutState(t, s, c["node_id"]).Waiting() {
+						t.Fatal("the machine does not wait")
+					}
+				}
+				tc.change(t, s, c)
+				requireNoError(t, s.reconcile(t.Context()))
+				if state := rolloutState(t, s, c["node_id"]); state.UpdateState() != "updating" || state.WaitingDigest != "" {
+					t.Fatalf("the machine is %q", state.UpdateState())
+				}
+			})
+		}
+	}
+}
+
+func TestStagedEndpointChangeAndItsCancellation(t *testing.T) {
+	s, _ := tunnelTestServer(t)
+	c := enroll(t, s, ownerA, strings.Repeat("9", 64))
+	readyTunnel(t, s, c)
+	node := c["node_id"]
+	domain := s.params.CloudflareBaseDomain
+	release(t, s, "d")
+	if !rolloutState(t, s, node).Waiting() {
+		t.Fatal("the machine does not wait")
+	}
+	pending := stageEndpointChange(t, s, node)
+	if !pending.DrainRequested || pending.Target == "" || pending.WaitingDigest != "" {
+		t.Fatal("an endpoint change waited for the rollout", pending.State)
+	}
+	requireNoError(t, s.reconcile(t.Context()))
+	if m, _ := publishedMachineConfiguration(t, s, node); !m.DrainRequested {
+		t.Fatal("the endpoint drain was not published")
+	}
+	// Taken back, it must not carry the release to the machine.
+	s.params.CloudflareBaseDomain = domain
+	configureTestTunnels(t, s)
+	driveTunnels(t, s)
+	requireNoError(t, s.reconcile(t.Context()))
+	state := rolloutState(t, s, node)
+	m, _ := publishedMachineConfiguration(t, s, node)
+	if !state.Waiting() || state.DrainRequested || m.DrainRequested {
+		t.Fatal("a cancelled endpoint change drains the machine for the release", state.UpdateState(), m.DrainRequested)
+	}
+	reportRuntime(t, s, c, "runtime", true)
+	reportRuntime(t, s, c, "connector", true)
+	driveTunnels(t, s)
+	if tunnel, _, err := s.loadTunnel(t.Context(), node); err != nil || !tunnel.Ready {
+		t.Fatal("the waiting machine's tunnel is not ready", tunnel.Reason, err)
+	}
+}
+
+func TestStartingToWaitKeepsTheTunnelReady(t *testing.T) {
+	s, _ := tunnelTestServer(t)
+	c := enroll(t, s, ownerA, strings.Repeat("9", 64))
+	readyTunnel(t, s, c)
+	s.params.MachineRollout = "staged"
+	s.params.RuntimeNodeImage = "registry.invalid/node@sha256:" + strings.Repeat("d", 64)
+	configureTestTunnels(t, s)
+	// The tunnel worker sees the release before the configuration pass.
+	execSQL(t, s.db, `UPDATE lpcc.machine_states SET next_attempt_at=now()`)
+	// Discovery can read the tunnel at any time, also while it is verified.
+	verify, duringVerification := testTunnelDeps(s).VerifyEndpoints, false
+	testTunnelDeps(s).VerifyEndpoints = func(ctx context.Context, r tunnel.RoutingState, credential string) error {
+		state, _, err := s.loadTunnel(ctx, c["node_id"])
+		duringVerification = err == nil && state.Waiting() && state.Ready
+		return verify(ctx, r, credential)
+	}
+	configureTestTunnels(t, s)
+	requireNoError(t, s.tunnels.Reconcile(t.Context()))
+	if !duringVerification {
+		t.Fatal("starting to wait made the tunnel unready for a moment")
+	}
+	state, _, err := s.loadTunnel(t.Context(), c["node_id"])
+	if err != nil || !state.Waiting() || !state.Ready {
+		t.Fatal("starting to wait made the tunnel unready", state.Waiting(), state.Ready, state.Reason, err)
+	}
+	// The age of the oldest verification covers machines that wait.
+	execSQL(t, s.db, `UPDATE lpcc.machine_states SET state=jsonb_set(state,'{verified_at}',to_jsonb(now()-interval '1 hour'))`)
+	_, value, found := strings.Cut(s.tunnels.Metrics(t.Context()), "control_tunnel_verification_max_age_seconds ")
+	value, _, _ = strings.Cut(value, "\n")
+	if age, err := strconv.ParseFloat(value, 64); !found || err != nil || age < 3600 {
+		t.Fatal("a waiting machine is missing from the tunnel metrics", value, err)
+	}
+}
+
+func TestReadinessFollowsTheSettingsThatAWaitingMachineServes(t *testing.T) {
+	s, c := activeOnchainMachine(t)
+	s.params.MachineRollout = "staged"
+	s.configs = s.newConfigurationManager()
+	template, err := s.loadOnchainTemplate()
+	requireNoError(t, err)
+	template.TicketFaceValue = "2000"
+	writeOnchainTemplate(t, s, template)
+	requireNoError(t, s.reconcile(t.Context()))
+	reportOnchainReady(t, s, c)
+	machines, err := s.observedMachineList(t.Context(), "", true)
+	requireNoError(t, err)
+	if len(machines) != 1 || machines[0].Update.State != "waiting" || machines[0].ReadinessEvidence.Onchain == nil || machines[0].ReadinessEvidence.Onchain.State != "ready" {
+		t.Fatal("a waiting machine that serves is not shown as ready", machines[0].Update, machines[0].ReadinessEvidence.Onchain)
+	}
+}
+
+// A machine that never served has nothing to protect, whatever the release changes.
+func TestUnreadyOnchainMachineTakesTheRelease(t *testing.T) {
+	for _, k3s := range []string{"v1.37.2+k3s1", "v1.37.3+k3s1"} {
+		t.Run(k3s, func(t *testing.T) {
+			s, c := enrolledPinnedMachine(t)
+			node := c["node_id"]
+			// Its host is verified, so only its Node keeps it from serving.
+			reportOnchainPodUnready(t, s, c)
+			requireNoError(t, s.reconcile(t.Context()))
+			if m := onchainMetadata(t, s, node); m.DrainRequested || m.OnchainActive {
+				t.Fatal("fixture", m.DrainRequested, m.OnchainActive)
+			}
+			buildK3sRelease = k3s
+			pinRuntime(s, "2")
+			release(t, s, "d")
+			reportOnchainPodUnready(t, s, c)
+			requireNoError(t, s.reconcile(t.Context()))
+			if state := rolloutState(t, s, node); state.WaitingDigest != "" || state.UpdateState() != "updating" {
+				t.Fatalf("a machine that never served is %q", state.UpdateState())
+			}
+		})
+	}
+}
+
+func reportOnchainPodUnready(t *testing.T, s *Server, c map[string]string) {
+	t.Helper()
+	node := c["node_id"]
+	m := onchainMetadata(t, s, node)
+	r := currentReport(t, s, node, machineconfig.Report{NodeID: node, CredentialVersion: 1, Component: "runtime", Generation: m.Generation, ConfigDigest: m.ConfigDigest, K3sVersion: "v1.37.2+k3s1", Reason: "onchain_not_ready", Software: []contract.SoftwareIdentity{receipt("1")}})
+	requireStatus(t, request(t, s, "POST", "/v1/nodes/"+node+"/status", c["token"], r), 200)
+}
+
+func TestPauseFencesAReconciliationInProgress(t *testing.T) {
+	s, c := activeOnchainMachine(t)
+	node := c["node_id"]
+	release(t, s, "d")
+	store := machineconfig.Store{DB: s.db}
+	_, err := changeRollout(t, s, func(tx *sql.Tx) ([]string, error) { return s.configs.Admit(t.Context(), tx, []string{node}) })
+	requireNoError(t, err)
+	lease, err := store.Claim(t.Context(), machineconfig.Machine{NodeID: node, CredentialVersion: 1}, nil, false)
+	requireNoError(t, err)
+	defer lease.Release(t.Context())
+	// It read the admission; the pause comes before it saves the drain.
+	_, err = changeRollout(t, s, func(tx *sql.Tx) ([]string, error) { return s.configs.PauseRollout(t.Context(), tx) })
+	requireNoError(t, err)
+	lease.State.DrainRequested = true
+	if err = lease.Save(t.Context()); !errors.Is(err, machineconfig.ErrFenced) {
+		t.Fatal("a reconciliation overwrote the pause", err)
+	}
+	if state := rolloutState(t, s, node); state.UpdateState() != "paused" {
+		t.Fatalf("the machine is %q", state.UpdateState())
+	}
+}
+
+func TestFirstEndpointDoesNotWait(t *testing.T) {
+	s, _ := tunnelTestServer(t)
+	s.params.MachineRollout = "staged"
+	configureTestTunnels(t, s)
+	c := enroll(t, s, ownerA, strings.Repeat("9", 64))
+	// It fails unless the machine moves from its private address to the public one.
+	readyTunnel(t, s, c)
+	if state := rolloutState(t, s, c["node_id"]); state.UpdateState() != "current" {
+		t.Fatalf("a new machine is %q", state.UpdateState())
 	}
 }

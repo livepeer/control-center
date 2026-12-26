@@ -523,13 +523,13 @@ func reportOnchainReady(t *testing.T, s *Server, c map[string]string) {
 }
 
 // An updated Node starts in a new Pod, with its own launch and grant.
-func reportOnchainPodReady(t *testing.T, s *Server, c map[string]string, pod, launchDigit string) {
+func reportOnchainPodReady(t *testing.T, s *Server, c map[string]string, pod, launchDigit string, software ...contract.SoftwareIdentity) {
 	t.Helper()
 	node := c["node_id"]
 	m := onchainMetadata(t, s, node)
 	launch := consumer.Launch{PodName: "orchestrator-test", PodUID: pod, LaunchID: strings.Repeat(launchDigit, 32), ProcessID: strings.Repeat("b", 64)}
 	grant := onchainGrant(t, s, c, launch)
-	r := currentReport(t, s, node, machineconfig.Report{NodeID: node, CredentialVersion: 1, Component: "runtime", Generation: m.Generation, ConfigDigest: m.ConfigDigest, K3sVersion: "v1.37.2+k3s1", Ready: true, Reason: "ready", Onchain: &onchain.Observation{Generation: m.Onchain.Generation, Mode: "onchain", PodUID: pod, GrantID: grant.GrantID, Applied: true, Ready: true, Handoff: "unverified"}})
+	r := currentReport(t, s, node, machineconfig.Report{NodeID: node, CredentialVersion: m.CredentialVersion, Software: software, Component: "runtime", Generation: m.Generation, ConfigDigest: m.ConfigDigest, K3sVersion: "v1.37.2+k3s1", Ready: true, Reason: "ready", Onchain: &onchain.Observation{Generation: m.Onchain.Generation, Mode: "onchain", PodUID: pod, GrantID: grant.GrantID, Applied: true, Ready: true, Handoff: "unverified"}})
 	requireStatus(t, request(t, s, "POST", "/v1/nodes/"+node+"/status", c["token"], r), 200)
 }
 

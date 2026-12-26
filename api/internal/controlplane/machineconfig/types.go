@@ -85,20 +85,23 @@ type Desired struct {
 	OnchainError           error
 	OnchainReady           bool
 	Machine
-	Apps                    *schema.AppAssignmentSetV1
-	State                   State
-	Exposure                *Exposure
-	Connector               ConnectorConfig
-	ControlAPIURL           string
-	RuntimeImage            string
-	NodeDrainTimeout        *time.Duration
-	NodeImage               string
-	K3sUpgrade              bool
-	K3sUpgradeImage         string
-	K3sObserved             bool
-	HostUpgrade             bool
-	HostRepairKey           string
-	HostReceiptKey          string
+	Apps             *schema.AppAssignmentSetV1
+	State            State
+	Exposure         *Exposure
+	Connector        ConnectorConfig
+	ControlAPIURL    string
+	RuntimeImage     string
+	NodeDrainTimeout *time.Duration
+	NodeImage        string
+	K3sUpgrade       bool
+	K3sUpgradeImage  string
+	K3sObserved      bool
+	HostUpgrade      bool
+	HostRepairKey    string
+	HostReceiptKey   string
+	// HostInvalidated is whether the machine reports that its host components
+	// are missing or no longer verified.
+	HostInvalidated         bool
 	StopSignals             bool
 	AppPayload              *appbundle.Payload
 	AppsError               string

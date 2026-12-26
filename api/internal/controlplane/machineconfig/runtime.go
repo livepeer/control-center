@@ -28,6 +28,12 @@ func sameWorkloadEndpoints(heldManifest string, desired Desired) bool {
 		strings.Contains(heldManifest, fmt.Sprintf("\n    ProxyURLTemplate = %q\n", proxy))
 }
 
+// The bundle's metadata can already name a credential that the held workload
+// has not applied, so this reads the manifest too.
+func sameWorkloadCredential(heldManifest string, m Machine) bool {
+	return strings.Contains(heldManifest, fmt.Sprintf("livepeer.io/credential-version: '%d'\n", m.CredentialVersion))
+}
+
 func templateValues(m Desired) *strings.Replacer {
 	service, proxy := workloadEndpoints(m)
 	mode := "https"

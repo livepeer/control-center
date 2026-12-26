@@ -111,25 +111,29 @@ A release can change what runs on machines: the Node, K3s, or the host component
 
 With `"staged"`, under **Administration**, **Machine fleet**:
 
-1. Choose a few machines to update first and select **Update selected**.
+1. Tick a few machines and select **Update selected**. **Select next** ticks the first machines in the list that wait and report. It updates nothing by itself.
 2. Wait until they are up to date, ready, and run their apps.
-3. Update the others in groups with **Update next**, or select more machines.
-4. **Pause** takes back the machines that have not started to drain. Machines that already update finish. **Resume** gives them back.
+3. Tick and update the others in groups.
+4. **Pause** takes back admitted machines that have not started to drain. That is a short time for a machine that is online. Machines that already update finish. Nothing can be updated until **Resume**, which gives the machines back. With no admitted machine, there is nothing to pause: no other machine starts by itself.
 
 | State | Meaning |
 | --- | --- |
 | Up to date | Runs the workload of this release |
 | Waiting | Serves its previous workload until it is admitted |
-| Admitted | Starts to drain with the next configuration pass (`ConfigReconcileInterval`), or when it is online |
+| Admitted | Drains with the next configuration pass, or when it is online again |
 | Paused | Was admitted before the pause |
 | Updating | Drains or installs the release. Sessions can keep a machine draining up to `DrainTimeout` |
-| Unverified | Did not report when the release arrived, so its state is unknown until it does |
+| Unverified | Does not report, so it is unknown which workload it should get. It can be admitted once it reports |
 
-- **What waits:** a release, and changed fleet settings such as the onchain template. Keep the RPC secret files that the previous template names until no machine waits.
-- **What does not wait:** a change to one machine that drains it anyway, such as a credential refresh or another tunnel address. The machine takes the release at the same time.
+After a start, the API first compares every machine with its release. Until that pass ends, the states are those from before, and no machine can be admitted.
+
+- **What waits:** a release, and changed fleet settings such as the onchain template. Keep the RPC secret files that the previous template names until every machine is up to date: a machine that waits, drains or does not report can still need them.
+- **What does not wait:** a change that concerns one machine and drains it anyway. These are a credential refresh, an installer run or an incomplete host update, which must be verified before the machine serves again, and a new tunnel address. The machine takes the release at the same time.
+- **`CloudflareBaseDomain`** gives every machine a new address, so changing it drains the whole fleet at once, also with `"staged"`, and takes the release along.
 - **A newer release** needs new admissions. Machines that already update go on, to the newest release.
 - **What a stage does not cover:** every release still restarts the App Reconciler, the connector and the telemetry agents on all machines at once, without a drain.
-- **Rollback:** the rollout state needs no database migration. Remove `MachineRollout` before deploying a release that does not know it. Machines that still wait on the earlier release keep running.
+- **Changing to `"automatic"`,** or removing the setting, drains every machine that waits, at once.
+- **Rollback:** the rollout state needs no database migration. To go back to a release without `MachineRollout`, remove the setting in the same deployment that changes the images, not before. Machines that still wait keep running, because that is the workload they serve. Machines that were already updated drain back, all at once.
 
 The API behind it, for administrators. `revision` is `rollout.revision` in `GET /api/admin/overview`, where every machine has its `update` state:
 

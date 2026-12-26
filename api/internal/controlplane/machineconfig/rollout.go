@@ -181,15 +181,22 @@ func (s *Manager) mustWait(m Machine, state State, old appliedWorkload, desired 
 	if !s.config.StagedRollout || state.AdmittedDigest == digest {
 		return false
 	}
-	// A machine that already updates goes on, to the newest workload.
-	if state.DrainRequested || state.ApplyingConfigDigest != "" || old.DrainRequested {
+	// A machine that already updates goes on, to the newest workload. A
+	// published drain without a target is that of a host update in progress;
+	// any other has ended if the state no longer asks for it.
+	if state.DrainRequested || state.ApplyingConfigDigest != "" || old.DrainRequested && old.DrainTarget == "" {
+		return false
+	}
+	// Somebody ran the installer on the machine, or its host components are
+	// incomplete. It must not serve until the host update has verified them.
+	if desired.HostInvalidated {
 		return false
 	}
 	// It has not served any workload yet.
 	if old.Onchain.Onchain() && state.ApprovedConfigDigest == "" {
 		return false
 	}
-	return old.CredentialVersion == m.CredentialVersion && sameWorkloadEndpoints(old.manifest, desired)
+	return sameWorkloadCredential(old.manifest, m) && sameWorkloadEndpoints(old.manifest, desired)
 }
 
 func (s *State) stopWaiting() {

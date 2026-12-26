@@ -21,16 +21,17 @@ func (s State) UpdateState() string {
 	switch {
 	case s.Lifecycle != "active":
 		return ""
-	case s.DrainRequested:
+	case s.DrainRequested, s.ApplyingConfigDigest != "", s.RolloutReason == "onchain_startup_pending":
 		return "updating"
 	case s.Waiting() && s.AdmittedDigest == s.WaitingDigest:
 		return "admitted"
 	case s.Waiting() && s.PausedDigest == s.WaitingDigest:
 		return "paused"
-	case s.Waiting():
+	case s.Waiting() && s.RolloutReason == "":
 		return "waiting"
 	case s.HeldOrchestrator != "":
-		// Such as a machine that was offline when the release arrived.
+		// The machine does not report, so it may wait for another workload
+		// than the one that was last compared.
 		return "unverified"
 	default:
 		return "current"
@@ -53,7 +54,9 @@ func (s *Manager) Admit(ctx context.Context, tx *sql.Tx, nodes []string) ([]stri
 		if r.paused {
 			return nil, ErrRolloutPaused
 		}
-		admitted[r.node] = r.admitted
+		if r.admitted || r.verified {
+			admitted[r.node] = r.admitted
+		}
 	}
 	var changed []string
 	for _, node := range nodes {
@@ -96,14 +99,14 @@ func (s *Manager) switchAdmissions(ctx context.Context, tx *sql.Tx, match func(w
 }
 
 type waitingMachine struct {
-	node             string
-	admitted, paused bool
+	node                       string
+	admitted, paused, verified bool
 }
 
 // lockWaiting locks the state of every waiting machine, in node order as the
 // other fleet changes do.
 func lockWaiting(ctx context.Context, tx *sql.Tx) ([]waitingMachine, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT node_id,COALESCE(rollout->>'admitted_digest','')=rollout->>'waiting_digest',COALESCE(rollout->>'paused_digest','')=rollout->>'waiting_digest'
+	rows, err := tx.QueryContext(ctx, `SELECT node_id,COALESCE(rollout->>'admitted_digest','')=rollout->>'waiting_digest',COALESCE(rollout->>'paused_digest','')=rollout->>'waiting_digest',COALESCE(rollout->>'rollout_reason','')=''
  FROM lpcc.machine_states WHERE `+waitingMachines+` ORDER BY node_id FOR UPDATE`)
 	if err != nil {
 		return nil, err
@@ -112,7 +115,7 @@ func lockWaiting(ctx context.Context, tx *sql.Tx) ([]waitingMachine, error) {
 	var machines []waitingMachine
 	for rows.Next() {
 		var m waitingMachine
-		if err = rows.Scan(&m.node, &m.admitted, &m.paused); err != nil {
+		if err = rows.Scan(&m.node, &m.admitted, &m.paused, &m.verified); err != nil {
 			return nil, err
 		}
 		machines = append(machines, m)

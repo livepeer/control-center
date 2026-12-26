@@ -42,7 +42,8 @@ CloudflareBaseDomain = "livepeer.vip"
 CloudflareAPITokenFile = "/run/secrets/cloudflare-token"
 TunnelStatusTTL = "10m"
 # "staged" keeps machines on their workload after a release until an
-# administrator updates them; see docs/operations.md. Default: "automatic".
+# administrator updates them. Changing it back updates every waiting machine at
+# once; see docs/operations.md. Default: "automatic".
 MachineRollout = "automatic"
 TunnelNodeAddresses = ["<FLEET_NODE_IP/CIDR>"]
 DiscoveryRefreshInterval = "5m"

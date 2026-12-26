@@ -106,11 +106,13 @@ type tunnelObservation struct {
 }
 
 type machineObservation struct {
-	Onchain                     onchainView                 `json:"onchain"`
-	NodeID                      string                      `json:"node_id"`
-	Hostname                    string                      `json:"hostname"`
-	Lifecycle                   string                      `json:"lifecycle"`
-	RolloutGeneration           int64                       `json:"rollout_generation"`
+	Onchain           onchainView `json:"onchain"`
+	NodeID            string      `json:"node_id"`
+	Hostname          string      `json:"hostname"`
+	Lifecycle         string      `json:"lifecycle"`
+	RolloutGeneration int64       `json:"rollout_generation"`
+	// A machine that waits in a staged rollout serves these onchain settings.
+	heldOnchainGeneration       int64
 	Requested                   contract.StageIdentity      `json:"requested"`
 	Delivered                   *contract.StageIdentity     `json:"delivered,omitempty"`
 	DeliveredAt                 *time.Time                  `json:"delivered_at,omitempty"`
@@ -328,6 +330,7 @@ func (s *Server) composeMachineObservation(m Machine, facts machineObservationFa
 		return v, route, err
 	}
 	v.Lifecycle, v.RolloutGeneration = record.Lifecycle, record.Generation
+	v.heldOnchainGeneration = record.HeldOnchainGeneration()
 	if m.Terminal {
 		v.Lifecycle = "cleanup_pending"
 	}

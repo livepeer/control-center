@@ -16,6 +16,9 @@ import (
 type machineRollout struct {
 	Mode     string `json:"mode"`
 	Revision string `json:"revision"`
+	// Checked is whether this process has compared every machine with its
+	// release. Until then, their update states can be those from before.
+	Checked bool `json:"checked"`
 }
 
 func (s *Server) machineRollout() *machineRollout {
@@ -23,7 +26,7 @@ func (s *Server) machineRollout() *machineRollout {
 	if mode == "" {
 		mode = "automatic"
 	}
-	return &machineRollout{Mode: mode, Revision: buildRevision}
+	return &machineRollout{Mode: mode, Revision: buildRevision, Checked: s.configPass.last.Load() != nil}
 }
 
 // rolloutInput names the release that the administrator saw, so that a page
@@ -51,6 +54,9 @@ func (s *Server) prepareRolloutAdmission(r *http.Request, _ UserIdentity) (Admin
 	}
 	if len(in.NodeIDs) == 0 {
 		return nil, problem(400, "machines_required", "Choose the machines to update.")
+	}
+	if !s.machineRollout().Checked {
+		return nil, problem(409, "rollout_unchecked", "Control Center is still comparing the machines with this release. Try again in a minute.")
 	}
 	return s.applyRollout("rollout.admit", func(ctx context.Context, tx *sql.Tx) ([]string, error) {
 		return s.configs.Admit(ctx, tx, in.NodeIDs)
@@ -84,13 +90,13 @@ func (s *Server) applyRollout(action AdminAction, change func(context.Context, *
 		case err != nil:
 			return AdminChange{}, err
 		}
-		for _, node := range nodes {
-			if err = writeAudit(ctx, tx, "user", user.ID, action, AdminTarget{Kind: "machine", ID: node, Revision: buildRevision}, "success", "changed"); err != nil {
-				return AdminChange{}, err
-			}
-		}
 		if nodes == nil {
 			nodes = []string{}
+		}
+		// One statement: other fleet changes wait for this transaction.
+		if _, err = tx.ExecContext(ctx, `INSERT INTO lpcc.admin_audit_events(actor_kind,actor_id,action,target_kind,target_id,revision,outcome,reason)
+ SELECT 'user',$1,$2,'machine',node,$3,'success','changed' FROM unnest($4::text[]) n(node)`, user.ID, string(action), buildRevision, nodes); err != nil {
+			return AdminChange{}, err
 		}
 		return AdminChange{Target: AdminTarget{Kind: "rollout", ID: buildRevision, Revision: buildRevision}, Changed: len(nodes) > 0, Status: 202, Body: map[string]any{"node_ids": nodes}}, nil
 	}
