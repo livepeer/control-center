@@ -21,10 +21,17 @@ export function sectionFragment(fragment: string) {
   return fragment.startsWith('#') && Object.hasOwn(sections, fragment.slice(1)) ? fragment : ''
 }
 
-// The fragment already followed. Sections mount again when the person selects
-// another orchestrator, which must not take them back to the linked one.
-let followed = ''
-window.addEventListener('hashchange', () => { followed = '' }, { capture: true })
+// Whether the person is where they want to be: they followed the link in the
+// URL, or did something else first. A section that mounts after that, such as
+// one that loads late or comes with another orchestrator, must not take the
+// focus from what they are doing.
+let settled = false
+export function settleSection() { settled = true }
+export function awaitSection() { settled = false }
+for (const event of ['wheel', 'pointerdown', 'keydown']) window.addEventListener(event, settleSection, { capture: true, passive: true })
+window.addEventListener('hashchange', awaitSection, { capture: true })
+// Following a link whose fragment the URL already has changes nothing in it.
+const followAgain = 'section-link'
 
 // Takes the person to a section when the URL names it: on arrival, once the
 // section is there, and when the fragment changes.
@@ -36,8 +43,8 @@ function useSection<T extends HTMLElement>(id: SectionID): RefObject<T | null> {
       stop?.()
       stop = undefined
       const section = target.current
-      if (!section || window.location.hash !== `#${id}` || followed === id) return
-      followed = id
+      if (!section || window.location.hash !== `#${id}` || settled) return
+      settled = true
       if (section instanceof HTMLDetailsElement) section.open = true
       const heading = section instanceof HTMLDetailsElement ? section.querySelector('summary')! : section
       heading.focus({ preventScroll: true })
@@ -59,7 +66,8 @@ function useSection<T extends HTMLElement>(id: SectionID): RefObject<T | null> {
     }
     follow()
     window.addEventListener('hashchange', follow)
-    return () => { window.removeEventListener('hashchange', follow); stop?.() }
+    window.addEventListener(followAgain, follow)
+    return () => { window.removeEventListener('hashchange', follow); window.removeEventListener(followAgain, follow); stop?.() }
   }, [id])
   return target
 }
@@ -72,8 +80,13 @@ function SectionLink({ id }: { id: SectionID }) {
   async function copy(event: MouseEvent<HTMLAnchorElement>) {
     // Leave "open in a new tab" and the like to the browser.
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+    // After the browser's own move to the fragment, which takes the focus.
+    if (window.location.hash === `#${id}`) window.setTimeout(() => { awaitSection(); window.dispatchEvent(new Event(followAgain)) })
+    const link = new URL(event.currentTarget.href)
+    // An invitation is for one person.
+    if (link.pathname === '/invite') link.pathname = '/'
     try {
-      await navigator.clipboard.writeText(event.currentTarget.href)
+      await navigator.clipboard.writeText(link.href)
       setCopied(true)
       window.clearTimeout(timer.current)
       timer.current = window.setTimeout(() => setCopied(false), 2500)
@@ -94,5 +107,5 @@ export function SectionHeading({ id, level: Heading, children }: { id: SectionID
 /** A main area that opens and closes, with the link to it. The link opens it. */
 export function SectionDetails({ id, summary, children, ...details }: { id: SectionID; summary: string } & ComponentProps<'details'>) {
   const panel = useSection<HTMLDetailsElement>(id)
-  return <details {...details} id={id} ref={panel}><summary>{summary}<SectionLink id={id} /></summary>{children}</details>
+  return <details {...details} id={id} ref={panel}><summary aria-label={summary}>{summary}<SectionLink id={id} /></summary>{children}</details>
 }

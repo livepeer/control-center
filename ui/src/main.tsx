@@ -1,4 +1,4 @@
-import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react'
+import React, { Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import ReactDOM from 'react-dom/client'
 import { createClient } from '@supabase/supabase-js'
 import type { Session, SupabaseClient } from '@supabase/supabase-js'
@@ -17,7 +17,7 @@ import { FleetPerformance, FleetTelemetry, MachineTelemetry } from './telemetry-
 import { AppAccess, appAccessPath, appAccessRequest } from './app-access'
 import { grafanaDashboard, type GrafanaDashboard } from './grafana'
 import { MCPAccess, type MCPConfig } from './mcp-access'
-import { SectionDetails, SectionHeading, sectionFragment } from './section-link'
+import { SectionDetails, SectionHeading, awaitSection, sectionFragment } from './section-link'
 
 type AuthConfig = { supabase_url: string; supabase_publishable_key: string; mcp?: MCPConfig }
 type OperatorConfig = { public_api_url: string; secrets_url: string }
@@ -254,7 +254,7 @@ function MachineConsole({ session, address, authorityFailure }: { session: Sessi
       </div>
       <section className="machines-section" aria-labelledby="machines"><div className="section-heading"><div><SectionHeading id="machines" level="h2">Your machines<span className="count">{machines?.length ?? '—'}</span></SectionHeading><p className="muted">Every connected machine, in one place.</p></div><span className="auto-refresh"><span className="status-dot active" />Updates automatically</span></div>
         {machineProblem && <Notice>{machineProblem}</Notice>}
-        <div className="machine-panel">{machines === null ? <div className="empty-state"><RefreshCw size={22} className="spin" /><h3>Loading your machines…</h3></div> : machines.length === 0 ? <div className="empty-state"><div className="empty-icon"><Server size={25} /><span><Plus size={12} /></span></div><h3>Your first machine starts here.</h3><p>Run the command above. Your machine will appear<br />here as soon as enrollment succeeds.</p><a href="#connect-title" className="text-link">Ready when you are<ArrowRight size={15} /></a></div> : <div className="table-scroll"><table><thead><tr><th>MACHINE</th><th>WORK READINESS</th><th>ENROLLED / RETIRED</th><th>LAST BUNDLE REQUEST</th><th>RUNTIME</th></tr></thead><tbody>{machines.map(machine => <tr key={machine.node_id}><td><div className="machine-name"><span className="machine-glyph"><Server size={17} /></span><div><strong>{machine.hostname}</strong><code>{machine.node_id}</code></div></div></td><td><MachineReadinessBadge machine={machine} /><MachineGPUDriver machine={machine} /></td><td>{new Date(machine.created_at).toLocaleString()}</td><td>{machine.last_config_fetch_at ? new Date(machine.last_config_fetch_at).toLocaleString() : 'Awaiting first bundle request'}</td><td><a className="button fleet-action" href={`/orchestrators/${address}/machines/${machine.node_id}/status`} aria-label={`View status for ${machine.hostname}`}>View status</a></td></tr>)}</tbody></table></div>}</div>
+        <div className="machine-panel">{machines === null ? <div className="empty-state"><RefreshCw size={22} className="spin" /><h3>Loading your machines…</h3></div> : machines.length === 0 ? <div className="empty-state"><div className="empty-icon"><Server size={25} /><span><Plus size={12} /></span></div><h3>Your first machine starts here.</h3><p>Run the command above. Your machine will appear<br />here as soon as enrollment succeeds.</p><a href="#connect" className="text-link">Ready when you are<ArrowRight size={15} /></a></div> : <div className="table-scroll"><table><thead><tr><th>MACHINE</th><th>WORK READINESS</th><th>ENROLLED / RETIRED</th><th>LAST BUNDLE REQUEST</th><th>RUNTIME</th></tr></thead><tbody>{machines.map(machine => <tr key={machine.node_id}><td><div className="machine-name"><span className="machine-glyph"><Server size={17} /></span><div><strong>{machine.hostname}</strong><code>{machine.node_id}</code></div></div></td><td><MachineReadinessBadge machine={machine} /><MachineGPUDriver machine={machine} /></td><td>{new Date(machine.created_at).toLocaleString()}</td><td>{machine.last_config_fetch_at ? new Date(machine.last_config_fetch_at).toLocaleString() : 'Awaiting first bundle request'}</td><td><a className="button fleet-action" href={`/orchestrators/${address}/machines/${machine.node_id}/status`} aria-label={`View status for ${machine.hostname}`}>View status</a></td></tr>)}</tbody></table></div>}</div>
         <p className="table-note">Open View status to check work readiness, deployment, apps, tunnel provisioning and discovery, with the machine's metrics and logs. Runtime reporting alone does not mean a node can receive work.</p>
         {!!machines?.length && <SectionDetails id="fleet-metrics" className="machine-panel fleet-panel" summary="Fleet metrics" onToggle={event => setFleetOpen(event.currentTarget.open)}>
           {fleetOpen && <Suspense fallback={<p className="muted" role="status">Loading fleet metrics…</p>}><FleetTelemetry session={session} address={address} machines={machines} authorityFailure={authorityFailure} /></Suspense>}
@@ -268,6 +268,8 @@ function MachineConsole({ session, address, authorityFailure }: { session: Sessi
 
 function Dashboard({ client, session, invitation, dismissInvitation, mcp }: { client: SupabaseClient; session: Session; invitation: string | null; dismissInvitation: () => void; mcp?: MCPConfig }) {
   const [logoutProblem, setLogoutProblem] = useState('')
+  // What the person did to sign in does not count. Runs before the sections' effects.
+  useLayoutEffect(awaitSection, [])
   const machineView = fleetMachineView(window.location.pathname)
   const orchestratorMachine = orchestratorMachineView(window.location.pathname)
   const performancePage = orchestratorPerformanceView(window.location.pathname)
