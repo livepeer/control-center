@@ -29,7 +29,7 @@ func sameWorkloadEndpoints(heldManifest string, desired Desired) bool {
 }
 
 var (
-	manifestCredential = regexp.MustCompile(`livepeer\.io/credential-version:\s*['"]?(\d+)`)
+	manifestCredential = regexp.MustCompile(`(?m)^\s*livepeer\.io/credential-version:\s*['"]?(\d+)`)
 	manifestServiceURL = regexp.MustCompile(`(?m)^\s*ServiceURL\s*=\s*"([^"]*)"`)
 	manifestProxyURL   = regexp.MustCompile(`(?m)^\s*ProxyURLTemplate\s*=\s*"([^"]*)"`)
 )

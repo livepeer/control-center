@@ -45,8 +45,9 @@ func readAppliedWorkload(data []byte) (appliedWorkload, error) {
 func (w appliedWorkload) wait(state *State, digest string) {
 	w.hold(state)
 	if state.WaitingDigest != digest {
-		// An administrator admitted the machine to another workload.
-		state.AdmittedDigest, state.PausedDigest = "", ""
+		// An administrator admitted the machine to another workload. A pause
+		// stays: it is for the rollout, whatever the machine waits for.
+		state.AdmittedDigest = ""
 	}
 	state.WaitingDigest = digest
 	// The published bundle can still ask for a drain that has ended.

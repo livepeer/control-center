@@ -63,7 +63,7 @@ func TestUpdateStates(t *testing.T) {
 		"current":    {{Lifecycle: "active"}},
 		"waiting":    {waiting, with(func(s *State) { s.AdmittedDigest = "earlier" })},
 		"admitted":   {with(func(s *State) { s.AdmittedDigest = "d" }), with(func(s *State) { s.AdmittedDigest, s.RolloutReason = "d", "lifecycle_observation_failed" })},
-		"paused":     {with(func(s *State) { s.PausedDigest = "d" })},
+		"paused":     {with(func(s *State) { s.PausedDigest = "d" }), with(func(s *State) { s.PausedDigest = "earlier" })},
 		"unverified": {with(func(s *State) { s.RolloutReason = "lifecycle_observation_failed" }), {Lifecycle: "active", HeldOrchestrator: "m"}},
 		"updating": {{Lifecycle: "active", DrainRequested: true}, {Lifecycle: "active", ApplyingConfigDigest: "d"},
 			{Lifecycle: "active", RolloutReason: "onchain_startup_pending"}},

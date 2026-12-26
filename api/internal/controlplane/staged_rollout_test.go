@@ -774,3 +774,48 @@ func TestMachineThatStillInstallsTakesTheRelease(t *testing.T) {
 		t.Fatalf("a machine that still installs is %q", state.UpdateState())
 	}
 }
+
+// A release that changes nothing for a machine keeps the admission to what it
+// waits for, and a pause outlives any release.
+func TestAdmissionAndPauseAcrossReleases(t *testing.T) {
+	s, c := activeOnchainMachine(t)
+	node := c["node_id"]
+	change := func(action func(*machineconfig.Manager, context.Context, *sql.Tx) ([]string, error)) {
+		t.Helper()
+		if nodes, err := changeRollout(t, s, func(tx *sql.Tx) ([]string, error) { return action(s.configs, t.Context(), tx) }); err != nil || len(nodes) != 1 {
+			t.Fatal(nodes, err)
+		}
+	}
+	admitOnly := func(m *machineconfig.Manager, ctx context.Context, tx *sql.Tx) ([]string, error) {
+		return m.Admit(ctx, tx, []string{node})
+	}
+	expect := func(want string) {
+		t.Helper()
+		if state := rolloutState(t, s, node); state.UpdateState() != want {
+			t.Fatalf("the machine is %q, want %q", state.UpdateState(), want)
+		}
+	}
+	release(t, s, "d")
+	change(admitOnly)
+	change((*machineconfig.Manager).PauseRollout)
+	release(t, s, "d")
+	expect("paused")
+	release(t, s, "e")
+	expect("paused")
+	if _, err := changeRollout(t, s, func(tx *sql.Tx) ([]string, error) { return admitOnly(s.configs, t.Context(), tx) }); !errors.Is(err, machineconfig.ErrRolloutPaused) {
+		t.Fatal("a newer release ended the pause", err)
+	}
+	// The admission was for the release before.
+	change((*machineconfig.Manager).ResumeRollout)
+	expect("waiting")
+	requireNoError(t, s.reconcile(t.Context()))
+	expect("waiting")
+
+	change(admitOnly)
+	change((*machineconfig.Manager).PauseRollout)
+	change((*machineconfig.Manager).ResumeRollout)
+	expect("admitted")
+	// The same workload, as in a release for the console only.
+	release(t, s, "e")
+	expect("updating")
+}

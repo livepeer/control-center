@@ -46,7 +46,10 @@ type State struct {
 	// goes on serving.
 	WaitingDigest string `json:"waiting_digest,omitempty"`
 	// AdmittedDigest is the workload that an administrator let the machine
-	// update to. PausedDigest is an admission that a pause took back.
+	// update to. It outlives a release that wants the same workload, and no
+	// other. PausedDigest is an admission that a pause took back; the machine
+	// stays paused until the rollout resumes, also when it waits for another
+	// workload by then.
 	AdmittedDigest string `json:"admitted_digest,omitempty"`
 	PausedDigest   string `json:"paused_digest,omitempty"`
 }

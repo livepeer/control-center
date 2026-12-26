@@ -114,7 +114,7 @@ With `"staged"`, under **Administration**, **Machine fleet**:
 1. Tick a few machines and select **Update selected**. **Select next** ticks the first machines in the list that wait and report. It updates nothing by itself.
 2. Wait until they are up to date, ready, and run their apps.
 3. Tick and update the others in groups.
-4. **Pause** takes back admitted machines that have not started to drain. That is a short time for a machine that is online. Machines that already update finish. Nothing can be updated until **Resume**, which gives the machines back. With no admitted machine, there is nothing to pause: no other machine starts by itself.
+4. **Pause** takes back admitted machines that have not started to drain. That is a short time for a machine that is online. Machines that already update finish. Nothing can be updated until **Resume**, also after a newer release. With no admitted machine, there is nothing to pause: no other machine starts by itself.
 
 | State | Meaning |
 | --- | --- |
@@ -130,7 +130,7 @@ After a start, the API first goes over the machines to compare them with its rel
 - **What waits:** a release, and changed fleet settings such as the onchain template. Keep the RPC secret files that the previous template names until every machine is up to date: a machine that waits, drains or does not report can still need them.
 - **What does not wait:** a change that concerns one machine and drains it anyway. These are a credential refresh, an installer run or an incomplete host update, which must be verified before the machine serves again, and a new tunnel address. The machine takes the release at the same time.
 - **`CloudflareBaseDomain`** gives every machine a new address, so changing it drains the whole fleet at once, also with `"staged"`, and takes the release along.
-- **A newer release** needs new admissions, also for a machine that was admitted and does not report: it waits when it is back. If such a machine was paused, the rollout stays paused until **Resume**. Machines that already update go on, to the newest release.
+- **A newer release** that changes what a machine runs needs a new admission, also for a machine that was admitted and does not report: it waits when it is back. A release that changes nothing for the machine keeps its admission. A paused rollout stays paused until **Resume**, which gives back only admissions to what the machines still wait for. Machines that already update go on, to the newest release.
 - **What a stage does not cover:** a release with new machine images restarts the App Reconciler, the connector and the telemetry agents on all machines at once, without a drain.
 - **A release that changes nothing on machines,** such as one for the console only, reuses the Runtime, connector and Node images of an earlier commit. Then no machine drains or restarts anything, and none waits.
 - **Changing to `"automatic"`,** or removing the setting, drains every machine that waits, at once.

@@ -80,7 +80,7 @@ export function MachineRolloutPanel({ rollout, machines, selected, select, busy,
         <button className="button lime" type="button" disabled={busy || paused || !selected.length} onClick={() => run('admit', { revision, node_ids: selected }, `${machinesText(selected.length)} will drain and update.`)}>Update selected ({selected.length})</button>
         {/* Both stay in place, so that a second click on one never meets the other. */}
         <button className="button" type="button" disabled={busy || paused || !count('admitted')} onClick={() => run('pause', { revision }, 'Paused. No further machine will start to update.')}>Pause</button>
-        <button className="button" type="button" disabled={busy || !paused} onClick={() => run('resume', { revision }, 'Resumed. The paused machines will drain and update.')}>Resume</button>
+        <button className="button" type="button" disabled={busy || !paused} onClick={() => run('resume', { revision }, 'Resumed. Machines that were admitted to this release will drain and update.')}>Resume</button>
       </div>
       <p>{paused ? 'The rollout is paused. Machines that already update will finish.' : 'An update drains the machine and stops its apps while it installs. Open sessions can prolong the drain for hours. Pause takes back machines that have not started.'}{silent > 0 && ` ${machinesText(silent)} waiting did not report recently.`}</p>
     </>}

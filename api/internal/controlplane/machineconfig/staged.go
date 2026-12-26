@@ -25,7 +25,7 @@ func (s State) UpdateState() string {
 		return "updating"
 	case s.Waiting() && s.AdmittedDigest == s.WaitingDigest:
 		return "admitted"
-	case s.Waiting() && s.PausedDigest == s.WaitingDigest:
+	case s.Waiting() && s.PausedDigest != "":
 		return "paused"
 	case s.Waiting() && s.RolloutReason == "":
 		return "waiting"
@@ -78,10 +78,12 @@ func (s *Manager) PauseRollout(ctx context.Context, tx *sql.Tx) ([]string, error
 		`(rollout - 'admitted_digest') || jsonb_build_object('paused_digest',rollout->'admitted_digest')`)
 }
 
-// ResumeRollout gives back what PauseRollout took.
+// ResumeRollout gives back what PauseRollout took. A machine that waits for
+// another workload by now only stops being paused: it needs an admission.
 func (s *Manager) ResumeRollout(ctx context.Context, tx *sql.Tx) ([]string, error) {
 	return s.switchAdmissions(ctx, tx, func(r waitingMachine) bool { return r.paused },
-		`(rollout - 'paused_digest') || jsonb_build_object('admitted_digest',rollout->'paused_digest')`)
+		`(rollout - 'paused_digest') || CASE WHEN rollout->'paused_digest'=rollout->'waiting_digest'
+ THEN jsonb_build_object('admitted_digest',rollout->'paused_digest') ELSE '{}' END`)
 }
 
 func (s *Manager) switchAdmissions(ctx context.Context, tx *sql.Tx, match func(waitingMachine) bool, rollout string) ([]string, error) {
@@ -106,7 +108,7 @@ type waitingMachine struct {
 // lockWaiting locks the state of every waiting machine, in node order as the
 // other fleet changes do.
 func lockWaiting(ctx context.Context, tx *sql.Tx) ([]waitingMachine, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT node_id,COALESCE(rollout->>'admitted_digest','')=rollout->>'waiting_digest',COALESCE(rollout->>'paused_digest','')=rollout->>'waiting_digest',COALESCE(rollout->>'rollout_reason','')=''
+	rows, err := tx.QueryContext(ctx, `SELECT node_id,COALESCE(rollout->>'admitted_digest','')=rollout->>'waiting_digest',COALESCE(rollout->>'paused_digest','')<>'',COALESCE(rollout->>'rollout_reason','')=''
  FROM lpcc.machine_states WHERE `+waitingMachines+` ORDER BY node_id FOR UPDATE`)
 	if err != nil {
 		return nil, err
