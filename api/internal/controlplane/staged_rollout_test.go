@@ -506,6 +506,9 @@ func TestStagedRolloutLetsSingleMachineChangesPass(t *testing.T) {
 		{"missing host receipt", func(t *testing.T, s *Server, c map[string]string) {
 			reportOnchainPodReady(t, s, c, "node-pod", "a", contract.SoftwareIdentity{Component: "host-components-missing", Scope: "installed"})
 		}},
+		{"receipt of another release", func(t *testing.T, s *Server, c map[string]string) {
+			reportOnchainPodReady(t, s, c, "node-pod", "a", receipt("0"))
+		}},
 		{"credential refresh", func(t *testing.T, s *Server, c map[string]string) {
 			execSQL(t, s.db, `UPDATE lpcc.machines SET credential_version=2 WHERE node_id=$1`, c["node_id"])
 			execSQL(t, s.db, `UPDATE lpcc.enrollments SET credential_version=2 WHERE node_id=$1`, c["node_id"])

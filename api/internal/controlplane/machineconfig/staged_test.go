@@ -75,3 +75,26 @@ func TestUpdateStates(t *testing.T) {
 		}
 	}
 }
+
+func TestHostInvalidated(t *testing.T) {
+	item := func(component, scope, version string) []contract.SoftwareIdentity {
+		return []contract.SoftwareIdentity{{Component: "gvisor", Scope: "installed", Version: "v"}, {Component: component, Scope: scope, Version: version}}
+	}
+	for name, tc := range map[string]struct {
+		software []contract.SoftwareIdentity
+		key      string
+		want     bool
+	}{
+		"verified release":      {item("host-components", "installed", "r1"), "r1@2026", false},
+		"other release":         {item("host-components", "installed", "r0"), "r1@2026", true},
+		"nothing verified yet":  {item("host-components", "installed", "r0"), "", false},
+		"missing":               {item("host-components-missing", "installed", ""), "", true},
+		"needs repair":          {item("host-components-repair", "installed", "r1"), "r1@2026", true},
+		"not about the host":    {item("host-components-repair", "running", "r0"), "r1@2026", false},
+		"report without a host": {nil, "r1@2026", false},
+	} {
+		if got := hostInvalidated(tc.software, tc.key); got != tc.want {
+			t.Errorf("%s: %t, want %t", name, got, tc.want)
+		}
+	}
+}

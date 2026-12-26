@@ -102,8 +102,8 @@ type Desired struct {
 	HostUpgrade      bool
 	HostRepairKey    string
 	HostReceiptKey   string
-	// HostInvalidated is whether the machine reports that its host components
-	// are missing or no longer verified.
+	// HostInvalidated is whether the machine's host components need to be
+	// verified again; see hostInvalidated.
 	HostInvalidated         bool
 	StopSignals             bool
 	AppPayload              *appbundle.Payload
