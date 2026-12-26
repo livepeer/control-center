@@ -9,9 +9,10 @@ import { MachineTelemetry } from './telemetry-lazy'
 import { adminOrchestratorsPath } from './orchestrator-retirement'
 import { orchestratorBlocklistPath } from './orchestrator-blocklist'
 import { SectionHeading } from './section-link'
+import { MachineRolloutPanel, MachineUpdateState, canUpdate, type MachineRollout, type MachineUpdate } from './machine-rollout'
 
 type Grant = { grant_id: string; email: string; user_id: string | null; current_email: string | null; revision: number; state: 'pending' | 'bound' | 'account_missing' }
-type FleetMachine = MachineReadinessSummary & { node_id: string; hostname: string; orchestrator_address: string; k3s_version: string; created_at: string }
+type FleetMachine = MachineReadinessSummary & { node_id: string; hostname: string; orchestrator_address: string; k3s_version: string; created_at: string; update?: MachineUpdate }
 type Capability = 'loading' | 'admin' | 'ordinary' | 'unavailable'
 
 export function fleetMachineView(pathname: string) {
@@ -25,6 +26,8 @@ export function Administration({ session, machineView }: { session: Session; mac
   const [capability, setCapability] = useState<Capability>('loading')
   const [grants, setGrants] = useState<Grant[]>([])
   const [machines, setMachines] = useState<FleetMachine[]>([])
+  const [rollout, setRollout] = useState<MachineRollout | null>(null)
+  const [chosen, setChosen] = useState<string[]>([])
   const [email, setEmail] = useState('')
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState('')
@@ -41,7 +44,7 @@ export function Administration({ session, machineView }: { session: Session; mac
     version.current++
     requests.current.forEach(controller => controller.abort()); requests.current.clear()
     refreshing.current = false
-    setCapability(next); setGrants([]); setMachines([]); setMessage(''); setEmail(''); setBusy(false); mutating.current = false
+    setCapability(next); setGrants([]); setMachines([]); setRollout(null); setChosen([]); setMessage(''); setEmail(''); setBusy(false); mutating.current = false
   }
 
   useEffect(() => {
@@ -58,11 +61,11 @@ export function Administration({ session, machineView }: { session: Session; mac
       const current = () => alive && ticket === version.current && !controller.signal.aborted
       const readinessRequestedAt = performance.now()
       try {
-        const overview = await api<{ user_id: string; is_admin: boolean; administrators: Grant[]; machines: FleetMachine[] }>(session, '/api/admin/overview', { signal: controller.signal })
+        const overview = await api<{ user_id: string; is_admin: boolean; administrators: Grant[]; machines: FleetMachine[]; rollout?: MachineRollout }>(session, '/api/admin/overview', { signal: controller.signal })
         if (!current()) return
         if (overview.user_id !== session.user.id) throw new APIError(401, 'Sign in again to verify your account.')
         if (!overview.is_admin) { invalidate('ordinary'); return }
-        setCapability('admin'); setGrants(overview.administrators); setMachines(overview.machines.map(machine => ({ ...machine, readinessRequestedAt }))); setAccessProblem('')
+        setCapability('admin'); setGrants(overview.administrators); setMachines(overview.machines.map(machine => ({ ...machine, readinessRequestedAt }))); setRollout(overview.rollout ?? null); setAccessProblem('')
       } catch (error) {
         if (!current()) return
         invalidate(error instanceof APIError && [401, 403].includes(error.status) ? 'ordinary' : 'unavailable')
@@ -83,7 +86,7 @@ export function Administration({ session, machineView }: { session: Session; mac
     }
   }, [session.access_token, session.user.id])
 
-  async function change(path: string, method: string, body?: unknown) {
+  async function change(path: string, method: string, body: unknown, done: string) {
     if (mutating.current || capability !== 'admin') return
     version.current++
     requests.current.forEach(controller => controller.abort()); requests.current.clear()
@@ -95,11 +98,11 @@ export function Administration({ session, machineView }: { session: Session; mac
     try {
       await api(session, path, { method, signal: controller.signal, headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) })
       if (ticket !== version.current || controller.signal.aborted) return
-      setEmail(''); setMessage(method === 'POST' ? 'Administrator access granted.' : 'Administrator access revoked.')
+      setEmail(''); setChosen([]); setMessage(done)
     } catch (error) {
       if (ticket !== version.current || controller.signal.aborted) return
       if (error instanceof APIError && [401, 403, 503].includes(error.status)) invalidate(error.status === 503 ? 'unavailable' : 'ordinary')
-      setProblem(error instanceof Error ? error.message : 'Could not update administrator access.')
+      setProblem(error instanceof Error ? error.message : 'Could not save the change.')
     } finally {
       requests.current.delete(controller)
       if (ticket !== version.current || controller.signal.aborted) return
@@ -130,28 +133,36 @@ export function Administration({ session, machineView }: { session: Session; mac
   }
 
   if (capability !== 'admin') return capability === 'unavailable' ? <div className="notice error" role="alert">{accessUnavailable}</div> : null
+  const staged = rollout?.mode === 'staged'
+  const waiting = machines.filter(canUpdate).map(machine => machine.node_id)
+  // A machine that no longer waits drops out of the selection.
+  const selected = chosen.filter(node => waiting.includes(node))
   return <section className="administration" aria-labelledby="administration-title">
     <div className="section-heading"><div><SectionHeading id="administration-title" level="h2">Administration</SectionHeading><p className="muted">Manage administrator access and view the machine fleet.</p></div><div className="administration-links"><a className="button fleet-action" href={adminOrchestratorsPath}>Orchestrators</a><a className="button fleet-action" href={orchestratorBlocklistPath}>Blocklist</a></div></div>
     {problem && <div className="notice error" role="alert">{problem}</div>}
     {message && <div className="notice success" role="status">{message}</div>}
     <div className="admin-access">
       <h3>Administrators</h3>
-      <form className="admin-grant" onSubmit={event => { event.preventDefault(); void change('/api/admin/administrators', 'POST', { email }) }}>
+      <form className="admin-grant" onSubmit={event => { event.preventDefault(); void change('/api/admin/administrators', 'POST', { email }, 'Administrator access granted.') }}>
         <div><label htmlFor="admin-email">Existing account email</label><input id="admin-email" type="email" required value={email} onChange={event => setEmail(event.target.value)} placeholder="person@example.com" disabled={busy} /></div>
         <button className="button lime" type="submit" disabled={busy}>Grant access</button>
       </form>
       <p className="table-note">Grant access only after the account’s email verification history has been established.</p>
-      <ul className="admin-list">{grants.map(grant => <li key={grant.grant_id}><div><strong>{grant.current_email || grant.email}</strong><span className="muted">{grant.user_id === session.user.id ? 'You' : grant.state === 'pending' ? 'Pending verified sign-in' : grant.state === 'account_missing' ? 'Account deleted or unavailable' : 'Administrator'}</span>{grant.user_id && <code>{grant.user_id}</code>}</div><button className="button" disabled={busy || grant.user_id === session.user.id} title={grant.user_id === session.user.id ? 'Another administrator must revoke your access.' : undefined} onClick={() => void change(`/api/admin/administrators/${grant.grant_id}`, 'DELETE')}>Revoke</button></li>)}</ul>
+      <ul className="admin-list">{grants.map(grant => <li key={grant.grant_id}><div><strong>{grant.current_email || grant.email}</strong><span className="muted">{grant.user_id === session.user.id ? 'You' : grant.state === 'pending' ? 'Pending verified sign-in' : grant.state === 'account_missing' ? 'Account deleted or unavailable' : 'Administrator'}</span>{grant.user_id && <code>{grant.user_id}</code>}</div><button className="button" disabled={busy || grant.user_id === session.user.id} title={grant.user_id === session.user.id ? 'Another administrator must revoke your access.' : undefined} onClick={() => void change(`/api/admin/administrators/${grant.grant_id}`, 'DELETE', undefined, 'Administrator access revoked.')}>Revoke</button></li>)}</ul>
     </div>
     <Catalog session={session} authorityFailure={error => { invalidate(error.status === 503 ? 'unavailable' : 'ordinary'); setAccessProblem(error.message) }} />
     <SectionHeading id="machine-fleet" level="h3">Machine fleet <span className="count">{machines.length}</span></SectionHeading>
+    {rollout && <MachineRolloutPanel rollout={rollout} machines={machines} selected={selected} busy={busy}
+      act={(action, body, done) => void change(`/api/admin/rollout/${action}`, 'POST', body, done)} />}
     <div className="machine-panel table-scroll">
-      <table><thead><tr><th>MACHINE</th><th>ORCHESTRATOR</th><th>K3S VERSION</th><th>LAST BUNDLE REQUEST</th><th>APPS</th><th>RUNTIME</th></tr></thead>
+      <table><thead><tr>{staged && <th><input type="checkbox" aria-label="Select every waiting machine" disabled={!waiting.length} checked={waiting.length > 0 && selected.length === waiting.length} onChange={event => setChosen(event.target.checked ? waiting : [])} /></th>}<th>MACHINE</th>{rollout && <th>UPDATE</th>}<th>ORCHESTRATOR</th><th>K3S VERSION</th><th>LAST BUNDLE REQUEST</th><th>APPS</th><th>RUNTIME</th></tr></thead>
         <tbody>{machines.map(machine => {
           const machinePath = `/admin/machines/${machine.node_id}`
           const appsAction = machine.terminal ? 'Inspect cleanup' : 'Manage apps'
           return <tr key={machine.node_id}>
+            {staged && <td>{canUpdate(machine) && <input type="checkbox" aria-label={`Select ${machine.hostname}`} checked={selected.includes(machine.node_id)} onChange={event => setChosen(event.target.checked ? [...selected, machine.node_id] : selected.filter(node => node !== machine.node_id))} />}</td>}
             <td><strong>{machine.hostname}</strong><code>{machine.node_id}</code></td>
+            {rollout && <td><MachineUpdateState update={machine.update} /></td>}
             <td><code>{machine.orchestrator_address}</code></td>
             <td>{machine.k3s_version}</td>
             <td>{machine.last_config_fetch_at ? new Date(machine.last_config_fetch_at).toLocaleString() : 'Awaiting first bundle request'}</td>

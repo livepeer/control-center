@@ -68,6 +68,22 @@ summary > .section-link { margin: -5px 0 -5px 6px; vertical-align: middle; }
 .machine-gpu-driver { display: block; max-width: 190px; margin-top: 7px; font-size: 9px; color: #697565; white-space: normal; }
 .machine-gpu-driver.unsupported { color: #845700; }
 .administration .machine-readiness { margin-top: 10px; }
+.machine-rollout { margin-bottom: 18px; padding: 20px 22px; border: 1px solid #e3e9da; border-radius: 12px; background: #fff; font-size: 13px; }
+.machine-rollout h4 { margin: 0 0 6px; font-size: 14px; }
+.machine-rollout p { line-height: 1.6; }
+.rollout-counts { display: flex; flex-wrap: wrap; gap: 10px 26px; margin: 16px 0; }
+.rollout-counts dt { font-size: 11px; color: #505c4b; }
+.rollout-counts dd { margin: 2px 0 0; font-size: 19px; font-weight: 550; }
+.rollout-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.rollout-actions .button { width: auto; }
+.rollout-next { display: inline-flex; align-items: center; gap: 6px; }
+.rollout-next input { width: 68px; margin: 0; }
+.administration table input[type=checkbox] { display: block; margin: 0; }
+.machine-update { font-size: 12px; font-weight: 600; white-space: nowrap; }
+.machine-update small { display: block; margin-top: 4px; font-weight: 400; white-space: normal; }
+.machine-update.current { color: #4b6b33; }
+.machine-update.waiting, .machine-update.paused, .machine-update.unverified { color: #8a5a10; }
+.machine-update.admitted, .machine-update.updating { color: #2b5f86; }
 .work-readiness { margin: 20px 0 26px; border: 1px solid #e8c98d; border-radius: 10px; overflow: hidden; background: #fffcf5; }
 .readiness-heading { display: flex; align-items: flex-start; gap: 12px; padding: 20px; background: #fff3dc; color: #6c460a; }
 .work-readiness.ready { border-color: #cbe2ce; }
