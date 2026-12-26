@@ -47,7 +47,7 @@ Both Deployments in `livepeer-telemetry` use the Pod network without host ports.
 | --- | --- |
 | `node-exporter` | Host CPU, memory, disk, filesystems, pressure, sensors |
 | `kube-state-metrics` | Pod, Deployment, DaemonSet, ReplicaSet, node state |
-| `vmagent` | Scrapes above, kubelet, cAdvisor (`id="/"` host network), Node, Traefik, CoreDNS, Flux every `30s` |
+| `vmagent` | Scrapes above, kubelet, cAdvisor (`id="/"` host network), Node, the App Reconciler, Traefik, CoreDNS, Flux every `30s` |
 | `fluent-bit` | System/app logs, `logs/k3s.log`, `logs/bootstrap.log`, kernel/Runtime journals, K8s events |
 | `relay` | Holds telemetry token and forwards streams |
 | `dcgm-exporter` | On machines that offer GPUs: use, memory, encoder and decoder use, temperature, power, slowdowns and errors of each GPU |

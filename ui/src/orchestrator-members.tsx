@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Session } from '@supabase/supabase-js'
 import { api } from './api'
+import { SectionDetails } from './section-link'
 
 const pendingKey = 'lpcc-pending-invitation'
 
@@ -81,8 +82,7 @@ export function OrchestratorMembers({ session, address, authorityFailure, change
     try { await navigator.clipboard.writeText(link); if (!signal.aborted) setCopied(true) }
     catch { if (!signal.aborted) setProblem('Select and copy the invitation link below.') }
   }
-  return <details className="members-panel" onToggle={e => setOpen(e.currentTarget.open)}>
-    <summary>Members</summary>
+  return <SectionDetails id="members" className="members-panel" summary="Members" onToggle={e => setOpen(e.currentTarget.open)}>
     {open && <div className="members-body">
       <p>Every member can invite people, remove members, and leave. The last member must stay until someone else joins.</p>
       {problem && <p className="notice error" role="alert">{problem}<button className="button" disabled={busy} onClick={() => void refresh(active.current!.signal)}>Reload members</button></p>}
@@ -94,7 +94,7 @@ export function OrchestratorMembers({ session, address, authorityFailure, change
       <button className="button" disabled={busy} onClick={() => void invite()}>Create invitation link</button>
       {link && <div className="invitation-link"><label>Invitation link<input aria-label="Invitation link" readOnly value={link} onFocus={e => e.target.select()} /></label><button className="button" onClick={() => void copy()}>{copied ? 'Link copied' : 'Copy invitation link'}</button><p>One person can accept this link. It expires {new Date(expires).toLocaleString()} (24 hours after creation).</p></div>}
     </div>}
-  </details>
+  </SectionDetails>
 }
 
 type Preview = { address: string; display_name: string; expires_at: string }

@@ -1,6 +1,7 @@
 package machineconfig
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"os/exec"
@@ -430,5 +431,110 @@ func TestTelemetryWriteLimitsFollowIngestLimit(t *testing.T) {
 		if Digest(m) != Digest(without) {
 			t.Fatal("ingest limit changed the Node drain digest")
 		}
+	}
+}
+
+// The App Reconciler is a scrape target of its own, so an unreachable one shows
+// as up == 0 and stale heartbeats as an old timestamp.
+func TestTelemetryScrapesAppReconciler(t *testing.T) {
+	m := telemetryDesired()
+	files := bundleFiles(t, m)
+	var workload struct {
+		Spec struct {
+			Template struct {
+				Metadata struct{ Labels map[string]string }
+				Spec     struct {
+					Containers []struct {
+						Ports []struct {
+							ContainerPort int `yaml:"containerPort"`
+						}
+					}
+				}
+			}
+		}
+	}
+	decoder := yaml.NewDecoder(bytes.NewReader(files["system/app-reconciler/workload.yaml"]))
+	if err := decoder.Decode(&workload); err != nil {
+		t.Fatal(err)
+	}
+	pod := workload.Spec.Template
+	if len(pod.Spec.Containers) != 1 || len(pod.Spec.Containers[0].Ports) != 1 {
+		t.Fatal("App Reconciler ports", pod)
+	}
+	port := pod.Spec.Containers[0].Ports[0].ContainerPort
+
+	var scrape struct {
+		ScrapeConfigs []struct {
+			JobName        string `yaml:"job_name"`
+			RelabelConfigs []struct {
+				SourceLabels []string `yaml:"source_labels"`
+				Regex        string
+				Action       string
+				Replacement  string
+				TargetLabel  string `yaml:"target_label"`
+			} `yaml:"relabel_configs"`
+		} `yaml:"scrape_configs"`
+	}
+	if err := yaml.Unmarshal(files["system/telemetry/vmagent.yaml"], &scrape); err != nil {
+		t.Fatal(err)
+	}
+	// relabel returns the target's job, or "" when a rule drops it.
+	relabel := func(app string, port int) string {
+		labels := map[string]string{"__meta_kubernetes_namespace": "flux-system", "__meta_kubernetes_pod_label_app": app,
+			"__meta_kubernetes_pod_container_port_number": fmt.Sprint(port), "__meta_kubernetes_pod_phase": "Running"}
+		for _, config := range scrape.ScrapeConfigs {
+			if config.JobName != "system-pods" {
+				continue
+			}
+			for _, rule := range config.RelabelConfigs {
+				values := make([]string, len(rule.SourceLabels))
+				for i, name := range rule.SourceLabels {
+					values[i] = labels[name]
+				}
+				pattern := regexp.MustCompile("^(?:" + rule.Regex + ")$")
+				match := pattern.FindStringSubmatchIndex(strings.Join(values, ";"))
+				if rule.Action == "keep" && match == nil {
+					return ""
+				}
+				if rule.TargetLabel == "job" && match != nil {
+					labels["job"] = string(pattern.ExpandString(nil, rule.Replacement, strings.Join(values, ";"), match))
+				}
+			}
+		}
+		return labels["job"]
+	}
+	app := pod.Metadata.Labels["app"]
+	if job := relabel(app, port); app == "" || job != app {
+		t.Fatalf("App Reconciler job %q, want %q", job, app)
+	}
+	if job := relabel("livepeer-http-source", 8080); job != "" {
+		t.Fatal("the HTTP source has no metrics", job)
+	}
+
+	// Its own policy admits only Flux, with or without telemetry. Telemetry
+	// brings another that admits only the agent, and takes it away again.
+	flux := "  ingress:\n  - from: [{podSelector: {matchLabels: {app: kustomize-controller}}}]\n    ports: [{protocol: TCP, port: 8080}]\n"
+	agent := fmt.Sprintf(`metadata: {name: livepeer-app-reconciler-telemetry, namespace: flux-system}
+spec:
+  podSelector: {matchLabels: {app: %s}}
+  policyTypes: [Ingress]
+  ingress:
+  - from:
+    - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: livepeer-telemetry}}
+      podSelector: {matchLabels: {app: livepeer-telemetry-agent}}
+    ports: [{protocol: TCP, port: %d}]
+`, app, port)
+	if !strings.HasSuffix(string(files["system/telemetry/network.yaml"]), agent) {
+		t.Fatal("the telemetry agent cannot reach the App Reconciler", string(files["system/telemetry/network.yaml"]))
+	}
+	off := telemetryDesired()
+	off.TelemetryEnabled = false
+	for _, bundle := range []map[string][]byte{files, bundleFiles(t, off)} {
+		if !strings.HasSuffix(string(bundle["system/app-reconciler/workload.yaml"]), flux) {
+			t.Fatal("the App Reconciler's own policy must admit only Flux")
+		}
+	}
+	if bundleFiles(t, off)["system/telemetry/network.yaml"] != nil {
+		t.Fatal("telemetry policies without telemetry")
 	}
 }

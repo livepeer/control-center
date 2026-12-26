@@ -4,7 +4,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -216,5 +218,33 @@ func TestUnpairedRuntimeDoesNotIssueAutomaticK3sPlan(t *testing.T) {
 				t.Fatal("a held plan must retain the verified retry image and cordon toleration")
 			}
 		})
+	}
+}
+
+// A drain runs before K3s is replaced, against the minor that the host upgrades
+// from, and kubectl supports API servers at most one minor away. Hosts upgrade
+// within the pinned minor or from the one before it.
+func TestK3sDrainClientSupportsUpgradePath(t *testing.T) {
+	pin, err := os.ReadFile("../../../../runtime/config/k3s-upgrade-image")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := telemetryDesired()
+	controller := string(bundleFiles(t, m)["system/upgrade-controller/kustomization.yaml"])
+	images := regexp.MustCompile(`(?m)^\s*SYSTEM_UPGRADE_JOB_KUBECTL_IMAGE: (.*)$`).FindAllStringSubmatch(controller, -1)
+	if len(images) != 1 {
+		t.Fatal("want one kubectl image for drains", images)
+	}
+	client := regexp.MustCompile(`^rancher/kubectl:v1\.(\d+)\.\d+@sha256:[0-9a-f]{64}$`).FindStringSubmatch(images[0][1])
+	target := regexp.MustCompile(`^v1\.(\d+)\.`).FindStringSubmatch(string(pin))
+	if client == nil || target == nil {
+		t.Fatal("cannot read the pinned releases", images[0][1], string(pin))
+	}
+	kubectl, _ := strconv.Atoi(client[1])
+	k3s, _ := strconv.Atoi(target[1])
+	for _, server := range []int{k3s - 1, k3s} {
+		if kubectl < server-1 || kubectl > server+1 {
+			t.Errorf("kubectl 1.%d cannot drain a 1.%d host that upgrades to 1.%d", kubectl, server, k3s)
+		}
 	}
 }

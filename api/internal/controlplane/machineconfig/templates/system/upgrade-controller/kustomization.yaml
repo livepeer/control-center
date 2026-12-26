@@ -14,4 +14,7 @@ patches:
       name: default-controller-env
       namespace: system-upgrade
     data:
-      SYSTEM_UPGRADE_JOB_KUBECTL_IMAGE: rancher/kubectl:v1.36.2
+      # Drains talk to the API server before K3s is replaced, so this kubectl
+      # must support the minor that a host upgrades from and the one in
+      # runtime/config/k3s-upgrade-image: at most one minor from each.
+      SYSTEM_UPGRADE_JOB_KUBECTL_IMAGE: rancher/kubectl:v1.36.2@sha256:06c7a7a9772737494ae1e0c3af90f1b5385630c147e47c1c7cea92f4bed55fbe
