@@ -692,6 +692,8 @@ func TestFirstEndpointDoesNotWait(t *testing.T) {
 // Until a pass has gone over the machines, no machine can be admitted.
 func TestRolloutIsCheckedByACompletedPass(t *testing.T) {
 	s, _ := activeOnchainMachine(t)
+	broken := enroll(t, s, ownerA, strings.Repeat("b", 64))
+	requireNoError(t, s.reconcile(t.Context()))
 	s.params.ConfigReconcileInterval = time.Hour
 	// The pass fails before it reads the fleet.
 	execSQL(t, s.db, `ALTER TABLE lpcc.enrollments RENAME COLUMN install_dir TO unavailable`)
@@ -713,6 +715,12 @@ func TestRolloutIsCheckedByACompletedPass(t *testing.T) {
 		t.Fatal("a pass that read no machine counts as a comparison")
 	}
 	execSQL(t, s.db, `ALTER TABLE lpcc.enrollments RENAME COLUMN unavailable TO install_dir`)
+	// One machine that always fails does not hold up the others.
+	execSQL(t, s.db, `UPDATE lpcc.machine_states SET rollout=jsonb_set(rollout,'{generation}','"broken"') WHERE node_id=$1`, broken["node_id"])
+	var partial *machineconfig.PartialError
+	if err := s.configs.Reconcile(t.Context()); !errors.As(err, &partial) || partial.Failed != 1 {
+		t.Fatal("fixture", err)
+	}
 	s.reconcileWake <- struct{}{}
 	wait("the completed pass", func() bool { return s.machineRollout().Checked })
 }

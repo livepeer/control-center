@@ -271,16 +271,22 @@ func reconcileEach(ctx context.Context, machines []Machine, timeout time.Duratio
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	// Retired machines have nothing left to compare, so they do not count as
+	// success.
 	var failed int
 	var last error
-	for _, err := range failures {
+	allFailed := true
+	for i, err := range failures {
 		if err != nil {
 			failed++
 			last = err
 		}
+		if !machines[i].Terminal {
+			allFailed = allFailed && err != nil
+		}
 	}
-	if failed == len(machines) && failed > 0 {
-		return fmt.Errorf("all %d machines failed: %w", failed, last)
+	if failed > 0 && allFailed {
+		return fmt.Errorf("%d of %d machines failed, among them every enrolled one: %w", failed, len(machines), last)
 	}
 	if failed > 0 {
 		return &PartialError{Failed: failed, Machines: len(machines), Last: last}
