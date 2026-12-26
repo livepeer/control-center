@@ -26,10 +26,21 @@ export function sectionFragment(fragment: string) {
 // one that loads late or comes with another orchestrator, must not take the
 // focus from what they are doing.
 let settled = false
-export function settleSection() { settled = true }
 export function awaitSection() { settled = false }
-for (const event of ['wheel', 'pointerdown', 'keydown']) window.addEventListener(event, settleSection, { capture: true, passive: true })
+for (const type of ['wheel', 'pointerdown', 'keydown']) {
+  window.addEventListener(type, event => {
+    // Such as to switch to another window while the page loads.
+    if (event instanceof KeyboardEvent && ['Alt', 'Control', 'Meta', 'Shift'].includes(event.key)) return
+    settled = true
+  }, { capture: true, passive: true })
+}
 window.addEventListener('hashchange', awaitSection, { capture: true })
+
+// The sections that show the selected orchestrator. A link to one of them that
+// names an orchestrator the person does not have must not open their own.
+const ofOrchestrator = ['#members', '#connect', '#machines', '#fleet-metrics', '#secrets']
+export function settleOrchestratorSection() { if (ofOrchestrator.includes(window.location.hash)) settled = true }
+
 // Following a link whose fragment the URL already has changes nothing in it.
 const followAgain = 'section-link'
 

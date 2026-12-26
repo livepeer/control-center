@@ -177,6 +177,23 @@ test('a link to another person\'s orchestrator does not go to a section of one\'
   expect(await page.evaluate(() => window.scrollY)).toBe(0)
 })
 
+for (const { id, heading } of areas.slice(3)) test(`#${id} does not depend on the orchestrator in the link`, async ({ page }) => {
+  await open(page, `/?orchestrator_address=0x3333333333333333333333333333333333333333#${id}`)
+  await expect(page.getByText('worker-sections').first()).toBeVisible()
+  await expect(page.getByRole('heading', { name: heading })).toBeFocused()
+})
+
+test('switching windows while the page loads keeps the link', async ({ page }) => {
+  await page.clock.install()
+  const machines: typeof machine[] = []
+  await open(page, '/#fleet-metrics', true, machines)
+  await expect(page.getByText('Your first machine starts here.')).toBeVisible()
+  for (const key of ['Alt', 'Control', 'Meta', 'Shift']) await page.keyboard.press(key)
+  machines.push(machine)
+  await page.clock.fastForward(5000)
+  await expect(page.locator('details#fleet-metrics')).toHaveAttribute('open', '')
+})
+
 test('a link copied next to an invitation leads to the console', async ({ page }) => {
   await open(page, '/invite')
   await page.getByRole('link', { name: 'Copy link to Connect to MCP' }).click()
