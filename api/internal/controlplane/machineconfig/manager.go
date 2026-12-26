@@ -29,9 +29,12 @@ type Config struct {
 	K3sRelease        string
 	K3sUpgradeImage   string
 	StopSignals       bool
-	Telemetry         bool
-	TelemetryAppLogs  bool
-	TelemetryMaxBody  int64
+	// StagedRollout keeps machines on their published workload until an
+	// administrator admits them to a newer one.
+	StagedRollout    bool
+	Telemetry        bool
+	TelemetryAppLogs bool
+	TelemetryMaxBody int64
 }
 
 type Dependencies struct {
@@ -179,9 +182,13 @@ func (s *Manager) Render(m Machine, state State, exposure *Exposure, o Observati
 		d.ReportError = e
 	}
 	if p.Onchain() && s.store.DB != nil {
+		// A draining machine is ready once it runs its target. A waiting one
+		// serves the workload that it is held on.
 		target := d
-		target.State.HeldOrchestrator, target.State.HeldUpgradePlan = "", ""
-		d.OnchainReady = e == nil && !r.ClockUncertain && time.Since(ObservationTime(r, at)) <= s.config.StatusTTL && r.Ready && r.Onchain != nil && r.Onchain.Ready && r.Onchain.Applied && r.Onchain.Generation == p.Generation && r.ConfigDigest == Digest(target)
+		if !state.Waiting() {
+			target.State.HeldOrchestrator, target.State.HeldUpgradePlan = "", ""
+		}
+		d.OnchainReady = e == nil && !r.ClockUncertain && time.Since(ObservationTime(r, at)) <= s.config.StatusTTL && r.Ready && r.Onchain != nil && r.Onchain.Ready && r.Onchain.Applied && r.Onchain.Generation == effectiveOnchain(target).Generation && r.ConfigDigest == Digest(target)
 	}
 	return d
 }

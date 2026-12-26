@@ -33,6 +33,7 @@ func (s *Server) newConfigurationManager() *machineconfig.Manager {
 		RuntimeDigest:     buildRuntimeDigest,
 		NodeDrainTimeout:  &p.RuntimeAppDrainTimeout,
 		StopSignals:       p.AppStopSignals,
+		StagedRollout:     p.MachineRollout == "staged",
 		Telemetry:         p.TelemetryEnabled,
 		TelemetryAppLogs:  p.TelemetryAppLogsEnabled,
 		TelemetryMaxBody:  int64(p.TelemetryMaxBodyBytes),

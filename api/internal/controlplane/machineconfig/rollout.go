@@ -118,6 +118,7 @@ func (s *Manager) Gate(ctx context.Context, m Machine, state *State, desired Des
 		state.ApplyingUpgradeVersion = ""
 	}
 	if !state.DrainRequested && old.ConfigDigest == digest && digest != state.UnconfirmedForcedDigest {
+		state.stopWaiting()
 		if state.HeldOrchestrator != "" {
 			state.HeldOrchestrator, state.HeldUpgradePlan, state.RolloutReason = "", "", ""
 		}
@@ -132,6 +133,11 @@ func (s *Manager) Gate(ctx context.Context, m Machine, state *State, desired Des
 		}
 		return false, nil
 	}
+	if s.mustWait(m, *state, old, desired, digest) {
+		old.wait(state, digest)
+		return false, nil
+	}
+	state.stopWaiting()
 	if state.PendingConfigDigest != digest {
 		if !state.DrainRequested || state.PendingConfigDigest != "" {
 			state.Generation++
@@ -167,6 +173,29 @@ func (s *Manager) Gate(ctx context.Context, m Machine, state *State, desired Des
 	return false, nil
 }
 
+// mustWait reports whether a staged rollout keeps the machine on its published
+// workload instead of starting to drain for digest. A release and the fleet's
+// onchain settings wait. What concerns this machine alone does not, and takes
+// the current release along: the workload is rendered as a whole.
+func (s *Manager) mustWait(m Machine, state State, old appliedWorkload, desired Desired, digest string) bool {
+	if !s.config.StagedRollout || state.AdmittedDigest == digest {
+		return false
+	}
+	// A machine that already updates goes on, to the newest workload.
+	if state.DrainRequested || state.ApplyingConfigDigest != "" || old.DrainRequested {
+		return false
+	}
+	// It has not served any workload yet.
+	if old.Onchain.Onchain() && state.ApprovedConfigDigest == "" {
+		return false
+	}
+	return old.CredentialVersion == m.CredentialVersion && sameWorkloadEndpoints(old.manifest, desired)
+}
+
+func (s *State) stopWaiting() {
+	s.WaitingDigest, s.AdmittedDigest, s.PausedDigest = "", "", ""
+}
+
 // StageTarget drains for a change whose external prerequisites are prepared by
 // another subsystem. Gate releases the held workload once those facts are ready.
 func (s *Manager) StageTarget(ctx context.Context, m Machine, state *State, desired Desired, target string) (bool, error) {
@@ -195,6 +224,7 @@ func (s *Manager) StageTarget(ctx context.Context, m Machine, state *State, desi
 		} else if state.ApplyingConfigDigest != old.ConfigDigest {
 			state.ApplyingConfigDigest, state.ApplyingUpgradeVersion = "", ""
 		}
+		state.stopWaiting()
 		state.Generation++
 		state.DrainRequested = true
 		state.Target = target

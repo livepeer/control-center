@@ -39,6 +39,19 @@ func readAppliedWorkload(data []byte) (appliedWorkload, error) {
 	return workload, nil
 }
 
+// wait keeps the published workload serving until the machine is admitted to
+// digest.
+func (w appliedWorkload) wait(state *State, digest string) {
+	w.hold(state)
+	if state.WaitingDigest != digest {
+		// An administrator admitted the machine to another workload.
+		state.AdmittedDigest, state.PausedDigest = "", ""
+	}
+	state.WaitingDigest = digest
+	state.PendingConfigDigest = ""
+	state.RolloutReason = ""
+}
+
 func (w appliedWorkload) hold(state *State) {
 	state.HeldOrchestrator = w.manifest
 	state.HeldOnchain = onchainJSON(w.Onchain)

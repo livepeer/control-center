@@ -41,6 +41,20 @@ type State struct {
 	UnconfirmedForcedDigest string    `json:"unconfirmed_forced_digest,omitempty"`
 	ApprovedConfigDigest    string    `json:"approved_config_digest,omitempty"`
 	RolloutReason           string    `json:"rollout_reason,omitempty"`
+	// WaitingDigest is the workload that a machine waits to be admitted to in
+	// a staged rollout. The Held fields then keep the published workload, which
+	// goes on serving.
+	WaitingDigest string `json:"waiting_digest,omitempty"`
+	// AdmittedDigest is the workload that an administrator let the machine
+	// update to. PausedDigest is an admission that a pause took back.
+	AdmittedDigest string `json:"admitted_digest,omitempty"`
+	PausedDigest   string `json:"paused_digest,omitempty"`
+}
+
+// Waiting reports whether the machine serves its published workload until an
+// administrator admits it to a newer one. Unlike a drain, this leaves it ready.
+func (s State) Waiting() bool {
+	return s.WaitingDigest != "" && s.HeldOrchestrator != "" && !s.DrainRequested && s.Lifecycle == "active"
 }
 
 func InitialState(terminal bool) State {

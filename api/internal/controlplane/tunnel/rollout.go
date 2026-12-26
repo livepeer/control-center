@@ -16,7 +16,10 @@ func (l *tunnelLease) gateNodeConfiguration(ctx context.Context) (bool, error) {
 	before := l.state.State
 	waiting, err := l.s.rollout.Gate(ctx, l.Machine, &l.state.State, l.desired(ctx, l.state))
 	if l.state.State != before {
-		l.state.Ready = false
+		// A machine that starts to wait goes on serving the same workload.
+		if !l.state.Waiting() {
+			l.state.Ready = false
+		}
 		if l.state.RolloutReason != "" {
 			l.state.Reason = l.state.RolloutReason
 		}
