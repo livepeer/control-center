@@ -78,7 +78,10 @@ type Server struct {
 	// which run apart from the slower per-machine configuration pass.
 	fleetRefreshWake chan struct{}
 	configPass       passTimer
-	activeCheck      func(context.Context, string) (bool, error)
+	// rolloutChecked is set once a pass has compared the machines with this
+	// process's release, unlike configPass, which also times a pass that failed.
+	rolloutChecked atomic.Bool
+	activeCheck    func(context.Context, string) (bool, error)
 }
 
 func New(db *sql.DB, p Params, logger *slog.Logger) *Server {
@@ -170,6 +173,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/admin/discovery", s.adminRead(func(w http.ResponseWriter, r *http.Request, _ UserIdentity) {
 		respond(w, http.StatusOK, s.DiscoveryStatus())
 	}))
+	mux.HandleFunc("POST /api/admin/rollout/admit", s.adminMutation("rollout.admit", s.prepareRolloutAdmission))
+	mux.HandleFunc("POST /api/admin/rollout/pause", s.adminMutation("rollout.pause", s.prepareRolloutSwitch("rollout.pause", (*machineconfig.Manager).PauseRollout)))
+	mux.HandleFunc("POST /api/admin/rollout/resume", s.adminMutation("rollout.resume", s.prepareRolloutSwitch("rollout.resume", (*machineconfig.Manager).ResumeRollout)))
 	mux.HandleFunc("DELETE /api/admin/machines/{node_id}", s.adminMutation("machine.remove", s.prepareMachineRemoval))
 	mux.HandleFunc("POST /api/admin/machines/{node_id}/tunnel/rotate", s.adminMutation(tunnelRotateAction, s.prepareTunnelRotation))
 	mux.HandleFunc("POST /api/admin/machines/{node_id}/drain/retry", s.adminMutation("machine.drain.retry", s.prepareDrain(false)))

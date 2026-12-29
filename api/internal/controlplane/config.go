@@ -66,6 +66,7 @@ type Params struct {
 	RuntimeNodeImage              string         `env:"RUNTIME_NODE_IMAGE" optional:"true" descr:"Digest-pinned compatible Node image; empty keeps the bundled image"`
 	RuntimeAppDrainTimeout        time.Duration  `env:"RUNTIME_APP_DRAIN_TIMEOUT" default:"12h" descr:"Node app drain timeout, from zero to 12h"`
 	DrainTimeout                  *time.Duration `env:"DRAIN_TIMEOUT" optional:"true" descr:"Machine drain deadline; defaults to the app drain timeout plus 10m"`
+	MachineRollout                string         `env:"MACHINE_ROLLOUT" default:"automatic" descr:"How machines take a release that drains them: automatic, or staged to wait for an administrator"`
 	AppStopSignals                bool           `env:"APP_STOP_SIGNALS" default:"false" descr:"Render explicit stop signals only after enabling ContainerStopSignals on the host"`
 
 	// Listen serves every route, including internal callbacks. PublicListen
@@ -134,6 +135,9 @@ func OpenDB(ctx context.Context, raw, password string) (*sql.DB, error) {
 func (p *Params) PreValidate() error {
 	if p.Mode != "" && p.Mode != "offchain" && p.Mode != "onchain" {
 		return errors.New("mode must be offchain or onchain")
+	}
+	if p.MachineRollout != "" && p.MachineRollout != "automatic" && p.MachineRollout != "staged" {
+		return errors.New("MachineRollout must be automatic or staged")
 	}
 	if p.networkMode() == "onchain" && (p.OnchainConfigFile == "" || p.OnchainSecretsDir == "" || len(p.OnchainWebhookSecret) < 32 || p.RuntimeNodeImage == "") {
 		return errors.New("onchain mode requires a configuration template, RPC secrets, webhook credential, and pinned Node image")

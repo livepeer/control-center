@@ -17,3 +17,10 @@
 
 !secrets/
 !secrets/*.go
+
+# image-inputs.sh leaves these out of the image's fingerprint, so the build
+# must not see them either.
+**/*_test.go
+**/*.md
+runtime/tests
+runtime/services

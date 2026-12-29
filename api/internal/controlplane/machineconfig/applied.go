@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/livepeer/control-center/runtime/artifact"
+	"github.com/livepeer/control-center/runtime/onchain"
 )
 
 type appliedWorkload struct {
@@ -39,11 +40,39 @@ func readAppliedWorkload(data []byte) (appliedWorkload, error) {
 	return workload, nil
 }
 
+// wait keeps the published workload serving until the machine is admitted to
+// digest.
+func (w appliedWorkload) wait(state *State, digest string) {
+	w.hold(state)
+	if state.WaitingDigest != digest {
+		// An administrator admitted the machine to another workload. A pause
+		// stays: it is for the rollout, whatever the machine waits for.
+		state.AdmittedDigest = ""
+	}
+	state.WaitingDigest = digest
+	// The published bundle can still ask for a drain that has ended.
+	state.HeldDrainRequested = false
+	state.PendingConfigDigest = ""
+	state.RolloutReason = ""
+}
+
 func (w appliedWorkload) hold(state *State) {
 	state.HeldOrchestrator = w.manifest
 	state.HeldOnchain = onchainJSON(w.Onchain)
 	if state.HeldUpgradePlan == "" {
 		state.HeldUpgradePlan = w.upgradePlan
-		state.HeldDrainRequested = w.DrainRequested
+		// Only a host update in progress asks for a drain without a target.
+		// Any other drain is the state's to ask for, and can have ended.
+		state.HeldDrainRequested = w.DrainRequested && w.DrainTarget == ""
 	}
+}
+
+// HeldOnchainGeneration returns the onchain settings that a waiting machine
+// serves, or 0 for a machine that is meant to run the current ones.
+func (s State) HeldOnchainGeneration() int64 {
+	var held onchain.Config
+	if !s.Waiting() || json.Unmarshal([]byte(s.HeldOnchain), &held) != nil {
+		return 0
+	}
+	return held.Generation
 }

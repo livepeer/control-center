@@ -99,6 +99,27 @@ func acceptedHostReceipt(m Desired, software []contract.SoftwareIdentity, cached
 	return ""
 }
 
+// hostInvalidated reports whether the host needs its components verified again:
+// they are missing or changed, or belong to another release than the one last
+// verified there, such as on a disk restored from a backup. The release that
+// the machine should run says nothing here, since a machine can wait for it.
+func hostInvalidated(software []contract.SoftwareIdentity, receiptKey string) bool {
+	verified, _, _ := strings.Cut(receiptKey, "@")
+	return slices.ContainsFunc(software, func(item contract.SoftwareIdentity) bool {
+		if item.Scope != "installed" {
+			return false
+		}
+		switch item.Component {
+		case "host-components-missing", "host-components-repair":
+			return true
+		case "host-components":
+			return verified != "" && item.Version != verified
+		default:
+			return false
+		}
+	})
+}
+
 func upgradeCompletionHash(version string) string {
 	// SUC v0.21.0 hashes the normalized version followed by the service account.
 	return fmt.Sprintf("%x", sha256.Sum224([]byte(strings.ReplaceAll(version, "+", "-")+"system-upgrade")))

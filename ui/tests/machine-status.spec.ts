@@ -206,7 +206,7 @@ for (const admin of [false, true]) test(`${admin ? 'admin' : 'owner'} polls the 
   const state = await setup(page, admin, 'observed', false, false)
   const inspect = runtimeStatusAction(page, admin)
   await expect(inspect).toBeVisible()
-  await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 50)))
+  await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 1000)))
   const initial = state.fleetReads
   expect(state.statusNodes).toEqual([])
   await page.clock.fastForward(5000)
@@ -227,7 +227,7 @@ for (const admin of [false, true]) test(`${admin ? 'administrator' : 'owner'} se
   const state = await setup(page, admin, 'observed', false, false)
   const badge = page.getByRole('row').filter({ hasText: 'worker-status' }).locator('.machine-status')
   await expect(badge).toBeVisible()
-  await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 50)))
+  await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 1000)))
   const refresh = () => page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
 
   state.readiness = readyEvidence(3000)
@@ -261,7 +261,7 @@ for (const admin of [false, true]) test(`${admin ? 'administrator' : 'owner'} se
 for (const admin of [false, true]) test(`${admin ? 'administrator' : 'owner'} sees detailed work readiness change and expire`, async ({ page }) => {
   await page.clock.install()
   const state = await setup(page, admin)
-  await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 50)))
+  await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 1000)))
   const readiness = page.getByRole('region', { name: 'Work readiness', exact: true })
   const title = readiness.getByRole('heading')
   const refresh = async (evidence: ReadinessEvidence) => {

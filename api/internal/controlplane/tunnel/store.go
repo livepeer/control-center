@@ -32,7 +32,7 @@ func (s *Manager) Load(ctx context.Context, node string) (Snapshot, int64, error
 }
 
 func (s *Snapshot) applyRolloutStatus() {
-	if s.ReadyGeneration != s.Generation || s.DrainRequested || s.HeldOrchestrator != "" || s.Lifecycle != "active" {
+	if s.ReadyGeneration != s.Generation || s.DrainRequested || s.HeldOrchestrator != "" && !s.Waiting() || s.Lifecycle != "active" {
 		s.Ready = false
 		if s.Reason == "ready" {
 			s.Reason = "runtime_pending"
@@ -314,7 +314,7 @@ func (s *Manager) Metrics(ctx context.Context) string {
 	err := s.db.QueryRowContext(ctx, `SELECT
  COALESCE(jsonb_agg(s.state->>'verified_at') FILTER (WHERE e.retired_at IS NULL AND s.state->>'ready'='true'
   AND s.rollout->>'lifecycle'='active' AND s.rollout->>'drain_requested' IS DISTINCT FROM 'true'
-  AND COALESCE(s.rollout->>'held_orchestrator','')='' AND s.state->>'ready_generation'=s.rollout->>'generation'
+  AND (COALESCE(s.rollout->>'held_orchestrator','')='' OR COALESCE(s.rollout->>'waiting_digest','')<>'') AND s.state->>'ready_generation'=s.rollout->>'generation'
   AND s.state->>'verified_generation'=s.state->>'source_generation' AND NULLIF(s.state->>'tunnel_id','') IS NOT NULL),'[]'),
  COALESCE(max(EXTRACT(epoch FROM now()-s.next_attempt_at)) FILTER (WHERE s.next_attempt_at<=now()
   AND (s.lease_until IS NULL OR s.lease_until<=now()) AND CASE WHEN e.retired_at IS NOT NULL

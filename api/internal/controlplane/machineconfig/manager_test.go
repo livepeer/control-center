@@ -113,3 +113,24 @@ func TestReconcileEachStopsWhenTheServiceStops(t *testing.T) {
 		t.Fatal("reconciliation continued after shutdown", err, visited)
 	}
 }
+
+// Only a pass in which some machine succeeded says anything about the fleet.
+func TestReconcileEachTellsAPartialPassFromAFailedOne(t *testing.T) {
+	broken := errors.New("broken")
+	for name, tc := range map[string]struct {
+		failing       string
+		failed, whole bool
+	}{"none fail": {"", false, false}, "one fails": {"a", true, false}, "all fail": {"ab", true, true},
+		"all fail, also a retired one": {"abr", true, true}, "a retired one fails": {"r", true, false}} {
+		err := reconcileEach(t.Context(), []Machine{{NodeID: "a"}, {NodeID: "b"}, {NodeID: "r", Terminal: true}}, time.Minute, 1, func(_ context.Context, m Machine) error {
+			if strings.Contains(tc.failing, m.NodeID) {
+				return broken
+			}
+			return nil
+		}, slog.New(slog.DiscardHandler))
+		var partial *PartialError
+		if errors.Is(err, broken) != tc.failed || errors.As(err, &partial) != (tc.failed && !tc.whole) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}

@@ -14,6 +14,13 @@ name: Publish images
 # an image that a deployment may have pinned. A tag is built only when GHCR
 # answers that it does not exist (.github/scripts/image-ref.sh), and callers
 # serialize runs for the same commit.
+#
+# The machine images (runtime, connector and node) are also tagged with a digest
+# of their inputs. A commit that changes none of them tags the earlier image
+# instead of building another, because machines drain and restart when these
+# images change. Their revision label then names the commit that built them, and
+# their inputs label the digest. Two commits that publish the same inputs at the
+# same time can still build an image each; that only costs a drain.
 
 on:
   workflow_call:
@@ -80,7 +87,16 @@ jobs:
           GHCR_TOKEN: ${{ github.token }}
           GHCR_SCOPE: pull,push
         run: |
-          image=$(.github/scripts/image-ref.sh "$NAME" "$COMMIT")
+          if [[ $NAME == runtime ]]; then
+            inputs=$(.github/scripts/image-inputs.sh runtime)
+            image=$(.github/scripts/reuse-image.sh runtime "$COMMIT" "inputs-$inputs")
+            {
+              echo "inputs_tag=$REGISTRY/controlcenter-runtime:inputs-$inputs"
+              echo "inputs_label=io.livepeer.image.inputs=$inputs"
+            } >> "$GITHUB_OUTPUT"
+          else
+            image=$(.github/scripts/image-ref.sh "$NAME" "$COMMIT")
+          fi
           echo "image=$image" >> "$GITHUB_OUTPUT"
       - name: Build and push
         if: steps.existing.outputs.image == ''
@@ -94,13 +110,16 @@ jobs:
           # One plain manifest per tag, which deployment verification expects.
           provenance: false
           sbom: false
-          tags: ${{ env.REGISTRY }}/controlcenter-${{ matrix.image.name }}:sha-${{ env.COMMIT }}
+          tags: |
+            ${{ env.REGISTRY }}/controlcenter-${{ matrix.image.name }}:sha-${{ env.COMMIT }}
+            ${{ steps.existing.outputs.inputs_tag }}
           build-args: |
             VERSION=${{ env.COMMIT }}
             COMMIT=${{ env.COMMIT }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ env.COMMIT }}
+            ${{ steps.existing.outputs.inputs_label }}
           cache-from: type=gha,scope=docker-${{ matrix.image.name }}-amd64
       - name: Resolve API and Runtime pair
         if: matrix.image.name == 'runtime'
@@ -179,13 +198,20 @@ jobs:
             exit 1
           fi
           upstream=$(python3 tools/upgrade-node.py --resolve-upstream)
-          connector=$(GHCR_SCOPE=pull,push .github/scripts/image-ref.sh connector "$COMMIT")
-          node=$(GHCR_SCOPE=pull,push .github/scripts/image-ref.sh node "$COMMIT")
+          connector_inputs=$(.github/scripts/image-inputs.sh connector "$runtime")
+          # The labels name the Node release, so they count as inputs.
+          node_inputs=$(.github/scripts/image-inputs.sh node "$runtime" "$(jq -er .version <<<"$upstream")" \
+            "$(jq -er .commit <<<"$upstream")" "$(jq -er .image <<<"$upstream")")
+          export GHCR_SCOPE=pull,push
+          connector=$(.github/scripts/reuse-image.sh connector "$COMMIT" "inputs-$connector_inputs")
+          node=$(.github/scripts/reuse-image.sh node "$COMMIT" "inputs-$node_inputs")
           jq -r '"node_version=\(.version)", "node_commit=\(.commit)", "node_image=\(.image)"' <<<"$upstream" >> "$GITHUB_OUTPUT"
           {
             echo "runtime=$runtime"
             echo "connector=$connector"
             echo "node=$node"
+            echo "connector_inputs=$connector_inputs"
+            echo "node_inputs=$node_inputs"
           } >> "$GITHUB_OUTPUT"
       - name: Build and push connector
         if: steps.inputs.outputs.connector == ''
@@ -197,13 +223,16 @@ jobs:
           push: true
           provenance: false
           sbom: false
-          tags: ${{ env.REGISTRY }}/controlcenter-connector:sha-${{ env.COMMIT }}
+          tags: |
+            ${{ env.REGISTRY }}/controlcenter-connector:sha-${{ env.COMMIT }}
+            ${{ env.REGISTRY }}/controlcenter-connector:inputs-${{ steps.inputs.outputs.connector_inputs }}
           build-args: |
             RUNTIME_IMAGE=${{ steps.inputs.outputs.runtime }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ env.COMMIT }}
             io.livepeer.runtime.image=${{ steps.inputs.outputs.runtime }}
+            io.livepeer.image.inputs=${{ steps.inputs.outputs.connector_inputs }}
       # The node image is verified before it is pushed, so it is built locally.
       - name: Build node
         if: steps.inputs.outputs.node == ''
@@ -226,12 +255,14 @@ jobs:
             io.livepeer.node.commit=${{ steps.inputs.outputs.node_commit }}
             io.livepeer.node.image=${{ steps.inputs.outputs.node_image }}
             io.livepeer.runtime.image=${{ steps.inputs.outputs.runtime }}
+            io.livepeer.image.inputs=${{ steps.inputs.outputs.node_inputs }}
       - name: Verify and push node
         if: steps.inputs.outputs.node == ''
         env:
           RUNTIME: ${{ steps.inputs.outputs.runtime }}
           NODE_VERSION: ${{ steps.inputs.outputs.node_version }}
           NODE_COMMIT: ${{ steps.inputs.outputs.node_commit }}
+          NODE_INPUTS: ${{ steps.inputs.outputs.node_inputs }}
         run: |
           node=$REGISTRY/controlcenter-node:sha-$COMMIT
           docker image inspect "$node" | jq -e '.[0] | .Os == "linux" and .Architecture == "amd64"
@@ -259,6 +290,8 @@ jobs:
             exit 1
           fi
           docker push "$node"
+          docker tag "$node" "$REGISTRY/controlcenter-node:inputs-$NODE_INPUTS"
+          docker push "$REGISTRY/controlcenter-node:inputs-$NODE_INPUTS"
 
   release:
     name: Record release
@@ -307,6 +340,21 @@ jobs:
               exit 1
             fi
           done
+          # A reused image names an earlier commit, so its inputs must be these.
+          same_inputs() { # NAME LABELS VALUE...
+            local expected actual
+            expected=$(.github/scripts/image-inputs.sh "$1" "${@:3}")
+            actual=$(jq -r '."io.livepeer.image.inputs"' <<<"$2")
+            if [[ $actual != "$expected" ]]; then
+              echo "::error::The $1 image was built from other inputs than this commit has."
+              exit 1
+            fi
+          }
+          runtime_labels=$(labels "$runtime")
+          same_inputs runtime "$runtime_labels"
+          same_inputs connector "$connector_labels" "$runtime"
+          same_inputs node "$node_labels" "$runtime" "$(jq -r '."io.livepeer.node.version"' <<<"$node_labels")" \
+            "$(jq -r '."io.livepeer.node.commit"' <<<"$node_labels")" "$(jq -r '."io.livepeer.node.image"' <<<"$node_labels")"
           jq -n --arg commit "$COMMIT" --arg run "$RUN_URL" --argjson images "$images" --argjson node "$node_labels" '{
             commit: $commit, run: $run, images: $images,
             node: {version: $node."io.livepeer.node.version", commit: $node."io.livepeer.node.commit",

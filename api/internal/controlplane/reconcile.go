@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/livepeer/control-center/api/internal/controlplane/machineapps"
+	"github.com/livepeer/control-center/api/internal/controlplane/machineconfig"
 )
 
 func (s *Server) Reconcile(ctx context.Context) {
@@ -20,6 +21,10 @@ func (s *Server) Reconcile(ctx context.Context) {
 			started := time.Now()
 			err = s.configs.Reconcile(ctx)
 			s.configPass.record(started, time.Now())
+			var partial *machineconfig.PartialError
+			if err == nil || errors.As(err, &partial) {
+				s.rolloutChecked.Store(true)
+			}
 			// Removals finished during the pass leave fleet membership now.
 			s.requestFleetRefresh()
 		}
