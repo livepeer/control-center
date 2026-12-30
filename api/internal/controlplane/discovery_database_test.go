@@ -131,9 +131,7 @@ func TestFleetLocalBearerSigningAPIAndRotation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.CloseDiscovery()
-	if request(t, s, "GET", "/discovery", "", nil).Body.String() != "[]\n" {
-		t.Fatal("restart reused cache")
-	}
+	requireStatus(t, request(t, s, "GET", "/discovery", "", nil), 503) // A restart does not reuse the cache.
 }
 
 func TestFleetConfigurationAndPublicDisabledRoute(t *testing.T) {

@@ -91,6 +91,7 @@ func (f *Manager) Reconcile(ctx context.Context) error {
 		return ctx.Err()
 	}
 	f.mu.Lock()
+	f.polled() // Record it before new machines join, even if nobody has asked.
 	f.transport.install(authorizations)
 	urls := make([]*url.URL, 0, len(next))
 	for _, source := range next {
