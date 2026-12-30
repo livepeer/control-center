@@ -288,7 +288,10 @@ func TestFleetLogsOversizedInventoryWhenItStarts(t *testing.T) {
 		padding.Store(size)
 		f.collector.Refresh(t.Context(), false)
 		for range 3 {
-			fleetBody(f)
+			// Cloudflare asks for gzip, and the limit applies to the uncompressed size.
+			r := httptest.NewRequest(http.MethodGet, "/discovery", nil)
+			r.Header.Set("Accept-Encoding", "gzip")
+			f.ServeHTTP(httptest.NewRecorder(), r)
 		}
 	}
 	for _, step := range []struct {
@@ -318,6 +321,21 @@ func TestFleetCompression(t *testing.T) {
 	reconcileFleet(t, f)
 	f.collector.Refresh(t.Context(), false)
 	want := fleetBody(f)
+	// Requests share one encoding of the whole inventory until it changes.
+	encoded := func() (*byte, *byte) {
+		published, _, _ := f.published()
+		plain, _ := published.whole.plain()
+		gzipped, _ := published.whole.gzipped()
+		return &plain[0], &gzipped[0]
+	}
+	plain, gzipped := encoded()
+	if p, g := encoded(); p != plain || g != gzipped {
+		t.Error("the same inventory was encoded again")
+	}
+	f.collector.Refresh(t.Context(), false)
+	if p, g := encoded(); p == plain || g == gzipped {
+		t.Error("a new poll kept the old encoding")
+	}
 	for _, target := range []string{"/discovery", "/discovery?app=test"} {
 		for _, tc := range []struct {
 			accept  string
@@ -349,56 +367,104 @@ func TestFleetCompression(t *testing.T) {
 	}
 }
 
-func TestFleetPartsWaitForTheFirstPoll(t *testing.T) {
+func TestFleetPartsWaitForAMachineToAnswer(t *testing.T) {
 	one, two := testSource("one", "https://source-one.example"), testSource("two", "https://source-two.example")
 	two.ServiceURL = "https://other.example"
+	three := testSource("three", "https://source-three.example")
+	three.ServiceURL = "https://three.example"
 	b := &simulatedDiscoveryBackend{sources: []Source{one, two}}
 	f, _ := testFleet(t, b)
+	inventory := func(source Source) string {
+		return strings.ReplaceAll(discoveryTestInventory, "https://orch.example", source.ServiceURL)
+	}
+	var offline atomic.Bool
 	arrived, release := make(chan struct{}, 1), make(chan struct{})
 	f.transport.base = discoveryRoundTripFunc(func(r *http.Request) (*http.Response, error) {
-		if r.URL.String() != one.URL {
-			arrived <- struct{}{}
-			<-release
-			return nil, errors.New("offline")
+		body := inventory(one)
+		switch r.URL.String() {
+		case two.URL:
+			if arrived != nil {
+				arrived <- struct{}{}
+				<-release
+			}
+			if offline.Load() {
+				return nil, errors.New("offline")
+			}
+			body = inventory(two)
+		case three.URL:
+			body = inventory(three)
 		}
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(discoveryTestInventory))}, nil
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
 	})
-	status := func(serve http.HandlerFunc, target string) int {
-		w := httptest.NewRecorder()
-		serve(w, httptest.NewRequest(http.MethodGet, target, nil))
-		return w.Code
-	}
-	check := func(state string, want int) {
+	// Each want lists the machines in the sources and those that answer 503.
+	check := func(state string, listed, waiting []Source) {
 		t.Helper()
-		if code := status(f.ServeSources, "/discovery/sources"); code != want {
-			t.Errorf("%s: sources answered %d, want %d", state, code, want)
+		w := httptest.NewRecorder()
+		f.ServeSources(w, httptest.NewRequest(http.MethodGet, "/discovery/sources", nil))
+		want := http.StatusOK
+		if listed == nil {
+			want = http.StatusServiceUnavailable
 		}
-		for _, address := range []string{one.ServiceURL, two.ServiceURL} {
-			if code := status(f.ServeHTTP, "/discovery?address="+address); code != want {
-				t.Errorf("%s: %s answered %d, want %d", state, address, code, want)
+		if w.Code != want {
+			t.Errorf("%s: sources answered %d %s, want %d", state, w.Code, w.Body, want)
+		}
+		for _, source := range []Source{one, two, three} {
+			address := url.QueryEscape(source.ServiceURL)
+			inList := slices.ContainsFunc(listed, func(s Source) bool { return s.NodeID == source.NodeID })
+			if strings.Count(w.Body.String(), "?address="+address+`"`) != map[bool]int{true: 1}[inList] {
+				t.Errorf("%s: sources %s, want machine %s listed: %v", state, w.Body, source.NodeID, inList)
+			}
+			w := httptest.NewRecorder()
+			f.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/discovery?address="+address, nil))
+			want, body := http.StatusOK, "[]\n"
+			if slices.ContainsFunc(waiting, func(s Source) bool { return s.NodeID == source.NodeID }) {
+				want, body = http.StatusServiceUnavailable, "the machine has not been polled yet\n"
+			} else if inList {
+				body = inventory(source)[strings.Index(inventory(source), `,{"address"`):]
+				body = "[" + body[1:] + "\n"
+			}
+			if w.Code != want || w.Body.String() != body {
+				t.Errorf("%s: machine %s answered %d %s, want %d %s", state, source.NodeID, w.Code, w.Body, want, body)
 			}
 		}
-		if code := status(f.ServeHTTP, "/discovery"); code != 200 {
-			t.Errorf("%s: whole inventory answered %d", state, code)
+		w = httptest.NewRecorder()
+		f.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/discovery", nil))
+		if w.Code != http.StatusOK {
+			t.Errorf("%s: whole inventory answered %d", state, w.Code)
 		}
 	}
-	check("before the machines are known", 503)
+	check("before the machines are known", nil, []Source{one, two, three})
 	reconcileFleet(t, f)
-	check("before the first poll", 503)
+	check("before the first poll", []Source{one, two}, []Source{one, two})
 	done := make(chan struct{})
 	go func() { f.collector.Refresh(t.Context(), false); close(done) }()
 	<-arrived
-	for len(f.collector.Snapshots()) == 0 {
-		time.Sleep(time.Millisecond)
+	for deadline := time.Now().Add(10 * time.Second); len(f.collector.Snapshots()) == 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the first machine was not read")
+		}
 	}
-	check("with one machine unread", 503)
+	check("with one machine unread", []Source{one, two}, []Source{two})
+	offline.Store(true)
 	close(release)
 	<-done
-	// A machine that is offline from the start must not hold back the others.
-	check("after the first poll", 200)
-	b.sources = append(b.sources, testSource("three", "https://source-three.example"))
+	arrived = nil
+	check("after a failed first poll", []Source{one, two}, []Source{two})
+	for range f.collector.MaxFailures - 1 {
+		f.collector.Refresh(t.Context(), false)
+	}
+	check("at the failure limit", []Source{one}, nil)
+	offline.Store(false)
+	f.collector.Refresh(t.Context(), false)
+	check("after recovery", []Source{one, two}, nil)
+	b.sources = append(b.sources, three)
 	reconcileFleet(t, f)
-	check("with a new machine", 200)
+	check("with a new machine", []Source{one, two, three}, []Source{three})
+	f.collector.Refresh(t.Context(), false)
+	check("with the new machine read", []Source{one, two, three}, nil)
+	b.sources = []Source{one, {NodeID: "two", URL: two.URL, ServiceURL: two.ServiceURL, AuthMode: AuthBearer, Lifecycle: "active", Blocked: true, Generation: 1, VerifiedGeneration: 1}}
+	reconcileFleet(t, f)
+	check("after removing two machines", []Source{one}, nil)
 }
 
 func TestFleetWithoutMachinesHasNoParts(t *testing.T) {

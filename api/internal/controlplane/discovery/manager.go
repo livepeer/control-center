@@ -36,7 +36,6 @@ type Manager struct {
 	selected            []Source
 	configured          []Source
 	publication         publication
-	polled              bool // Every selected machine has been polled since the start.
 	oversized           atomic.Bool
 	reconciledAt        time.Time
 	reconcileFailed     bool
@@ -278,6 +277,10 @@ func filterRunners(entries []shared.Entry[publishedRunner], apps []string, gpu *
 	return result
 }
 
+func matchesAddress(addresses []string, address string) bool {
+	return slices.ContainsFunc(addresses, func(wanted string) bool { return strings.EqualFold(wanted, address) })
+}
+
 // filterAddresses keeps the entries of the machines at any of the addresses.
 func filterAddresses(entries []shared.Entry[publishedRunner], addresses []string) []shared.Entry[publishedRunner] {
 	if len(addresses) == 0 {
@@ -285,7 +288,7 @@ func filterAddresses(entries []shared.Entry[publishedRunner], addresses []string
 	}
 	result := make([]shared.Entry[publishedRunner], 0, 1)
 	for _, entry := range entries {
-		if slices.ContainsFunc(addresses, func(address string) bool { return strings.EqualFold(address, entry.Address) }) {
+		if matchesAddress(addresses, entry.Address) {
 			result = append(result, entry)
 		}
 	}
@@ -333,19 +336,29 @@ func acceptsGzip(r *http.Request) bool {
 	return false
 }
 
-// published returns the current inventory. Its second result is false until
-// every selected machine has been polled since the start: machines may then be
-// missing that readers still have in their own caches.
-func (f *Manager) published() (publication, bool) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if !f.polled && !f.reconciledAt.IsZero() {
-		f.polled = !slices.ContainsFunc(f.sourceStates(), func(s SourceStatus) bool { return s.State == "uninitialized" && s.Failures == 0 })
+// unread returns the public addresses of the selected machines that have not
+// answered since they were selected, up to the failure limit. Readers may still
+// have such a machine's runners from before a restart. Caller holds f.mu.
+func (f *Manager) unread() []string {
+	addresses := []string{}
+	for i, state := range f.sourceStates() {
+		source := f.selected[i]
+		if state.State == "uninitialized" && state.Failures < f.collector.MaxFailures && publicAddress(source, source.ServiceURL) {
+			addresses = append(addresses, source.ServiceURL)
+		}
 	}
-	return f.currentPublication(), f.polled
+	return addresses
 }
 
-const notPolled = "discovery is still polling the machines after a restart"
+// published returns the current inventory and the unread machines. It reports
+// false until the machines are known.
+func (f *Manager) published() (publication, []string, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	// A machine that answers in between must be in at least one of the two.
+	unread := f.unread()
+	return f.currentPublication(), unread, !f.reconciledAt.IsZero()
+}
 
 func (f *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	query, err := url.ParseQuery(r.URL.RawQuery)
@@ -353,10 +366,11 @@ func (f *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid discovery query", http.StatusBadRequest)
 		return
 	}
-	published, polled := f.published()
+	published, unread, known := f.published()
 	addresses, orchestrators, apps := query["address"], query["orchestrator"], query["app"]
-	if len(addresses) > 0 && !polled {
-		http.Error(w, notPolled, http.StatusServiceUnavailable)
+	// Node keeps a machine's runners on an error, but clears them on an empty answer.
+	if len(addresses) > 0 && (!known || slices.ContainsFunc(unread, func(address string) bool { return matchesAddress(addresses, address) })) {
+		http.Error(w, "the machine has not been polled yet", http.StatusServiceUnavailable)
 		return
 	}
 	// The signer and Node's own discovery match GPU names the same way.
@@ -372,12 +386,11 @@ func (f *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	body, err := inventory.plain()
 	size := len(body)
 	w.Header().Add("Vary", "Accept-Encoding")
-	if err == nil && acceptsGzip(r) {
-		w.Header().Set("Content-Encoding", "gzip")
+	gzipped := acceptsGzip(r)
+	if err == nil && gzipped {
 		body, err = inventory.gzipped()
 	}
 	if err != nil {
-		w.Header().Del("Content-Encoding")
 		http.Error(w, "cannot encode discovery inventory", http.StatusInternalServerError)
 		return
 	}
@@ -391,25 +404,32 @@ func (f *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.logger.WarnContext(r.Context(), "fleet discovery response exceeds client size limit", "response_bytes", size, "max_bytes", shared.MaxBody)
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if gzipped {
+		w.Header().Set("Content-Encoding", "gzip")
+	}
 	_, _ = w.Write(body)
 }
 
-// ServeSources lists a discovery URL for each published machine, in the format
-// of a Node signer's orchestrator webhook. A signer that polls them reads the
-// whole inventory in parts, each as small as the machine's own inventory.
+// ServeSources lists a discovery URL for each published or unread machine, in
+// the format of a Node signer's orchestrator webhook. A signer that polls them
+// reads the whole inventory in parts, each no larger than the machine's own.
 func (f *Manager) ServeSources(w http.ResponseWriter, _ *http.Request) {
-	published, polled := f.published()
-	if !polled {
+	published, addresses, known := f.published()
+	if !known {
 		// Signers keep their list on an error, but clear it on an empty one.
-		http.Error(w, notPolled, http.StatusServiceUnavailable)
+		http.Error(w, "the machines are not known yet", http.StatusServiceUnavailable)
 		return
 	}
+	for _, entry := range published.entries {
+		addresses = append(addresses, entry.Address)
+	}
+	slices.Sort(addresses)
 	type source struct {
 		Address string `json:"address"`
 	}
-	sources := make([]source, 0, len(published.entries))
-	for _, entry := range published.entries {
-		sources = append(sources, source{f.publicURL + "?address=" + url.QueryEscape(entry.Address)})
+	sources := make([]source, 0, len(addresses))
+	for _, address := range slices.Compact(addresses) {
+		sources = append(sources, source{f.publicURL + "?address=" + url.QueryEscape(address)})
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(sources)
