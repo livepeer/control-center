@@ -444,7 +444,8 @@ func TestFleetPartsWaitForAMachineToAnswer(t *testing.T) {
 	done := make(chan struct{})
 	go func() { f.collector.Refresh(t.Context(), false); close(done) }()
 	<-arrived
-	for deadline := time.Now().Add(10 * time.Second); len(f.collector.Snapshots()) == 0; time.Sleep(time.Millisecond) {
+	readOne := func(s shared.Snapshot[runner]) bool { return s.URL == one.URL }
+	for deadline := time.Now().Add(10 * time.Second); !slices.ContainsFunc(f.collector.Snapshots(), readOne); time.Sleep(time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("the first machine was not read")
 		}
