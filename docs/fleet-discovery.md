@@ -6,7 +6,7 @@ Control Center polls enrolled machines through their protected routes and publis
 
 1. Run [end-to-end tests](development.md#end-to-end-tests).
 2. Share the [Ed25519 signing configuration](discovery-auth.md#configure-the-signing-key) and source database across API replicas.
-3. Set `CloudflareIngressApproved = true` and `DiscoveryEnabled = true`, expose read-only `GET /discovery` via HTTPS proxy, and restrict the API origin. Add `DiscoveryGrants` only for explicit private destinations.
+3. Set `CloudflareIngressApproved = true` and `DiscoveryEnabled = true`, expose read-only `GET /discovery` and `GET /discovery/sources` via HTTPS proxy, and restrict the API origin. Add `DiscoveryGrants` only for explicit private destinations.
 
 The aggregate is public. Each machine's `/discovery` requires a machine-bound bearer token. Public app hosts and direct origins deny discovery and management paths.
 
@@ -18,7 +18,27 @@ Use `GET /discovery?app=example` to return runners whose app name matches regard
 
 Use `GET /discovery?gpu=H100` to return runners with a matching GPU name. It matches as Node's [GPU filters](https://github.com/livepeer/node/blob/main/docs/http-api.md#gpu-filters) do: `H100` and `h100 80gb` match `NVIDIA H100 80GB HBM3`, and `L4` does not match `NVIDIA L40S`. Repeat `gpu` to match any supplied name. An empty value matches runners without a GPU name.
 
+Use `GET /discovery?address=https://api.example` to return the runners of one machine. Matching ignores case. Repeat `address` to match any supplied address.
+
 Combine filters to apply all of them. The response omits orchestrators with no matching runners. [GPU apps](app-registry.md#gpu-apps) says which runners name a GPU.
+
+## Read the inventory from Node
+
+Node refuses a discovery response that is over 3 MiB when uncompressed, and standalone discovery waits only 3 seconds for it. The whole inventory of a large fleet exceeds that size. Choose what the reader polls:
+
+| Reader | Configuration |
+| --- | --- |
+| Signer that needs every app | Write `<PublicAPIURL>/discovery/sources` to the file that `OrchestratorWebhookFile` names. This [webhook](https://github.com/livepeer/node/blob/main/docs/signer.md#orchestrator-discovery-webhook) replaces `Orchestrators`. |
+| Signer or standalone discovery that needs some apps or orchestrators | Add a filtered URL to `Orchestrators` or `Nodes`, for example `<PublicAPIURL>/discovery?app=example`. |
+| Standalone discovery that needs every app | Add a URL to `Nodes` for each orchestrator, `<PublicAPIURL>/discovery?orchestrator=0x…`, and update the list as orchestrators join. |
+
+All three need Node v1.0.11 or later.
+
+`GET /discovery/sources` returns `[{"address":"<PublicAPIURL>/discovery?address=…"}]`, with an entry for each machine that publishes runners. A signer reads the list again every `OrchestratorWebhookRefreshInterval` (default `5m`), so it finds new machines and drops removed ones.
+
+After an API restart, `GET /discovery/sources` and requests with `address` return `503` until Control Center has polled every machine once. Node keeps what it has on an error, but an empty list would clear it. Other requests return the runners collected so far.
+
+Responses are compressed with gzip for clients that accept it, as Node does.
 
 ## Source selection and polling
 
@@ -36,7 +56,7 @@ Control Center ignores peer metadata and never polls its own discovery endpoint.
 
 Node decodes envelopes, identities, and timestamps, then merges complete runner records with extensions, exact JSON numbers, and original observation times. The newest record wins, with deterministic source ordering on ties. The aggregate omits protected hostnames and peer metadata, blocks records from unexpected owners, and filters unsafe runner URLs individually. Fix public routes in Node's `ServiceURL`, `ProxyURLTemplate`, or proxy registration. The aggregate leaves published records unchanged.
 
-Admins inspect `GET /api/admin/discovery` for selection freshness, source lifecycle/generation, collection state (`uninitialized`, `healthy`, `retained`, `evicted`), last success, failures, cached records, bounded transport outcomes, signer availability, and blocked publication. Collection turns stale after `2 × DiscoveryRefreshInterval` and selection after `2 × ConfigReconcileInterval` without eviction. Fleet responses over Node's shared body limit log a warning without truncation and may be rejected by consumers.
+Admins inspect `GET /api/admin/discovery` for selection freshness, source lifecycle/generation, collection state (`uninitialized`, `healthy`, `retained`, `evicted`), last success, failures, cached records, bounded transport outcomes, signer availability, and blocked publication. Collection turns stale after `2 × DiscoveryRefreshInterval` and selection after `2 × ConfigReconcileInterval` without eviction. Fleet responses over Node's shared body limit are not truncated, but [Node refuses them](#read-the-inventory-from-node). The API logs a warning when the whole inventory grows past the limit, and for each filtered response over it.
 
 Status correlates with assignment, bundle, and registration reports, while applied deployments and external reachability need separate checks. Status and logs omit credentials and source URLs, and metric labels omit session and credential identities.
 

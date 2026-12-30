@@ -169,7 +169,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/admin/administrators", s.adminMutation("administrator.grant", s.prepareGrant))
 	mux.HandleFunc("DELETE /api/admin/administrators/{grant_id}", s.adminMutation("administrator.revoke", s.prepareRevoke))
 	mux.HandleFunc("GET /api/admin/machines", s.adminRead(s.fleetMachines))
-	mux.HandleFunc("GET /discovery", s.discoveryHTTP)
+	mux.HandleFunc("GET /discovery", s.discoveryHTTP((*fleet.Manager).ServeHTTP))
+	mux.HandleFunc("GET /discovery/sources", s.discoveryHTTP((*fleet.Manager).ServeSources))
 	mux.HandleFunc("GET /api/admin/discovery", s.adminRead(func(w http.ResponseWriter, r *http.Request, _ UserIdentity) {
 		respond(w, http.StatusOK, s.DiscoveryStatus())
 	}))

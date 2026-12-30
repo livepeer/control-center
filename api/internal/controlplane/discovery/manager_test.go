@@ -2,6 +2,7 @@ package discovery
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -12,6 +13,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -48,7 +50,7 @@ func testSource(id, endpoint string) Source {
 func testFleet(t *testing.T, b *simulatedDiscoveryBackend, servers ...*httptest.Server) (*Manager, *bytes.Buffer) {
 	t.Helper()
 	var logs bytes.Buffer
-	f, err := New(Config{RefreshInterval: 5 * time.Minute, ReconcileInterval: time.Minute, MaxFailedRefreshes: 6, Grants: []string{"127.0.0.1", "::1"}}, Dependencies{Store: b, SignToken: func(source Source) (string, error) { return "test-bearer-" + source.NodeID, nil }, Logger: slog.New(slog.NewTextHandler(&logs, nil))})
+	f, err := New(Config{RefreshInterval: 5 * time.Minute, ReconcileInterval: time.Minute, MaxFailedRefreshes: 6, Grants: []string{"127.0.0.1", "::1"}, OwnURL: "https://aggregate.example/base/"}, Dependencies{Store: b, SignToken: func(source Source) (string, error) { return "test-bearer-" + source.NodeID, nil }, Logger: slog.New(slog.NewTextHandler(&logs, nil))})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,6 +182,12 @@ func TestFleetFiltersByOrchestratorAndApp(t *testing.T) {
 		{"app=test&orchestrator=" + strings.ToUpper(first), testGroup},
 		{"app=test&orchestrator=" + second, ""},
 		{"orchestrator=" + second + "&orchestrator=" + strings.ToUpper(first) + "&orchestrator=" + first, firstGroup + "," + secondGroup},
+		{"address=" + url.QueryEscape(one.ServiceURL), firstGroup},
+		{"address=" + strings.ToUpper(two.ServiceURL) + "&address=" + one.ServiceURL, firstGroup + "," + secondGroup},
+		{"address=" + one.ServiceURL + "&app=test", testGroup},
+		{"address=" + one.ServiceURL + "&orchestrator=" + second, ""},
+		{"address=https://missing.example", ""},
+		{"address=", ""},
 		{"", firstGroup + "," + secondGroup},
 	} {
 		w := httptest.NewRecorder()
@@ -187,6 +195,219 @@ func TestFleetFiltersByOrchestratorAndApp(t *testing.T) {
 		if want := "[" + tc.groups + "]\n"; w.Code != http.StatusOK || w.Body.String() != want {
 			t.Errorf("query %q: got %d %s, want 200 %s", tc.query, w.Code, w.Body.String(), want)
 		}
+	}
+}
+
+// discoveryResponses answers an HTTP client from the manager, without a network.
+func discoveryResponses(f *Manager) discoveryRoundTripFunc {
+	return func(r *http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		if r.URL.Path == "/base/discovery/sources" {
+			f.ServeSources(w, r)
+		} else {
+			f.ServeHTTP(w, r)
+		}
+		return w.Result(), nil
+	}
+}
+
+// oversizedFleet publishes machines whose inventories fit Node's limit alone,
+// and exceed it together.
+func oversizedFleet(t *testing.T) (*Manager, *atomic.Int64, *bytes.Buffer) {
+	t.Helper()
+	b := &simulatedDiscoveryBackend{}
+	for i := range 4 {
+		source := testSource(fmt.Sprint(i), fmt.Sprintf("https://source-%d.example", i))
+		source.ServiceURL = fmt.Sprintf("https://orch-%d.example/a+b", i)
+		b.sources = append(b.sources, source)
+	}
+	f, logs := testFleet(t, b)
+	var padding atomic.Int64
+	padding.Store(1 << 20)
+	f.transport.base = discoveryRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		address := strings.Replace("https://"+r.URL.Host, "source", "orch", 1) + "/a+b"
+		record := strings.Replace(discoveryTestRecord, "https://orch.example", address, 1)
+		record = strings.Replace(record, `"extension":`, `"padding":"`+strings.Repeat("x", int(padding.Load()))+`","extension":`, 1)
+		body := fmt.Sprintf(`[{"address":%q,"runners":[%s]}]`, address, record)
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	reconcileFleet(t, f)
+	f.collector.Refresh(t.Context(), false)
+	return f, &padding, logs
+}
+
+func TestFleetReadInParts(t *testing.T) {
+	f, _, _ := oversizedFleet(t)
+	client := &http.Client{Transport: discoveryResponses(f)}
+	// A signer reads the list of sources as its webhook, then polls each source.
+	response, err := client.Get("https://aggregate.example/base/discovery/sources")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	var listed []struct{ Address string }
+	if err := json.NewDecoder(response.Body).Decode(&listed); err != nil || response.StatusCode != 200 || response.Header.Get("Content-Type") != "application/json" {
+		t.Fatal("sources unavailable", response.Status, err)
+	}
+	read := func(endpoints ...string) (runners int) {
+		collector := shared.Collector[runner]{Client: client, MaxFailures: 1, Logger: slog.New(slog.DiscardHandler)}
+		defer collector.Close()
+		var sources []*url.URL
+		for _, endpoint := range endpoints {
+			u, err := url.Parse(endpoint)
+			if err != nil || shared.ValidateEndpointURL(u) != nil {
+				t.Fatal("Node refuses the source", endpoint)
+			}
+			sources = append(sources, u)
+		}
+		collector.SetSources(sources)
+		collector.Refresh(t.Context(), false)
+		for _, snapshot := range collector.Snapshots() {
+			for _, entry := range snapshot.Entries {
+				runners += len(entry.Runners)
+			}
+		}
+		return runners
+	}
+	if n := read("https://aggregate.example/base/discovery"); n != 0 {
+		t.Fatal("the whole inventory fits the limit, so this test proves nothing", n)
+	}
+	var endpoints []string
+	for _, source := range listed {
+		endpoints = append(endpoints, source.Address)
+	}
+	if n := read(endpoints...); n != 4 || len(endpoints) != 4 {
+		t.Fatal("inventory incomplete when read in parts", n, endpoints)
+	}
+}
+
+func TestFleetLogsOversizedInventoryWhenItStarts(t *testing.T) {
+	f, padding, logs := oversizedFleet(t)
+	warnings := func() int { return strings.Count(logs.String(), "exceeds client size limit") }
+	resize := func(size int64) {
+		padding.Store(size)
+		f.collector.Refresh(t.Context(), false)
+		for range 3 {
+			fleetBody(f)
+		}
+	}
+	for _, step := range []struct {
+		size int64
+		want int
+	}{{1 << 20, 1}, {1<<20 + 1, 1}, {1, 1}, {1 << 20, 2}} {
+		resize(step.size)
+		if n := warnings(); n != step.want {
+			t.Fatalf("%d warnings after padding %d, want %d", n, step.size, step.want)
+		}
+	}
+	// A filter that still selects too much is the reader's to narrow.
+	for want := 3; want < 5; want++ {
+		f.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/discovery?app=test", nil))
+		if n := warnings(); n != want {
+			t.Fatalf("%d warnings after a filtered request, want %d", n, want)
+		}
+	}
+}
+
+func TestFleetCompression(t *testing.T) {
+	source := testSource("one", "https://source.example")
+	f, _ := testFleet(t, &simulatedDiscoveryBackend{sources: []Source{source}})
+	f.transport.base = discoveryRoundTripFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(discoveryTestInventory))}, nil
+	})
+	reconcileFleet(t, f)
+	f.collector.Refresh(t.Context(), false)
+	want := fleetBody(f)
+	for _, target := range []string{"/discovery", "/discovery?app=test"} {
+		for _, tc := range []struct {
+			accept  string
+			gzipped bool
+		}{
+			{"", false}, {"identity", false}, {"br, zstd", false}, {"gzip;q=0", false}, {"br, GZIP; Q=0.000", false}, {"xgzip", false},
+			{"gzip", true}, {"br, gzip", true}, {"gzip, br", true}, {"deflate, GZip;q=0.5", true}, {"gzip;q=1.0", true},
+		} {
+			r := httptest.NewRequest(http.MethodGet, target, nil)
+			r.Header.Set("Accept-Encoding", tc.accept)
+			w := httptest.NewRecorder()
+			f.ServeHTTP(w, r)
+			body := w.Body.String()
+			if tc.gzipped {
+				reader, err := gzip.NewReader(w.Body)
+				if err != nil {
+					t.Fatalf("%s with %q: %v", target, tc.accept, err)
+				}
+				plain, err := io.ReadAll(reader)
+				if err != nil {
+					t.Fatalf("%s with %q: %v", target, tc.accept, err)
+				}
+				body = string(plain)
+			}
+			if encoded := w.Header().Get("Content-Encoding") == "gzip"; encoded != tc.gzipped || body != want || w.Header().Get("Vary") != "Accept-Encoding" || w.Header().Get("Content-Type") != "application/json" {
+				t.Errorf("%s with %q: %v %s", target, tc.accept, w.Header(), body)
+			}
+		}
+	}
+}
+
+func TestFleetPartsWaitForTheFirstPoll(t *testing.T) {
+	one, two := testSource("one", "https://source-one.example"), testSource("two", "https://source-two.example")
+	two.ServiceURL = "https://other.example"
+	b := &simulatedDiscoveryBackend{sources: []Source{one, two}}
+	f, _ := testFleet(t, b)
+	arrived, release := make(chan struct{}, 1), make(chan struct{})
+	f.transport.base = discoveryRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.String() != one.URL {
+			arrived <- struct{}{}
+			<-release
+			return nil, errors.New("offline")
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(discoveryTestInventory))}, nil
+	})
+	status := func(serve http.HandlerFunc, target string) int {
+		w := httptest.NewRecorder()
+		serve(w, httptest.NewRequest(http.MethodGet, target, nil))
+		return w.Code
+	}
+	check := func(state string, want int) {
+		t.Helper()
+		if code := status(f.ServeSources, "/discovery/sources"); code != want {
+			t.Errorf("%s: sources answered %d, want %d", state, code, want)
+		}
+		for _, address := range []string{one.ServiceURL, two.ServiceURL} {
+			if code := status(f.ServeHTTP, "/discovery?address="+address); code != want {
+				t.Errorf("%s: %s answered %d, want %d", state, address, code, want)
+			}
+		}
+		if code := status(f.ServeHTTP, "/discovery"); code != 200 {
+			t.Errorf("%s: whole inventory answered %d", state, code)
+		}
+	}
+	check("before the machines are known", 503)
+	reconcileFleet(t, f)
+	check("before the first poll", 503)
+	done := make(chan struct{})
+	go func() { f.collector.Refresh(t.Context(), false); close(done) }()
+	<-arrived
+	for len(f.collector.Snapshots()) == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	check("with one machine unread", 503)
+	close(release)
+	<-done
+	// A machine that is offline from the start must not hold back the others.
+	check("after the first poll", 200)
+	b.sources = append(b.sources, testSource("three", "https://source-three.example"))
+	reconcileFleet(t, f)
+	check("with a new machine", 200)
+}
+
+func TestFleetWithoutMachinesHasNoParts(t *testing.T) {
+	f, _ := testFleet(t, &simulatedDiscoveryBackend{})
+	reconcileFleet(t, f)
+	w := httptest.NewRecorder()
+	f.ServeSources(w, httptest.NewRequest(http.MethodGet, "/discovery/sources", nil))
+	if w.Code != 200 || w.Body.String() != "[]\n" {
+		t.Fatal(w.Code, w.Body)
 	}
 }
 

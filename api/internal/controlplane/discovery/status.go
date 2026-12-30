@@ -49,19 +49,9 @@ func collectDiscoveryMetrics[L ~map[string]string, E ~func(string, float64, L)](
 	collect(func(name string, value float64, labels L) { emit(name, value, map[string]string(labels)) })
 }
 
-func (f *Manager) Status() Status {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	now := time.Now().UTC()
-	status := Status{Enabled: true, InstanceID: f.instanceID, Initialized: f.collector.Initialized(), ReconciliationFailed: f.reconcileFailed,
-		SelectionStale: f.reconciledAt.IsZero() || now.Sub(f.reconciledAt) > 2*f.selectionInterval,
-		Refreshes:      f.refreshes, RefreshFailures: f.failures, RefreshSeconds: f.refreshDuration.Seconds(), Sources: []SourceStatus{}}
-	if !f.reconciledAt.IsZero() {
-		stamp := f.reconciledAt
-		status.ReconciledAt = &stamp
-		expiry := stamp.Add(2 * f.selectionInterval)
-		status.SelectionExpiresAt = &expiry
-	}
+// sourceStates returns the collector's view of each selected source, in order.
+// Caller holds f.mu.
+func (f *Manager) sourceStates() []SourceStatus {
 	selected := make([]SourceStatus, len(f.selected))
 	for i, source := range f.selected {
 		selected[i] = SourceStatus{NodeID: source.NodeID, Selected: true, SelectedGeneration: source.Generation}
@@ -88,6 +78,23 @@ func (f *Manager) Status() Status {
 			}
 		}
 	})
+	return selected
+}
+
+func (f *Manager) Status() Status {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	now := time.Now().UTC()
+	status := Status{Enabled: true, InstanceID: f.instanceID, Initialized: f.collector.Initialized(), ReconciliationFailed: f.reconcileFailed,
+		SelectionStale: f.reconciledAt.IsZero() || now.Sub(f.reconciledAt) > 2*f.selectionInterval,
+		Refreshes:      f.refreshes, RefreshFailures: f.failures, RefreshSeconds: f.refreshDuration.Seconds(), Sources: []SourceStatus{}}
+	if !f.reconciledAt.IsZero() {
+		stamp := f.reconciledAt
+		status.ReconciledAt = &stamp
+		expiry := stamp.Add(2 * f.selectionInterval)
+		status.SelectionExpiresAt = &expiry
+	}
+	selected := f.sourceStates()
 	f.transport.mu.Lock()
 	defer f.transport.mu.Unlock()
 	byID := map[string]SourceStatus{}
