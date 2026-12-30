@@ -37,6 +37,7 @@ type Manager struct {
 	configured          []Source
 	publication         publication
 	oversized           atomic.Bool
+	fleetPolled         bool // See polled.
 	reconciledAt        time.Time
 	reconcileFailed     bool
 	refreshes, failures uint64
@@ -350,14 +351,30 @@ func (f *Manager) unread() []string {
 	return addresses
 }
 
+// polled reports whether each machine has been polled since the start. A failed
+// poll counts, but while no machine has answered, only the failure limit does.
+// Once true, it stays true when machines join. Caller holds f.mu.
+func (f *Manager) polled() bool {
+	if !f.fleetPolled {
+		failures := 1
+		if !f.collector.Initialized() {
+			failures = f.collector.MaxFailures
+		}
+		f.fleetPolled = !f.reconciledAt.IsZero() && !slices.ContainsFunc(f.sourceStates(), func(s SourceStatus) bool {
+			return s.State == "uninitialized" && s.Failures < failures
+		})
+	}
+	return f.fleetPolled
+}
+
 // published returns the current inventory and the unread machines. It reports
-// false until the machines are known.
-func (f *Manager) published() (publication, []string, bool) {
+// whether the machines are known, and whether each has been polled.
+func (f *Manager) published() (p publication, unread []string, known, polled bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	// A machine that answers in between must be in at least one of the two.
-	unread := f.unread()
-	return f.currentPublication(), unread, !f.reconciledAt.IsZero()
+	// Read the inventory last, so that it has each machine that answers in between.
+	unread, polled = f.unread(), f.polled()
+	return f.currentPublication(), unread, !f.reconciledAt.IsZero(), polled
 }
 
 func (f *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -366,11 +383,16 @@ func (f *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid discovery query", http.StatusBadRequest)
 		return
 	}
-	published, unread, known := f.published()
+	published, unread, known, polled := f.published()
 	addresses, orchestrators, apps := query["address"], query["orchestrator"], query["app"]
-	// Node keeps a machine's runners on an error, but clears them on an empty answer.
-	if len(addresses) > 0 && (!known || slices.ContainsFunc(unread, func(address string) bool { return matchesAddress(addresses, address) })) {
-		http.Error(w, "the machine has not answered yet", http.StatusServiceUnavailable)
+	// Node keeps the runners it has on an error, but replaces them with any answer.
+	if len(addresses) > 0 {
+		if !known || slices.ContainsFunc(unread, func(address string) bool { return matchesAddress(addresses, address) }) {
+			http.Error(w, "the machine has not answered yet", http.StatusServiceUnavailable)
+			return
+		}
+	} else if !polled {
+		http.Error(w, "the machines have not been polled yet", http.StatusServiceUnavailable)
 		return
 	}
 	// The signer and Node's own discovery match GPU names the same way.
@@ -414,7 +436,7 @@ func (f *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // the format of a Node signer's orchestrator webhook. A signer that polls them
 // reads the whole inventory in parts, each about as large as the machine's own.
 func (f *Manager) ServeSources(w http.ResponseWriter, _ *http.Request) {
-	published, addresses, known := f.published()
+	published, addresses, known, _ := f.published()
 	if !known {
 		// Signers keep their list on an error, but clear it on an empty one.
 		http.Error(w, "the machines are not known yet", http.StatusServiceUnavailable)

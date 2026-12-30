@@ -10,7 +10,7 @@ Control Center polls enrolled machines through their protected routes and publis
 
 The aggregate is public. Each machine's `/discovery` requires a machine-bound bearer token. Public app hosts and direct origins deny discovery and management paths.
 
-`GET /discovery` returns `503` when disabled and cached JSON when enabled. An unfiltered `200 []` means no advertised runners. Check collection separately. `/healthz` and `/readyz` report API and database health.
+`GET /discovery` returns `503` when disabled, or [while it still waits for the requested machines](#read-the-inventory-from-node). Otherwise it returns cached JSON. An unfiltered `200 []` means no advertised runners. Check collection separately. `/healthz` and `/readyz` report API and database health.
 
 `orchestrator` is the orchestrator's Ethereum address when Node advertises it. `address` is its public HTTPS base URL. Use `GET /discovery?orchestrator=0x…` to filter by address. Matching ignores case, and repeated values match any supplied address. Malformed query strings return `400`.
 
@@ -38,7 +38,7 @@ All three need Node v1.0.11 or later.
 
 The API starts with an empty cache. `GET /discovery/sources` and requests with `address` return `503` until the API has selected its sources from the database. From then on, the sources also list selected machines that have not answered yet, including offline ones, and a request with such an `address` returns `503`. This ends when the machine answers or reaches the [failure limit](#caching-merging-and-diagnosis). Node keeps the runners it has on a `503`, up to its own failure limit.
 
-Requests without `address` return only what has been collected so far, and Node replaces what it has with that. A reader that polls them during an API restart can miss runners until its next poll.
+Requests without `address` return `503` until the API has polled each selected machine once, which normally takes seconds. A machine that fails that poll does not hold them back, so they omit its runners until it answers. If every machine fails, the `503` lasts until one answers or all reach the failure limit. After that, new machines cause no `503`.
 
 `GET /discovery` is compressed with gzip for clients that accept it, as Node does.
 
