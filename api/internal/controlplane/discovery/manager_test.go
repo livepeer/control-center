@@ -372,7 +372,9 @@ func TestFleetPartsWaitForAMachineToAnswer(t *testing.T) {
 	two.ServiceURL = "https://other.example"
 	three := testSource("three", "https://source-three.example")
 	three.ServiceURL = "https://three.example"
-	b := &simulatedDiscoveryBackend{sources: []Source{one, two}}
+	private := testSource("private", "https://source-private.example")
+	private.ServiceURL = "http://10.43.0.7"
+	b := &simulatedDiscoveryBackend{sources: []Source{one, two, private}}
 	f, _ := testFleet(t, b)
 	inventory := func(source Source) string {
 		return strings.ReplaceAll(discoveryTestInventory, "https://orch.example", source.ServiceURL)
@@ -408,6 +410,9 @@ func TestFleetPartsWaitForAMachineToAnswer(t *testing.T) {
 		if w.Code != want {
 			t.Errorf("%s: sources answered %d %s, want %d", state, w.Code, w.Body, want)
 		}
+		if n := strings.Count(w.Body.String(), `"address"`); n != len(listed) {
+			t.Errorf("%s: %d sources %s, want %d", state, n, w.Body, len(listed))
+		}
 		for _, source := range []Source{one, two, three} {
 			address := url.QueryEscape(source.ServiceURL)
 			inList := slices.ContainsFunc(listed, func(s Source) bool { return s.NodeID == source.NodeID })
@@ -418,7 +423,7 @@ func TestFleetPartsWaitForAMachineToAnswer(t *testing.T) {
 			f.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/discovery?address="+address, nil))
 			want, body := http.StatusOK, "[]\n"
 			if slices.ContainsFunc(waiting, func(s Source) bool { return s.NodeID == source.NodeID }) {
-				want, body = http.StatusServiceUnavailable, "the machine has not been polled yet\n"
+				want, body = http.StatusServiceUnavailable, "the machine has not answered yet\n"
 			} else if inList {
 				body = inventory(source)[strings.Index(inventory(source), `,{"address"`):]
 				body = "[" + body[1:] + "\n"
@@ -450,9 +455,11 @@ func TestFleetPartsWaitForAMachineToAnswer(t *testing.T) {
 	<-done
 	arrived = nil
 	check("after a failed first poll", []Source{one, two}, []Source{two})
-	for range f.collector.MaxFailures - 1 {
+	for range f.collector.MaxFailures - 2 {
 		f.collector.Refresh(t.Context(), false)
 	}
+	check("one failure below the limit", []Source{one, two}, []Source{two})
+	f.collector.Refresh(t.Context(), false)
 	check("at the failure limit", []Source{one}, nil)
 	offline.Store(false)
 	f.collector.Refresh(t.Context(), false)

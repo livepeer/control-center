@@ -34,9 +34,11 @@ Node refuses a discovery response that is over 3 MiB when uncompressed, and stan
 
 All three need Node v1.0.11 or later.
 
-`GET /discovery/sources` returns `[{"address":"<PublicAPIURL>/discovery?address=…"}]`, with an entry for each machine that publishes runners. A signer reads the list again every `OrchestratorWebhookRefreshInterval` (default `5m`), so it finds new machines and drops removed ones. One machine always fits the limit, because Control Center polls it under the same one.
+`GET /discovery/sources` returns `[{"address":"<PublicAPIURL>/discovery?address=…"}]`, with an entry for each machine that publishes runners. A signer reads the list again every `OrchestratorWebhookRefreshInterval` (default `5m`), so it finds new machines and drops removed ones. One machine normally fits the limit, because Control Center polls it under the same one.
 
-The API starts with an empty cache. Until it reads a machine, or fails to `DiscoveryMaxFailedRefreshes` times, the sources list the machine and a request with its `address` returns `503`. Node then keeps the runners it has. Requests without `address` return only what has been collected so far, and Node replaces what it has with that. A reader that polls them during an API restart can miss runners until its next poll.
+The API starts with an empty cache. `GET /discovery/sources` and requests with `address` return `503` until the API has selected its sources from the database. From then on, the sources also list selected machines that have not answered yet, including offline ones, and a request with such an `address` returns `503`. This ends when the machine answers or reaches the [failure limit](#caching-merging-and-diagnosis). Node keeps the runners it has on a `503`, up to its own failure limit.
+
+Requests without `address` return only what has been collected so far, and Node replaces what it has with that. A reader that polls them during an API restart can miss runners until its next poll.
 
 `GET /discovery` is compressed with gzip for clients that accept it, as Node does.
 

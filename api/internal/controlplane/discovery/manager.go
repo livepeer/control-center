@@ -370,7 +370,7 @@ func (f *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	addresses, orchestrators, apps := query["address"], query["orchestrator"], query["app"]
 	// Node keeps a machine's runners on an error, but clears them on an empty answer.
 	if len(addresses) > 0 && (!known || slices.ContainsFunc(unread, func(address string) bool { return matchesAddress(addresses, address) })) {
-		http.Error(w, "the machine has not been polled yet", http.StatusServiceUnavailable)
+		http.Error(w, "the machine has not answered yet", http.StatusServiceUnavailable)
 		return
 	}
 	// The signer and Node's own discovery match GPU names the same way.
@@ -412,7 +412,7 @@ func (f *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // ServeSources lists a discovery URL for each published or unread machine, in
 // the format of a Node signer's orchestrator webhook. A signer that polls them
-// reads the whole inventory in parts, each no larger than the machine's own.
+// reads the whole inventory in parts, each about as large as the machine's own.
 func (f *Manager) ServeSources(w http.ResponseWriter, _ *http.Request) {
 	published, addresses, known := f.published()
 	if !known {
