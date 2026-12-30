@@ -2,6 +2,7 @@ package discovery
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,8 +10,10 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"uuid"
 
@@ -27,11 +30,13 @@ type Manager struct {
 	selectionInterval   time.Duration
 	instanceID          string
 	ownHost             string
+	publicURL           string // The public GET /discovery, which source links extend.
 	reconcileMu         sync.Mutex
 	mu                  sync.Mutex // Source selection/order and metrics indices change together.
 	selected            []Source
 	configured          []Source
 	publication         publication
+	oversized           atomic.Bool
 	reconciledAt        time.Time
 	reconcileFailed     bool
 	refreshes, failures uint64
@@ -59,7 +64,8 @@ func New(config Config, deps Dependencies) (*Manager, error) {
 	}
 	t := &transport{base: base, signToken: deps.SignToken}
 	f := &Manager{transport: t, backend: deps.Store, logger: logger, interval: config.RefreshInterval,
-		selectionInterval: config.ReconcileInterval, instanceID: uuid.New().String()}
+		selectionInterval: config.ReconcileInterval, instanceID: uuid.New().String(),
+		publicURL: strings.TrimRight(config.OwnURL, "/") + "/discovery"}
 	if own, err := url.Parse(config.OwnURL); err == nil && own.Host != "" {
 		own.Path = "/discovery"
 		own.RawPath = ""
@@ -198,6 +204,7 @@ type publication struct {
 	snapshots             []shared.Snapshot[runner]
 	entries               []shared.Entry[publishedRunner]
 	byOrchestratorAddress map[string][]int
+	whole                 encodedInventory // All entries.
 }
 
 // Caller holds f.mu.
@@ -212,7 +219,7 @@ func (f *Manager) currentPublication() publication {
 		return p
 	}
 	entries := slices.DeleteFunc(f.publicInventory(snapshots), func(e shared.Entry[publishedRunner]) bool { return len(e.Runners) == 0 })
-	p = publication{sources: f.selected, snapshots: snapshots, entries: entries, byOrchestratorAddress: map[string][]int{}}
+	p = publication{sources: f.selected, snapshots: snapshots, entries: entries, byOrchestratorAddress: map[string][]int{}, whole: encode(entries)}
 	for i, entry := range entries {
 		if entry.Orchestrator != "" {
 			address := strings.ToLower(entry.Orchestrator)
@@ -270,30 +277,160 @@ func filterRunners(entries []shared.Entry[publishedRunner], apps []string, gpu *
 	return result
 }
 
+func matchesAddress(addresses []string, address string) bool {
+	return slices.ContainsFunc(addresses, func(wanted string) bool { return strings.EqualFold(wanted, address) })
+}
+
+// filterAddresses keeps the entries of the machines at any of the addresses.
+func filterAddresses(entries []shared.Entry[publishedRunner], addresses []string) []shared.Entry[publishedRunner] {
+	if len(addresses) == 0 {
+		return entries
+	}
+	result := make([]shared.Entry[publishedRunner], 0, 1)
+	for _, entry := range entries {
+		if matchesAddress(addresses, entry.Address) {
+			result = append(result, entry)
+		}
+	}
+	return result
+}
+
+// encodedInventory is a response body. Each form is built once, when first needed.
+type encodedInventory struct {
+	plain, gzipped func() ([]byte, error)
+}
+
+func encode(entries []shared.Entry[publishedRunner]) encodedInventory {
+	plain := sync.OnceValues(func() ([]byte, error) {
+		body, err := json.Marshal(entries)
+		return append(body, '\n'), err
+	})
+	return encodedInventory{plain: plain, gzipped: sync.OnceValues(func() ([]byte, error) {
+		body, err := plain()
+		if err != nil {
+			return nil, err
+		}
+		var compressed bytes.Buffer
+		writer, _ := gzip.NewWriterLevel(&compressed, gzip.BestSpeed) // Fails only for an unknown level.
+		if _, err := writer.Write(body); err != nil {
+			return nil, err
+		}
+		err = writer.Close()
+		return compressed.Bytes(), err
+	})}
+}
+
+// acceptsGzip reports whether the client asks for gzip, as Node and Cloudflare do.
+func acceptsGzip(r *http.Request) bool {
+	for _, header := range r.Header.Values("Accept-Encoding") {
+		for coding := range strings.SplitSeq(header, ",") {
+			name, weight, _ := strings.Cut(coding, ";")
+			if !strings.EqualFold(strings.TrimSpace(name), "gzip") {
+				continue
+			}
+			_, value, _ := strings.Cut(weight, "=")
+			quality, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+			return err != nil || quality > 0
+		}
+	}
+	return false
+}
+
+// unread returns the public addresses of the selected machines that have not
+// answered since they were selected, up to the failure limit. Readers may still
+// have such a machine's runners from before a restart. Caller holds f.mu.
+func (f *Manager) unread() []string {
+	addresses := []string{}
+	for i, state := range f.sourceStates() {
+		source := f.selected[i]
+		if state.State == "uninitialized" && state.Failures < f.collector.MaxFailures && publicAddress(source, source.ServiceURL) {
+			addresses = append(addresses, source.ServiceURL)
+		}
+	}
+	return addresses
+}
+
+// published returns the current inventory and the unread machines. It reports
+// false until the machines are known.
+func (f *Manager) published() (publication, []string, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	// A machine that answers in between must be in at least one of the two.
+	unread := f.unread()
+	return f.currentPublication(), unread, !f.reconciledAt.IsZero()
+}
+
 func (f *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil {
 		http.Error(w, "invalid discovery query", http.StatusBadRequest)
 		return
 	}
-	f.mu.Lock()
-	published := f.currentPublication()
-	f.mu.Unlock()
-	entries := published.filterOrchestrators(query["orchestrator"])
+	published, unread, known := f.published()
+	addresses, orchestrators, apps := query["address"], query["orchestrator"], query["app"]
+	// Node keeps a machine's runners on an error, but clears them on an empty answer.
+	if len(addresses) > 0 && (!known || slices.ContainsFunc(unread, func(address string) bool { return matchesAddress(addresses, address) })) {
+		http.Error(w, "the machine has not answered yet", http.StatusServiceUnavailable)
+		return
+	}
 	// The signer and Node's own discovery match GPU names the same way.
 	var gpu *shared.GPUFilter
 	if names, ok := query["gpu"]; ok {
 		gpu = shared.NewGPUFilter(names)
 	}
-	body, err := json.Marshal(filterRunners(entries, query["app"], gpu))
+	inventory := published.whole
+	filtered := len(addresses) > 0 || len(orchestrators) > 0 || len(apps) > 0 || gpu != nil
+	if filtered {
+		inventory = encode(filterRunners(filterAddresses(published.filterOrchestrators(orchestrators), addresses), apps, gpu))
+	}
+	body, err := inventory.plain()
+	size := len(body)
+	w.Header().Add("Vary", "Accept-Encoding")
+	gzipped := acceptsGzip(r)
+	if err == nil && gzipped {
+		body, err = inventory.gzipped()
+	}
 	if err != nil {
 		http.Error(w, "cannot encode discovery inventory", http.StatusInternalServerError)
 		return
 	}
-	body = append(body, '\n')
-	if len(body) > shared.MaxBody {
-		f.logger.WarnContext(r.Context(), "fleet discovery response exceeds client size limit", "response_bytes", len(body), "max_bytes", shared.MaxBody)
+	oversized := size > shared.MaxBody
+	if !filtered {
+		// Readers ask for the whole inventory all the time, so log that it is
+		// too large when that starts, not on each request.
+		oversized = !f.oversized.Swap(oversized) && oversized
+	}
+	if oversized {
+		f.logger.WarnContext(r.Context(), "fleet discovery response exceeds client size limit", "response_bytes", size, "max_bytes", shared.MaxBody)
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if gzipped {
+		w.Header().Set("Content-Encoding", "gzip")
+	}
 	_, _ = w.Write(body)
+}
+
+// ServeSources lists a discovery URL for each published or unread machine, in
+// the format of a Node signer's orchestrator webhook. A signer that polls them
+// reads the whole inventory in parts, each about as large as the machine's own.
+func (f *Manager) ServeSources(w http.ResponseWriter, _ *http.Request) {
+	published, addresses, known := f.published()
+	if !known {
+		// Signers keep their list on an error, but clear it on an empty one.
+		http.Error(w, "the machines are not known yet", http.StatusServiceUnavailable)
+		return
+	}
+	for _, entry := range published.entries {
+		addresses = append(addresses, entry.Address)
+	}
+	slices.Sort(addresses)
+	type source struct {
+		Address string `json:"address"`
+	}
+	sources := make([]source, 0, len(addresses))
+	for _, address := range slices.Compact(addresses) {
+		sources = append(sources, source{f.publicURL + "?address=" + url.QueryEscape(address)})
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(sources)
 }

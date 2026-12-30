@@ -58,12 +58,14 @@ func (s *Server) DiscoveryStatus() fleet.Status {
 	}
 	return s.discovery.Status()
 }
-func (s *Server) discoveryHTTP(w http.ResponseWriter, r *http.Request) {
-	if s.discovery == nil {
-		fail(w, http.StatusServiceUnavailable, "fleet discovery is disabled")
-		return
+func (s *Server) discoveryHTTP(serve func(*fleet.Manager, http.ResponseWriter, *http.Request)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if s.discovery == nil {
+			fail(w, http.StatusServiceUnavailable, "fleet discovery is disabled")
+			return
+		}
+		serve(s.discovery, w, r)
 	}
-	s.discovery.ServeHTTP(w, r)
 }
 
 // requestReconcile follows a committed change: it wakes the per-machine

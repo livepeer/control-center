@@ -83,6 +83,18 @@ func TestFleetLocalBearerSigningAPIAndRotation(t *testing.T) {
 	}
 	before := calls.Load()
 	request(t, s, "GET", "/discovery", "", nil)
+	parts := request(t, s, "GET", "/discovery/sources", "", nil)
+	requireStatus(t, parts, 200)
+	var sources []struct{ Address string }
+	if err := json.Unmarshal(parts.Body.Bytes(), &sources); err != nil || len(sources) != 2 {
+		t.Fatal("sources did not list each machine", parts.Body.String(), err)
+	}
+	for _, source := range sources {
+		target, ok := strings.CutPrefix(source.Address, strings.TrimRight(s.params.PublicAPIURL, "/"))
+		if !ok || strings.Count(request(t, s, "GET", target, "", nil).Body.String(), `"app":"test"`) != 1 {
+			t.Fatal("source does not serve its own machine", source.Address)
+		}
+	}
 	if calls.Load() != before {
 		t.Fatal("HTTP reads started polling")
 	}
@@ -131,6 +143,7 @@ func TestFleetConfigurationAndPublicDisabledRoute(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireStatus(t, request(t, s, "GET", "/discovery", "", nil), 503)
+	requireStatus(t, request(t, s, "GET", "/discovery/sources", "", nil), 503)
 	requireStatus(t, request(t, s, "GET", "/healthz", "", nil), 200)
 	p.DiscoveryParams = DiscoveryParams{DiscoveryEnabled: true, DiscoveryRefreshInterval: time.Second, DiscoveryMaxFailedRefreshes: 6}
 	s.params = p
