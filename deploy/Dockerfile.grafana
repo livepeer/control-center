@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # Grafana 13.3.2 with the pinned VictoriaLogs datasource baked in, so the
 # container never downloads plugins at startup.
-FROM grafana/grafana:13.4.0@sha256:0dcf4655bb133fe9f477dadc16c89b28d3da234b4598221ea693c391ac0d68b2
+FROM grafana/grafana:13.4.1@sha256:5733544633c2af3000acf7cb689848aaa9a87f8562d15e3f27b3f0f1341263a7
 ARG VICTORIALOGS_DATASOURCE_VERSION=v0.33.1
 ARG VICTORIALOGS_DATASOURCE_SHA256=849edf4d86a6555bbf3fdbe1c53ed719a6c51c3d69965dcc0384e2c129ad991a
 USER root
